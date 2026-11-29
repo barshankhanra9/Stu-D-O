@@ -47,9 +47,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,8 +61,11 @@ import com.example.model.ProAssistPopover
 import com.example.model.ProControlTab
 import com.example.model.ProWhitebalanceMode
 import com.example.model.ZebraThreshold
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOSilver
@@ -174,14 +177,14 @@ fun ProControlsBar(
                     .fillMaxWidth()
                     .padding(bottom = 6.dp)
                     .liquidGlassSurface(
-                        shape = RoundedCornerShape(18.dp),
-                        cornerRadius = 18.dp,
-                        topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                        bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
-                        borderWidth = 0.85.dp,
-                        coolHighlightAlpha = 0.36f,
-                        warmHighlightAlpha = 0.24f,
-                        specularSheenAlpha = 0.14f
+                        shape = RoundedCornerShape(20.dp),
+                        cornerRadius = 20.dp,
+                        topColor = LiquidGlassSurfaceFill,
+                        bottomColor = GlassObsidianBottom.copy(alpha = 0.68f),
+                        borderWidth = 1.dp,
+                        coolHighlightAlpha = 0.28f,
+                        warmHighlightAlpha = 0.06f,
+                        specularSheenAlpha = 0.12f
                     )
                     .pointerInput(Unit) { detectTapGestures { /* absorb inside pro drawer taps */ } }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -249,14 +252,16 @@ fun ProControlsBar(
                                 Text(
                                     text = "EXPOSURE COMPENSATION",
                                     color = StuDOSilverMuted,
+                                    fontFamily = PlusJakartaSansFontFamily,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.3.sp
                                 )
                                 val evVal = proSettings.evCompensation * proCaps.evStep
                                 Text(
                                     text = String.format(Locale.US, "%+.1f EV", evVal),
-                                    color = StuDOFocusYellow,
+                                    color = ChampagneGold,
+                                    fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -304,6 +309,7 @@ fun ProControlsBar(
                                     Text(
                                         text = stringResource(R.string.pro_focus_fixed_lens),
                                         color = StuDOSilverMuted,
+                                        fontFamily = PlusJakartaSansFontFamily,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.testTag("pro_focus_fixed_hint")
@@ -313,7 +319,8 @@ fun ProControlsBar(
                                     val distText = if (dist <= 0.05f) "∞ Inf" else String.format(Locale.US, "%.1f m", 1.0f / dist)
                                     Text(
                                         text = distText,
-                                        color = StuDOFocusYellow,
+                                        color = ChampagneGold,
+                                        fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -368,7 +375,7 @@ fun ProControlsBar(
                     shape = RoundedCornerShape(20.dp),
                     cornerRadius = 20.dp,
                     coolHighlightAlpha = 0.28f,
-                    warmHighlightAlpha = 0.20f
+                    warmHighlightAlpha = 0.06f
                 )
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
@@ -462,16 +469,17 @@ fun ProControlsBar(
                                 shape = RoundedCornerShape(12.dp),
                                 cornerRadius = 12.dp,
                                 isActive = false,
-                                accentColor = StuDOFocusYellow
+                                accentColor = ChampagneGold
                             )
-                            .clickable { onResetAll() }
+                            .liquidTactileClickable(role = Role.Button, onClick = onResetAll)
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                             .testTag("pro_tab_reset"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "RESET",
-                            color = StuDOFocusYellow,
+                            color = ChampagneGold,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.8.sp
@@ -540,6 +548,7 @@ private fun ProPeakingTogglePill(
             Text(
                 text = label,
                 color = textColor,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.9.sp
@@ -550,7 +559,7 @@ private fun ProPeakingTogglePill(
                     color = color.color.copy(alpha = 0.82f),
                     fontSize = 8.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = JetBrainsMonoFontFamily
                 )
             }
         }
@@ -564,7 +573,7 @@ private fun ProPeakingTogglePill(
 
         Box(
             modifier = Modifier
-                .clickable(onClick = onOpenOptions)
+                .liquidTactileClickable(role = Role.Button, onClick = onOpenOptions)
                 .padding(start = 5.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
                 .semantics { contentDescription = settingsCd }
                 .testTag("pro_peak_chevron"),
@@ -655,6 +664,7 @@ private fun ProZebraTogglePill(
             Text(
                 text = label,
                 color = textColor,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.9.sp
@@ -662,10 +672,10 @@ private fun ProZebraTogglePill(
             if (isEnabled) {
                 Text(
                     text = threshold.displayName,
-                    color = StuDOFocusYellow.copy(alpha = 0.85f),
+                    color = ChampagneGold.copy(alpha = 0.88f),
                     fontSize = 8.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = JetBrainsMonoFontFamily
                 )
             }
         }
@@ -679,7 +689,7 @@ private fun ProZebraTogglePill(
 
         Box(
             modifier = Modifier
-                .clickable(onClick = onOpenOptions)
+                .liquidTactileClickable(role = Role.Button, onClick = onOpenOptions)
                 .padding(start = 5.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
                 .semantics { contentDescription = settingsCd }
                 .testTag("pro_zebra_chevron"),
@@ -710,14 +720,14 @@ private fun ProAssistPopoverPanel(
         modifier = modifier
             .fillMaxWidth()
             .liquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                cornerRadius = 18.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.72f),
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.86f),
-                borderWidth = 0.9.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.16f
+                shape = RoundedCornerShape(20.dp),
+                cornerRadius = 20.dp,
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.78f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.12f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb taps inside popover */ } }
             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -732,9 +742,10 @@ private fun ProAssistPopoverPanel(
                     Text(
                         text = stringResource(R.string.pro_assist_peak_title),
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -744,6 +755,7 @@ private fun ProAssistPopoverPanel(
                         Text(
                             text = stringResource(R.string.pro_assist_peak_color),
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp
@@ -758,9 +770,11 @@ private fun ProAssistPopoverPanel(
                                             cornerRadius = 12.dp,
                                             isActive = isSelected,
                                             accentColor = option.color,
-                                            activeFillAlpha = 0.24f
+                                            activeFillAlpha = 0.22f
                                         )
-                                        .clickable { onSelectPeakingColor(option) }
+                                        .liquidTactileClickable(role = Role.RadioButton) {
+                                            onSelectPeakingColor(option)
+                                        }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                         .testTag("peaking_color_${option.name.lowercase(Locale.US)}"),
                                     contentAlignment = Alignment.Center
@@ -778,6 +792,7 @@ private fun ProAssistPopoverPanel(
                                         Text(
                                             text = option.displayName,
                                             color = if (isSelected) option.color else StuDOWhite.copy(alpha = 0.90f),
+                                            fontFamily = PlusJakartaSansFontFamily,
                                             fontSize = 11.sp,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                         )
@@ -795,6 +810,7 @@ private fun ProAssistPopoverPanel(
                         Text(
                             text = stringResource(R.string.pro_assist_peak_sensitivity),
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp
@@ -809,9 +825,11 @@ private fun ProAssistPopoverPanel(
                                             cornerRadius = 12.dp,
                                             isActive = isSelected,
                                             accentColor = peakingColor.color,
-                                            activeFillAlpha = 0.24f
+                                            activeFillAlpha = 0.22f
                                         )
-                                        .clickable { onSelectPeakingSensitivity(option) }
+                                        .liquidTactileClickable(role = Role.RadioButton) {
+                                            onSelectPeakingSensitivity(option)
+                                        }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                         .testTag("peaking_sensitivity_${option.name.lowercase(Locale.US)}"),
                                     contentAlignment = Alignment.Center
@@ -819,6 +837,7 @@ private fun ProAssistPopoverPanel(
                                     Text(
                                         text = option.shortLabel,
                                         color = if (isSelected) peakingColor.color else StuDOWhite.copy(alpha = 0.90f),
+                                        fontFamily = PlusJakartaSansFontFamily,
                                         fontSize = 11.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
@@ -837,9 +856,10 @@ private fun ProAssistPopoverPanel(
                     Text(
                         text = stringResource(R.string.pro_assist_zebra_title),
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -849,6 +869,7 @@ private fun ProAssistPopoverPanel(
                         Text(
                             text = stringResource(R.string.pro_assist_zebra_threshold),
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp
@@ -862,17 +883,20 @@ private fun ProAssistPopoverPanel(
                                             shape = RoundedCornerShape(12.dp),
                                             cornerRadius = 12.dp,
                                             isActive = isSelected,
-                                            accentColor = StuDOFocusYellow,
-                                            activeFillAlpha = 0.24f
+                                            accentColor = ChampagneGold,
+                                            activeFillAlpha = 0.20f
                                         )
-                                        .clickable { onSelectZebraThreshold(option) }
+                                        .liquidTactileClickable(role = Role.RadioButton) {
+                                            onSelectZebraThreshold(option)
+                                        }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                         .testTag("zebra_threshold_${option.name.lowercase(Locale.US)}"),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = option.displayName,
-                                        color = if (isSelected) StuDOFocusYellow else StuDOWhite.copy(alpha = 0.90f),
+                                        color = if (isSelected) ChampagneGold else StuDOWhite.copy(alpha = 0.90f),
+                                        fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 11.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
@@ -903,26 +927,28 @@ private fun ProTabButton(
                 shape = RoundedCornerShape(12.dp),
                 cornerRadius = 12.dp,
                 isActive = isActive,
-                accentColor = StuDOFocusYellow,
+                accentColor = ChampagneGold,
                 inactiveTopAlpha = 0.04f,
                 inactiveBottomAlpha = 0.08f,
-                activeFillAlpha = 0.18f
+                activeFillAlpha = 0.20f
             )
-            .clickable { onClick() }
+            .liquidTactileClickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = title,
-                color = if (isActive) StuDOFocusYellow else StuDOSilverMuted,
+                color = if (isActive) ChampagneGold else StuDOSilverMuted,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.8.sp
             )
             Text(
                 text = value,
-                color = if (isModified) StuDOFocusYellow else StuDOWhite.copy(alpha = 0.94f),
+                color = if (isModified) ChampagneGold else StuDOWhite.copy(alpha = 0.94f),
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 fontWeight = if (isModified) FontWeight.Bold else FontWeight.Medium
             )
@@ -938,6 +964,7 @@ private fun ProValuePill(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val hasNumericOrTechnical = label.any { it.isDigit() }
     Box(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.38f)
@@ -945,16 +972,17 @@ private fun ProValuePill(
                 shape = RoundedCornerShape(12.dp),
                 cornerRadius = 12.dp,
                 isActive = isSelected && enabled,
-                accentColor = StuDOFocusYellow,
-                activeFillAlpha = 0.24f
+                accentColor = ChampagneGold,
+                activeFillAlpha = 0.20f
             )
-            .clickable(enabled = enabled) { onClick() }
+            .liquidTactileClickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (isSelected && enabled) StuDOFocusYellow else StuDOWhite.copy(alpha = 0.92f),
+            color = if (isSelected && enabled) ChampagneGold else StuDOWhite.copy(alpha = 0.92f),
+            fontFamily = if (hasNumericOrTechnical) JetBrainsMonoFontFamily else PlusJakartaSansFontFamily,
             fontSize = 11.sp,
             fontWeight = if (isSelected && enabled) FontWeight.Bold else FontWeight.Medium
         )

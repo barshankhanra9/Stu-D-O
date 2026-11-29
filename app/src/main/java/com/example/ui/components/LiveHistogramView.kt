@@ -73,7 +73,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -85,8 +84,10 @@ import com.example.model.HistogramData
 import com.example.model.HistogramDisplayMode
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.GlassWarmAmberSpecular
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
@@ -442,13 +443,13 @@ fun LiveHistogramView(
             .liquidGlassSurface(
                 shape = containerShape,
                 cornerRadius = cornerDp,
-                topColor = GlassObsidianTop.copy(alpha = 0.60f),
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.78f),
-                borderWidth = 0.9.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.16f,
-                internalShadowAlpha = 0.28f
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.14f,
+                internalShadowAlpha = 0.24f
             )
             .animateContentSize(
                 animationSpec = spring(
@@ -659,9 +660,10 @@ private fun ExpandedHistogramContent(
             Text(
                 text = stringResource(R.string.histogram_title),
                 color = StuDOSilver.copy(alpha = 0.90f),
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 8.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.85.sp
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.2.sp
             )
             HistogramModePillButton(
                 mode = histogramMode,
@@ -824,7 +826,7 @@ private fun ExpandedHistogramContent(
                     color = shadowLabelColor,
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = JetBrainsMonoFontFamily
                 )
             }
 
@@ -833,7 +835,7 @@ private fun ExpandedHistogramContent(
                 color = StuDOSilverMuted,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = JetBrainsMonoFontFamily
             )
 
             Row(
@@ -845,7 +847,7 @@ private fun ExpandedHistogramContent(
                     color = highlightLabelColor,
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = JetBrainsMonoFontFamily
                 )
                 ClippingIndicatorDot(
                     isClipping = isHighlightClipping,
@@ -919,7 +921,7 @@ private fun HistogramModePillButton(
                 color = if (isRgb) Color.White else GlassWarmAmberSpecular,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFontFamily,
                 letterSpacing = 0.5.sp
             )
         }

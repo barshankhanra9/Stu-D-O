@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.QueryBuilder
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,10 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +52,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.CaptureTimer
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOSilver
@@ -72,7 +72,6 @@ fun CustomTimerInlineAdjuster(
     modifier: Modifier = Modifier,
     tagPrefix: String = "custom_timer"
 ) {
-    val haptic = LocalHapticFeedback.current
     val clampedSeconds = customSeconds.coerceIn(
         CaptureTimer.MIN_CUSTOM_SECONDS,
         CaptureTimer.MAX_CUSTOM_SECONDS
@@ -85,8 +84,8 @@ fun CustomTimerInlineAdjuster(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(StuDOAmber.copy(alpha = 0.08f))
-            .border(0.75.dp, StuDOAmber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .background(ChampagneGold.copy(alpha = 0.08f))
+            .border(1.dp, ChampagneGold.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("${tagPrefix}_adjuster"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -109,10 +108,12 @@ fun CustomTimerInlineAdjuster(
                             cornerRadius = 10.dp,
                             isActive = false,
                             isEnabled = clampedSeconds > CaptureTimer.MIN_CUSTOM_SECONDS,
-                            accentColor = StuDOAmber
+                            accentColor = ChampagneGold
                         )
-                        .clickable(enabled = clampedSeconds > CaptureTimer.MIN_CUSTOM_SECONDS) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .liquidTactileClickable(
+                            enabled = clampedSeconds > CaptureTimer.MIN_CUSTOM_SECONDS,
+                            role = Role.Button
+                        ) {
                             onCustomSecondsChanged((clampedSeconds - 1).coerceAtLeast(CaptureTimer.MIN_CUSTOM_SECONDS))
                         }
                         .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -135,12 +136,10 @@ fun CustomTimerInlineAdjuster(
                             shape = RoundedCornerShape(10.dp),
                             cornerRadius = 10.dp,
                             isActive = true,
-                            accentColor = StuDOAmber
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenExactInputDialog()
-                        }
+                        .liquidTactileClickable(role = Role.Button, onClick = onOpenExactInputDialog)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("${tagPrefix}_edit_button"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -148,15 +147,15 @@ fun CustomTimerInlineAdjuster(
                 ) {
                     Text(
                         text = CaptureTimer.formatDuration(clampedSeconds),
-                        color = StuDOAmber,
+                        color = ChampagneGold,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = JetBrainsMonoFontFamily
                     )
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Set exact custom timer seconds",
-                        tint = StuDOAmber,
+                        tint = ChampagneGold,
                         modifier = Modifier.size(12.dp)
                     )
                 }
@@ -170,10 +169,12 @@ fun CustomTimerInlineAdjuster(
                             cornerRadius = 10.dp,
                             isActive = false,
                             isEnabled = clampedSeconds < CaptureTimer.MAX_CUSTOM_SECONDS,
-                            accentColor = StuDOAmber
+                            accentColor = ChampagneGold
                         )
-                        .clickable(enabled = clampedSeconds < CaptureTimer.MAX_CUSTOM_SECONDS) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .liquidTactileClickable(
+                            enabled = clampedSeconds < CaptureTimer.MAX_CUSTOM_SECONDS,
+                            role = Role.Button
+                        ) {
                             onCustomSecondsChanged((clampedSeconds + 1).coerceAtMost(CaptureTimer.MAX_CUSTOM_SECONDS))
                         }
                         .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -204,10 +205,10 @@ fun CustomTimerInlineAdjuster(
                                 shape = RoundedCornerShape(10.dp),
                                 cornerRadius = 10.dp,
                                 isActive = isPresetActive,
-                                accentColor = StuDOAmber
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            .liquidTactileClickable(role = Role.RadioButton) {
                                 onCustomSecondsChanged(presetSec)
                             }
                             .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -216,7 +217,8 @@ fun CustomTimerInlineAdjuster(
                     ) {
                         Text(
                             text = CaptureTimer.formatDuration(presetSec),
-                            color = if (isPresetActive) StuDOAmber else StuDOWhite.copy(alpha = 0.85f),
+                            color = if (isPresetActive) ChampagneGold else StuDOWhite.copy(alpha = 0.85f),
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
                             fontWeight = if (isPresetActive) FontWeight.Bold else FontWeight.Medium
                         )
@@ -283,12 +285,12 @@ fun CustomTimerPickerDialog(
                 .liquidGlassSurface(
                     shape = RoundedCornerShape(24.dp),
                     cornerRadius = 24.dp,
-                    topColor = com.example.ui.theme.GlassObsidianTop.copy(alpha = 0.92f),
+                    topColor = LiquidGlassSurfaceFill.copy(alpha = 0.90f),
                     bottomColor = com.example.ui.theme.GlassObsidianBottom.copy(alpha = 0.96f),
                     borderWidth = 1.dp,
-                    coolHighlightAlpha = 0.42f,
-                    warmHighlightAlpha = 0.30f,
-                    specularSheenAlpha = 0.16f
+                    coolHighlightAlpha = 0.28f,
+                    warmHighlightAlpha = 0.06f,
+                    specularSheenAlpha = 0.14f
                 )
                 .padding(20.dp)
                 .testTag("custom_timer_picker_dialog"),
@@ -298,22 +300,24 @@ fun CustomTimerPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.QueryBuilder,
-                    contentDescription = "Custom timer",
-                    tint = StuDOAmber,
-                    modifier = Modifier.size(22.dp)
+                StuDOGlyphIcon(
+                    glyph = StuDOSettingGlyph.CAPTURE_TIMER,
+                    tint = ChampagneGold,
+                    size = 22.dp,
+                    contentDescription = "Custom timer"
                 )
                 Column {
                     Text(
                         text = "Custom Photo Timer",
                         color = StuDOWhite,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Choose any delay from ${CaptureTimer.MIN_CUSTOM_SECONDS}s to ${CaptureTimer.MAX_CUSTOM_SECONDS}s",
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 12.sp
                     )
                 }
@@ -325,8 +329,8 @@ fun CustomTimerPickerDialog(
                     val digitsOnly = raw.filter { it.isDigit() }.take(3)
                     inputText = digitsOnly
                 },
-                label = { Text("Delay in seconds", color = StuDOSilver) },
-                suffix = { Text("sec", color = StuDOAmber, fontWeight = FontWeight.Bold) },
+                label = { Text("Delay in seconds", color = StuDOSilver, fontFamily = PlusJakartaSansFontFamily) },
+                suffix = { Text("sec", color = ChampagneGold, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold) },
                 singleLine = true,
                 isError = !isValid,
                 supportingText = if (!isValid) {
@@ -334,6 +338,7 @@ fun CustomTimerPickerDialog(
                         Text(
                             text = "Enter a whole number between ${CaptureTimer.MIN_CUSTOM_SECONDS} and ${CaptureTimer.MAX_CUSTOM_SECONDS}",
                             color = com.example.ui.theme.StuDORed,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.sp
                         )
                     }
@@ -342,6 +347,7 @@ fun CustomTimerPickerDialog(
                         Text(
                             text = "Countdown: ${CaptureTimer.formatDuration(parsedSeconds!!)}",
                             color = StuDOSilver,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.sp
                         )
                     }
@@ -358,11 +364,11 @@ fun CustomTimerPickerDialog(
                     }
                 ),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = StuDOAmber,
+                    focusedBorderColor = ChampagneGold,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
                     focusedTextColor = StuDOWhite,
                     unfocusedTextColor = StuDOWhite,
-                    cursorColor = StuDOAmber
+                    cursorColor = ChampagneGold
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -384,9 +390,9 @@ fun CustomTimerPickerDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 cornerRadius = 12.dp,
                                 isActive = false,
-                                accentColor = StuDOAmber
+                                accentColor = ChampagneGold
                             )
-                            .clickable { updateSeconds(base + delta) }
+                            .liquidTactileClickable(role = Role.Button) { updateSeconds(base + delta) }
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                             .testTag("custom_timer_step_${label}"),
                         contentAlignment = Alignment.Center
@@ -394,6 +400,7 @@ fun CustomTimerPickerDialog(
                         Text(
                             text = label,
                             color = StuDOWhite,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -418,16 +425,18 @@ fun CustomTimerPickerDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 cornerRadius = 12.dp,
                                 isActive = selected,
-                                accentColor = StuDOAmber
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
                             )
-                            .clickable { updateSeconds(sec) }
+                            .liquidTactileClickable(role = Role.RadioButton) { updateSeconds(sec) }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .testTag("custom_timer_dialog_preset_$sec"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = CaptureTimer.formatDuration(sec),
-                            color = if (selected) StuDOAmber else StuDOWhite.copy(alpha = 0.85f),
+                            color = if (selected) ChampagneGold else StuDOWhite.copy(alpha = 0.85f),
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -446,7 +455,7 @@ fun CustomTimerPickerDialog(
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("custom_timer_dialog_cancel")
                 ) {
-                    Text("Cancel", color = StuDOSilver)
+                    Text("Cancel", color = StuDOSilver, fontFamily = PlusJakartaSansFontFamily)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -457,14 +466,14 @@ fun CustomTimerPickerDialog(
                     },
                     enabled = isValid,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StuDOAmber,
+                        containerColor = ChampagneGold,
                         contentColor = StuDOBlack
                     ),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("custom_timer_dialog_confirm")
                 ) {
-                    Text("Set Timer", fontWeight = FontWeight.Bold)
+                    Text("Set Timer", fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.Bold)
                 }
             }
         }

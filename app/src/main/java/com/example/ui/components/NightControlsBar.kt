@@ -7,7 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -45,6 +43,8 @@ import com.example.ui.theme.GlassNightCyanGlow
 import com.example.ui.theme.GlassNightMoonAccent
 import com.example.ui.theme.GlassNightTintBottom
 import com.example.ui.theme.GlassNightTintTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
 
@@ -59,7 +59,6 @@ fun NightControlsBar(
     onSelectExposureMode: (NightExposureMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
     val durationText = uiState.nightDurationBadgeText
     val pillCd = stringResource(R.string.night_status_pill_cd, durationText)
     val engineLabel = if (uiState.isNightExtensionSupported) {
@@ -76,11 +75,11 @@ fun NightControlsBar(
                 shape = RoundedCornerShape(24.dp),
                 cornerRadius = 24.dp,
                 topColor = GlassNightTintTop.copy(alpha = 0.62f),
-                bottomColor = GlassNightTintBottom.copy(alpha = 0.78f),
-                borderWidth = 0.85.dp,
-                coolHighlightAlpha = 0.46f,
-                warmHighlightAlpha = 0.18f,
-                specularSheenAlpha = 0.16f
+                bottomColor = GlassNightTintBottom.copy(alpha = 0.76f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.14f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb taps cleanly */ } }
             .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
@@ -103,6 +102,7 @@ fun NightControlsBar(
             Text(
                 text = durationText,
                 color = StuDOWhite,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.3.sp,
@@ -125,6 +125,7 @@ fun NightControlsBar(
                 Text(
                     text = engineLabel,
                     color = if (uiState.isNightExtensionSupported) GlassNightCyanGlow else GlassNightMoonAccent,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -139,8 +140,8 @@ fun NightControlsBar(
                 .liquidGlassRecessedTrack(
                     shape = RoundedCornerShape(18.dp),
                     cornerRadius = 18.dp,
-                    coolHighlightAlpha = 0.30f,
-                    warmHighlightAlpha = 0.14f
+                    coolHighlightAlpha = 0.28f,
+                    warmHighlightAlpha = 0.06f
                 )
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -181,12 +182,11 @@ fun NightControlsBar(
                             accentColor = GlassNightMoonAccent,
                             activeFillAlpha = 0.34f
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = controlsEnabled,
                             role = Role.RadioButton
                         ) {
                             if (uiState.nightExposureMode != mode) {
-                                haptic.tick()
                                 onSelectExposureMode(mode)
                             }
                         }
@@ -201,6 +201,7 @@ fun NightControlsBar(
                     Text(
                         text = label,
                         color = textColor,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
@@ -240,10 +241,10 @@ fun NightHoldSteadyPill(
                 cornerRadius = 20.dp,
                 topColor = GlassNightTintTop.copy(alpha = 0.72f),
                 bottomColor = GlassNightTintBottom.copy(alpha = 0.86f),
-                borderWidth = 0.9.dp,
-                coolHighlightAlpha = 0.54f,
-                warmHighlightAlpha = 0.16f,
-                specularSheenAlpha = 0.18f
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.16f
             )
             .padding(horizontal = 14.dp, vertical = 7.dp)
             .semantics { contentDescription = label }
@@ -266,6 +267,7 @@ fun NightHoldSteadyPill(
         Text(
             text = label,
             color = StuDOWhite,
+            fontFamily = PlusJakartaSansFontFamily,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.2.sp,

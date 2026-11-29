@@ -64,9 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CameraLensOption
 import com.example.model.HardwareLensType
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassWarmAmberSpecular
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOSilver
@@ -322,8 +324,8 @@ fun CurvedZoomControl(
                     .liquidGlassRecessedTrack(
                         shape = RoundedCornerShape(24.dp),
                         cornerRadius = 24.dp,
-                        coolHighlightAlpha = 0.30f,
-                        warmHighlightAlpha = 0.20f
+                        coolHighlightAlpha = 0.28f,
+                        warmHighlightAlpha = 0.06f
                     )
                     .padding(
                         horizontal = if (isCompactPill) 4.dp else 5.dp,
@@ -364,22 +366,18 @@ fun CurvedZoomControl(
                             }
                             val beadScale by animateFloatAsState(
                                 targetValue = if (isSelected) 1f else 0.94f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
                                 label = "zoom_chip_scale"
                             )
                             val chipModifier = if (isSelected) {
                                 Modifier
                                     .scale(beadScale)
-                                    .liquidGlassSurface(
+                                    .liquidGlassChipSurface(
                                         shape = CircleShape,
                                         cornerRadius = 14.dp,
-                                        topColor = Color.White.copy(alpha = 0.21f),
-                                        bottomColor = GlassObsidianBottom.copy(alpha = 0.84f),
-                                        borderWidth = 0.8.dp,
-                                        coolHighlightAlpha = 0.44f,
-                                        warmHighlightAlpha = 0.28f,
-                                        specularSheenAlpha = 0.20f,
-                                        internalShadowAlpha = 0.28f
+                                        isActive = true,
+                                        accentColor = ChampagneGold,
+                                        activeFillAlpha = 0.20f
                                     )
                             } else {
                                 Modifier.clip(CircleShape)
@@ -387,8 +385,7 @@ fun CurvedZoomControl(
 
                             Box(
                                 modifier = chipModifier
-                                    .clickable(enabled = !isGestureArcActive && !isCompactPill) {
-                                        if (!isSelected) haptic.tick()
+                                    .liquidTactileClickable(enabled = !isGestureArcActive && !isCompactPill) {
                                         isPinnedArcActive = false
                                         interactionTick++
                                         if (lenses.isNotEmpty() && onLensSelected != null) {
@@ -403,7 +400,8 @@ fun CurvedZoomControl(
                             ) {
                                 Text(
                                     text = lens.label,
-                                    color = if (isSelected) StuDOFocusYellow else StuDOSilver.copy(alpha = 0.78f),
+                                    color = if (isSelected) ChampagneGold else StuDOSilver.copy(alpha = 0.78f),
+                                    fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
@@ -424,7 +422,7 @@ fun CurvedZoomControl(
                         .defaultMinSize(minWidth = 48.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isPinnedArcActive) StuDOAmber.copy(alpha = 0.22f) else Color.Transparent
+                            if (isPinnedArcActive) ChampagneGold.copy(alpha = 0.20f) else Color.Transparent
                         )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 } else {
@@ -433,10 +431,10 @@ fun CurvedZoomControl(
                             shape = CircleShape,
                             cornerRadius = 14.dp,
                             isActive = isPinnedArcActive,
-                            accentColor = StuDOAmber,
+                            accentColor = ChampagneGold,
                             inactiveTopAlpha = 0.06f,
                             inactiveBottomAlpha = 0.16f,
-                            activeFillAlpha = 0.22f
+                            activeFillAlpha = 0.20f
                         )
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 }
@@ -444,8 +442,7 @@ fun CurvedZoomControl(
                 Box(
                     modifier = Modifier
                         .semantics { contentDescription = "Zoom $readoutLabel" }
-                        .clickable(enabled = !isGestureArcActive && (canZoom || (!forceCompactPill && isIdleCollapsed))) {
-                            haptic.tick()
+                        .liquidTactileClickable(enabled = !isGestureArcActive && (canZoom || (!forceCompactPill && isIdleCollapsed))) {
                             interactionTick++
                             if (forceCompactPill) {
                                 if (canZoom) {
@@ -466,10 +463,11 @@ fun CurvedZoomControl(
                     Text(
                         text = readoutLabel,
                         color = when {
-                            isPinnedArcActive -> StuDOAmber
-                            isCompactPill -> StuDOFocusYellow
+                            isPinnedArcActive -> ChampagneGold
+                            isCompactPill -> ChampagneGold
                             else -> StuDOWhite.copy(alpha = 0.88f)
                         },
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = if (isCompactPill) 12.sp else 11.sp,
                         fontWeight = if (isCompactPill) FontWeight.Bold else FontWeight.SemiBold
                     )
@@ -687,13 +685,13 @@ private fun CurvedZoomArcCanvas(
                     cornerRadius = 18.dp,
                     topColor = Color.Transparent,
                     bottomColor = Color.Transparent,
-                    borderWidth = 0.95.dp,
-                    coolHighlightAlpha = 0.50f,
-                    warmHighlightAlpha = 0.32f,
+                    borderWidth = 1.dp,
+                    coolHighlightAlpha = 0.42f,
+                    warmHighlightAlpha = 0.12f,
                     specularSheenAlpha = 0.0f,
                     internalShadowAlpha = 0.0f
                 )
-                .clickable { onCollapse() }
+                .liquidTactileClickable { onCollapse() }
                 .padding(horizontal = 14.dp, vertical = 5.dp)
                 .testTag("curved_zoom_droplet"),
             contentAlignment = Alignment.Center
@@ -701,6 +699,7 @@ private fun CurvedZoomArcCanvas(
             Text(
                 text = formatActiveZoomReadout(zoomRatio, activeLensType),
                 color = StuDOWhite,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.4.sp

@@ -129,8 +129,8 @@ class SettingsTouchAndScrollTest {
             composeTestRule.waitForIdle()
         }
 
-        composeTestRule.onNodeWithText("STU•D•O Pro Camera").assertIsDisplayed()
-        composeTestRule.onNodeWithText("v2.0 Pro").assertIsDisplayed()
+        composeTestRule.onNodeWithText("ADVANCED SETTINGS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_advanced_accordion_header").assertIsDisplayed()
 
         // Repeated rapid swipes back to the top
         repeat(6) {
@@ -140,7 +140,7 @@ class SettingsTouchAndScrollTest {
             composeTestRule.waitForIdle()
         }
 
-        composeTestRule.onNodeWithText("PHOTO CAPTURE").assertIsDisplayed()
+        composeTestRule.onNodeWithText("PHOTO").assertIsDisplayed()
     }
 
     @Test
@@ -198,7 +198,7 @@ class SettingsTouchAndScrollTest {
             composeTestRule.waitForIdle()
         }
 
-        composeTestRule.onNodeWithText("GENERAL & HARDWARE").assertExists()
+        composeTestRule.onNodeWithText("GENERAL & STORAGE").assertExists()
     }
 
     @Test
@@ -292,8 +292,8 @@ class SettingsTouchAndScrollTest {
         val listNode = composeTestRule.onNodeWithTag("settings_lazy_column")
 
         // Verify controls inside Settings remain clickable while scrolling works
-        listNode.performScrollToNode(hasText("JPEG + RAW"))
-        composeTestRule.onNodeWithText("JPEG + RAW").performClick()
+        listNode.performScrollToNode(hasText("JPEG+RAW"))
+        composeTestRule.onNodeWithText("JPEG+RAW").performClick()
         assertEquals(RawCaptureMode.JPEG_AND_DNG, rawSelected)
 
         // Toggle expandable Watermark section off and back on inside Settings
@@ -305,19 +305,24 @@ class SettingsTouchAndScrollTest {
         composeTestRule.waitForIdle()
         assertTrue(uiState.watermarkConfig.isEnabled)
 
-        // Scroll to bottom switches/chips via swipe gestures and toggle them
+        // Select a horizontal Framing Grid preset
+        listNode.performScrollToNode(hasTestTag("settings_grid_option_thirds"))
+        composeTestRule.onNodeWithTag("settings_grid_option_thirds").performClick()
+        assertEquals(GridOption.THIRDS, gridSelected)
+
+        // Scroll to bottom, expand Advanced Settings accordion, and toggle Live RGB Histogram
         repeat(5) {
             listNode.performTouchInput {
                 swipeUp(startY = bottom * 0.85f, endY = top + 60f, durationMillis = 90L)
             }
             composeTestRule.waitForIdle()
         }
+        listNode.performScrollToNode(hasTestTag("settings_advanced_accordion_header"))
+        composeTestRule.onNodeWithTag("settings_advanced_accordion_header").performClick()
+        composeTestRule.waitForIdle()
         listNode.performScrollToNode(hasTestTag("settings_toggle_histogram"))
         composeTestRule.onNodeWithTag("settings_toggle_histogram").performClick()
-        listNode.performScrollToNode(hasText("3×3"))
-        composeTestRule.onNodeWithText("3×3").performClick()
         assertEquals(1, histogramToggled)
-        assertEquals(GridOption.THIRDS, gridSelected)
 
         // Close Settings via close button
         composeTestRule.onNodeWithTag("settings_close_button").performClick()
@@ -341,6 +346,6 @@ class SettingsTouchAndScrollTest {
             }
             composeTestRule.waitForIdle()
         }
-        composeTestRule.onNodeWithText("STU•D•O Pro Camera").assertIsDisplayed()
+        composeTestRule.onNodeWithText("ADVANCED SETTINGS").assertIsDisplayed()
     }
 }

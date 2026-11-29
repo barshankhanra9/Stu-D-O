@@ -64,15 +64,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.GlassWarmAmberSpecular
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOSilver
@@ -160,13 +164,13 @@ private fun PhotoDetailsSheetContent(
             .liquidGlassSurface(
                 shape = sheetShape,
                 cornerRadius = 28.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.92f),
+                topColor = LiquidGlassSurfaceFill.copy(alpha = 0.90f),
                 bottomColor = GlassObsidianBottom.copy(alpha = 0.96f),
                 borderWidth = 1.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
                 specularSheenAlpha = 0.14f,
-                internalShadowAlpha = 0.28f
+                internalShadowAlpha = 0.24f
             )
             // Intercept pointer events inside the sheet so taps don't dismiss via scrim
             // without merging TalkBack / Compose semantics across the scrollable children.
@@ -204,6 +208,7 @@ private fun PhotoDetailsSheetContent(
                     Text(
                         text = if (isVideoContext) "Video Details" else "Photo Details",
                         color = StuDOWhite,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.2.sp
@@ -215,14 +220,15 @@ private fun PhotoDetailsSheetContent(
                                     shape = RoundedCornerShape(8.dp),
                                     cornerRadius = 8.dp,
                                     isActive = true,
-                                    accentColor = GlassCoolBlueSpecular,
-                                    activeFillAlpha = 0.18f
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.20f
                                 )
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = badge,
-                                color = GlassCoolBlueSpecular,
+                                color = ChampagneGold,
+                                fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp
@@ -235,6 +241,7 @@ private fun PhotoDetailsSheetContent(
                     Text(
                         text = title,
                         color = StuDOSilverMuted,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -244,8 +251,7 @@ private fun PhotoDetailsSheetContent(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            IconButton(
-                onClick = onDismiss,
+            Box(
                 modifier = Modifier
                     .size(36.dp)
                     .liquidGlassChipSurface(
@@ -253,7 +259,9 @@ private fun PhotoDetailsSheetContent(
                         cornerRadius = 18.dp,
                         isActive = false
                     )
-                    .testTag("details_sheet_close_button")
+                    .liquidTactileClickable(role = Role.Button, onClick = onDismiss)
+                    .testTag("details_sheet_close_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -340,7 +348,8 @@ private fun PhotoDetailsSheetContent(
                                 Text(
                                     text = spec,
                                     color = StuDOWhite,
-                                    fontSize = 12.sp,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.3.sp
                                 )
@@ -415,11 +424,11 @@ private fun MetadataSectionCard(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(18.dp),
                 cornerRadius = 18.dp,
-                topColor = Color.White.copy(alpha = 0.07f),
-                bottomColor = Color.Black.copy(alpha = 0.32f),
-                borderWidth = 0.75.dp,
-                coolHighlightAlpha = 0.24f,
-                warmHighlightAlpha = 0.14f,
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.62f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
                 specularSheenAlpha = 0.08f,
                 internalShadowAlpha = 0.12f
             )
@@ -453,11 +462,11 @@ private fun LocationSectionCard(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(18.dp),
                 cornerRadius = 18.dp,
-                topColor = Color.White.copy(alpha = 0.07f),
-                bottomColor = Color.Black.copy(alpha = 0.32f),
-                borderWidth = 0.75.dp,
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.62f),
+                borderWidth = 1.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.18f,
+                warmHighlightAlpha = 0.06f,
                 specularSheenAlpha = 0.08f,
                 internalShadowAlpha = 0.12f
             )
@@ -624,6 +633,7 @@ private fun LiquidGlassLocationMapCard(
             Text(
                 text = coordText,
                 color = StuDOWhite,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -638,10 +648,10 @@ private fun LiquidGlassLocationMapCard(
                     shape = RoundedCornerShape(10.dp),
                     cornerRadius = 10.dp,
                     isActive = true,
-                    accentColor = StuDOAmber,
-                    activeFillAlpha = 0.24f
+                    accentColor = ChampagneGold,
+                    activeFillAlpha = 0.20f
                 )
-                .clickable {
+                .liquidTactileClickable(role = Role.Button) {
                     val geoUri = Uri.parse(
                         String.format(
                             Locale.US,
@@ -664,14 +674,15 @@ private fun LiquidGlassLocationMapCard(
         ) {
             Text(
                 text = "Open in Maps",
-                color = StuDOAmber,
+                color = ChampagneGold,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                 contentDescription = "Open coordinates in Maps",
-                tint = StuDOAmber,
+                tint = ChampagneGold,
                 modifier = Modifier.size(12.dp)
             )
         }
@@ -705,6 +716,7 @@ private fun SectionHeaderRow(
         Text(
             text = title,
             color = StuDOWhite,
+            fontFamily = PlusJakartaSansFontFamily,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.4.sp
@@ -717,6 +729,7 @@ private fun MetadataKeyValueRow(
     label: String,
     value: String
 ) {
+    val isNumeric = value.any { it.isDigit() }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -725,6 +738,7 @@ private fun MetadataKeyValueRow(
         Text(
             text = label,
             color = StuDOSilverMuted,
+            fontFamily = PlusJakartaSansFontFamily,
             fontSize = 12.sp,
             fontWeight = FontWeight.Normal,
             modifier = Modifier.padding(end = 12.dp)
@@ -732,7 +746,8 @@ private fun MetadataKeyValueRow(
         Text(
             text = value,
             color = StuDOWhite,
-            fontSize = 12.5.sp,
+            fontFamily = if (isNumeric) JetBrainsMonoFontFamily else PlusJakartaSansFontFamily,
+            fontSize = if (isNumeric) 12.sp else 12.5.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f, fill = false)

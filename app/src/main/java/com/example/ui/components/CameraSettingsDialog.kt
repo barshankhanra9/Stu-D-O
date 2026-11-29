@@ -2,13 +2,24 @@ package com.example.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,41 +31,45 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FlipCameraAndroid
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.StayCurrentPortrait
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CaptureAspectRatio
 import com.example.model.CapturePriority
@@ -72,25 +87,23 @@ import com.example.model.WatermarkCacheLimit
 import com.example.model.WatermarkPosition
 import com.example.model.WatermarkStyle
 import com.example.model.toSettingsUiState
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SettingsCategoryHeaderStyle
 import com.example.ui.theme.StuDOBlack
-import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
-// Fully opaque backdrop enables HWUI/SurfaceFlinger opaque layer occlusion over PreviewView and HUD
-private val DialogBackdropColor = Color(0xFF0C0D12)
-private val CloseButtonBrush = Brush.verticalGradient(
-    listOf(
-        Color.White.copy(alpha = 0.18f),
-        Color(0xFF14151B).copy(alpha = 0.75f)
-    )
-)
-private val CloseButtonBorderColor = Color.White.copy(alpha = 0.25f)
-private val HeaderDividerColor = Color.White.copy(alpha = 0.1f)
-private val ListContentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 28.dp)
+private val DialogBackdropFallback = Color(0xFF0A0B10)
+private val HeaderDividerColor = Color.White.copy(alpha = 0.10f)
+private val ListContentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 28.dp)
 
 @Composable
 fun CameraSettingsDialog(
@@ -131,6 +144,7 @@ fun CameraSettingsDialog(
     onSelectOemEnhancementMode: (OemEnhancementMode) -> Unit = {},
     onOpenRecycleBin: () -> Unit = {},
     onVersionTapped: () -> Unit,
+    backdropSnapshot: Bitmap? = null,
     onContentComposed: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -167,6 +181,7 @@ fun CameraSettingsDialog(
         onSelectOemEnhancementMode = onSelectOemEnhancementMode,
         onOpenRecycleBin = onOpenRecycleBin,
         onVersionTapped = onVersionTapped,
+        backdropSnapshot = backdropSnapshot,
         onContentComposed = onContentComposed,
         modifier = modifier
     )
@@ -208,6 +223,7 @@ fun CameraSettingsDialog(
     onSelectOemEnhancementMode: (OemEnhancementMode) -> Unit = {},
     onOpenRecycleBin: () -> Unit = {},
     onVersionTapped: () -> Unit,
+    backdropSnapshot: Bitmap? = null,
     onContentComposed: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -217,15 +233,39 @@ fun CameraSettingsDialog(
     val listState = rememberLazyListState()
     val isScrollInProgress = remember(listState) { { listState.isScrollInProgress } }
 
+    var activeInfoTopic by remember { mutableStateOf<SettingsInfoTopic?>(null) }
+    var isAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = activeInfoTopic != null) {
+        activeInfoTopic = null
+    }
+
+    // Zero-lag static backdrop: blur 1/8th-resolution viewfinder snapshot ONCE off-thread
+    var blurredBackdropImage by remember(backdropSnapshot) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(backdropSnapshot) {
+        if (backdropSnapshot != null && !backdropSnapshot.isRecycled) {
+            val blurred = withContext(Dispatchers.Default) {
+                runCatching {
+                    val bmp = blurSnapshotBitmap(backdropSnapshot, radius = 14)
+                    bmp.prepareToDraw()
+                    bmp.asImageBitmap()
+                }.getOrNull()
+            }
+            blurredBackdropImage = blurred
+        } else {
+            blurredBackdropImage = null
+        }
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val isGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         onToggleSaveLocation(isGranted)
     }
 
-    // Pre-warm the watermark preview cache in the background when idle so scrolling down is instant
+    // Pre-warm the watermark preview cache in the background when idle
     LaunchedEffect(settingsState.watermarkConfig) {
         if (settingsState.watermarkConfig.isEnabled &&
             WatermarkPreviewCache.get(settingsState.watermarkConfig) == null
@@ -282,481 +322,561 @@ fun CameraSettingsDialog(
     val handleToggleHistogram = remember(onToggleHistogram) { { _: Boolean -> onToggleHistogram() } }
     val handleToggleLevel = remember(onToggleLevel) { { _: Boolean -> onToggleLevel() } }
     val handleToggleShutterSound = remember(onToggleShutterSound) { { _: Boolean -> onToggleShutterSound() } }
+    val handleShowInfo = remember { { topic: SettingsInfoTopic -> activeInfoTopic = topic } }
 
-    Surface(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("settings_dialog_surface"),
-        color = DialogBackdropColor,
-        contentColor = StuDOWhite
+    val sharedSwitchColors = SwitchDefaults.colors(
+        checkedThumbColor = StuDOBlack,
+        checkedTrackColor = ChampagneGold,
+        uncheckedThumbColor = StuDOSilver,
+        uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
+        uncheckedBorderColor = Color.White.copy(alpha = 0.20f)
+    )
+
+    CompositionLocalProvider(
+        LocalSettingsSwitchColors provides sharedSwitchColors,
+        LocalStuDOHapticsEnabled provides settingsState.isHapticFeedbackEnabled
     ) {
-        Column(
-            modifier = Modifier
+        Box(
+            modifier = modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .background(DialogBackdropFallback)
+                .pointerInput(Unit) {
+                    // Prevent stray taps/gestures from reaching underlying viewfinder
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent()
+                        }
+                    }
+                }
+                .testTag("settings_dialog_surface")
         ) {
-            // Header Top Bar
-            Row(
+            // Static blurred 1/8th viewfinder snapshot + dark ambient gradient overlay (zero live shader cost)
+            blurredBackdropImage?.let { img ->
+                Image(
+                    bitmap = img,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("settings_static_blurred_backdrop")
+                )
+            }
+
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val topAlpha = if (blurredBackdropImage != null) 0.68f else 0.94f
+                        val midAlpha = if (blurredBackdropImage != null) 0.78f else 0.98f
+                        val botAlpha = if (blurredBackdropImage != null) 0.88f else 1.0f
+                        val ambientScrim = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0xFF0C0D14).copy(alpha = topAlpha),
+                                0.45f to Color(0xFF090A10).copy(alpha = midAlpha),
+                                1.0f to Color(0xFF06070B).copy(alpha = botAlpha)
+                            )
+                        )
+                        val champagneAmbientGlow = Brush.radialGradient(
+                            colors = listOf(
+                                ChampagneGold.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = androidx.compose.ui.geometry.Offset(size.width * 0.82f, size.height * 0.12f),
+                            radius = maxOf(size.width, size.height) * 0.55f
+                        )
+                        onDrawBehind {
+                            drawRect(brush = ambientScrim)
+                            drawRect(brush = champagneAmbientGlow)
+                        }
+                    }
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Sticky Compact Header
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StuDOLogo(
-                        size = 36.dp,
-                        isDarkTheme = true,
-                        contentDescription = "StuDO Logo"
-                    )
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StuDOLogo(
+                            size = 28.dp,
+                            isDarkTheme = true,
+                            contentDescription = "StuDO Logo"
+                        )
                         Text(
                             text = "SETTINGS",
                             color = StuDOWhite,
-                            fontSize = 18.sp,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 2.sp
                         )
-                        Text(
-                            text = "Preferences automatically saved across sessions",
-                            color = StuDOSilverMuted,
-                            fontSize = 12.sp
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .liquidGlassChipSurface(
+                                shape = CircleShape,
+                                cornerRadius = 18.dp,
+                                isActive = false
+                            )
+                            .liquidTactileClickable(role = Role.Button, onClick = onDismiss)
+                            .testTag("settings_close_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close settings",
+                            tint = StuDOWhite,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(CloseButtonBrush)
-                        .border(1.dp, CloseButtonBorderColor, CircleShape)
-                        .testTag("settings_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close settings",
-                        tint = StuDOWhite,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+                HorizontalDivider(
+                    color = HeaderDividerColor,
+                    thickness = 0.8.dp
+                )
 
-            HorizontalDivider(
-                color = HeaderDividerColor,
-                thickness = 0.8.dp
-            )
-
-            val sharedSwitchColors = SwitchDefaults.colors(
-                checkedThumbColor = StuDOBlack,
-                checkedTrackColor = StuDOFocusYellow,
-                uncheckedThumbColor = StuDOSilver,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.12f)
-            )
-            CompositionLocalProvider(LocalSettingsSwitchColors provides sharedSwitchColors) {
-                // Granular Virtualized LazyColumn with stable keys and distinct contentTypes for slot reuse
                 LazyColumn(
                     state = listState,
                     flingBehavior = ScrollableDefaults.flingBehavior(),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .widthIn(max = 640.dp)
                         .testTag("settings_lazy_column"),
                     contentPadding = ListContentPadding,
                     verticalArrangement = Arrangement.Top
                 ) {
-                // SECTION 1: PHOTO CAPTURE
-                item(key = "hdr_photo_capture", contentType = "section_header") {
-                    SettingsSectionHeader(title = "PHOTO CAPTURE")
-                }
+                    // =====================================================
+                    // 1. PHOTO
+                    // =====================================================
+                    item(key = "hdr_photo", contentType = "section_header") {
+                        SettingsSectionHeader(title = "PHOTO")
+                    }
 
-                // Virtualized row-level Photo Resolution card items to keep per-frame fling composition lightweight
-                item(key = "res_header", contentType = "group_header") {
-                    PhotoResolutionHeaderItem()
-                }
-                val hasStreamFooter = settingsState.actualConfiguredResolution != null
-                if (settingsState.availableResolutionOptions.isNotEmpty()) {
-                    val dynamicOptions = settingsState.availableResolutionOptions
-                    itemsIndexed(
-                        items = dynamicOptions,
-                        key = { _, opt -> "res_dyn_${opt.resolution.name}" },
-                        contentType = { _, opt ->
-                            if (opt.resolution == settingsState.photoResolution) "res_row_selected" else "res_row"
-                        }
-                    ) { index, opt ->
-                        PhotoResolutionDynamicRowItem(
-                            option = opt,
-                            isSelected = opt.resolution == settingsState.photoResolution,
-                            isBottomItem = !hasStreamFooter && index == dynamicOptions.lastIndex,
-                            onSelectResolution = onSelectPhotoResolution
+                    item(key = "card_photo_resolution", contentType = "segmented_card") {
+                        PhotoResolutionCompactCard(
+                            availableOptions = settingsState.availableResolutionOptions,
+                            selectedResolution = settingsState.photoResolution,
+                            isUhrSupported = settingsState.isUhrSupportedOnCurrentLens,
+                            uhrMegapixels = settingsState.uhrMegapixels,
+                            onSelectResolution = onSelectPhotoResolution,
+                            onShowInfo = handleShowInfo
                         )
                     }
-                } else {
-                    val fallbackResolutions = if (settingsState.isUhrSupportedOnCurrentLens) {
-                        ALL_PHOTO_RESOLUTIONS
-                    } else {
-                        NON_UHR_PHOTO_RESOLUTIONS
-                    }
-                    itemsIndexed(
-                        items = fallbackResolutions,
-                        key = { _, res -> "res_fb_${res.name}" },
-                        contentType = { _, res ->
-                            if (res == settingsState.photoResolution) "res_row_selected" else "res_row"
-                        }
-                    ) { index, res ->
-                        val title = remember(
-                            res,
-                            settingsState.uhrMegapixels,
-                            settingsState.uhrSize,
-                            settingsState.standardSensorResolutionText
-                        ) {
-                            buildFallbackResolutionTitle(
-                                res = res,
-                                uhrMegapixels = settingsState.uhrMegapixels,
-                                uhrSize = settingsState.uhrSize,
-                                standardSensorText = settingsState.standardSensorResolutionText
+
+                    if (settingsState.isRawSupportedOnCurrentLens &&
+                        settingsState.cameraMode != CameraMode.PORTRAIT &&
+                        settingsState.cameraMode != CameraMode.NIGHT
+                    ) {
+                        item(key = "card_raw_capture", contentType = "segmented_card") {
+                            RawCaptureCard(
+                                rawCaptureMode = settingsState.rawCaptureMode,
+                                onSelectRawMode = onSelectRawCaptureMode,
+                                onShowInfo = handleShowInfo
                             )
                         }
-                        PhotoResolutionFallbackRowItem(
-                            resolution = res,
-                            title = title,
-                            isSelected = res == settingsState.photoResolution,
-                            isBottomItem = !hasStreamFooter && index == fallbackResolutions.lastIndex,
-                            onSelectResolution = onSelectPhotoResolution
+                    }
+
+                    item(key = "card_hdr", contentType = "switch_row_single") {
+                        HdrSwitchCard(
+                            isHdrEnabled = settingsState.isHdrEnabled,
+                            onToggleHdr = onToggleHdr,
+                            onShowInfo = handleShowInfo
                         )
                     }
-                }
-                settingsState.actualConfiguredResolution?.let { actualRes ->
-                    item(key = "res_active_stream", contentType = "res_stream_footer") {
-                        PhotoResolutionStreamFooterItem(actualConfiguredSize = actualRes)
-                    }
-                }
 
-                // Virtualized row-level Capture Priority card items
-                item(key = "prio_header", contentType = "group_header") {
-                    CapturePriorityHeaderItem()
-                }
-                itemsIndexed(
-                    items = CAPTURE_PRIORITIES,
-                    key = { _, priority -> "prio_${priority.name}" },
-                    contentType = { _, priority ->
-                        if (priority == settingsState.capturePriority) "prio_row_selected" else "prio_row"
-                    }
-                ) { index, priority ->
-                    CapturePriorityRowItem(
-                        priority = priority,
-                        isSelected = priority == settingsState.capturePriority,
-                        isBottomItem = index == CAPTURE_PRIORITIES.lastIndex,
-                        onSelectPriority = onSelectCapturePriority
-                    )
-                }
-
-                if (settingsState.isRawSupportedOnCurrentLens &&
-                    settingsState.cameraMode != com.example.model.CameraMode.PORTRAIT &&
-                    settingsState.cameraMode != com.example.model.CameraMode.NIGHT
-                ) {
-                    item(key = "card_raw_capture", contentType = "chip_row_card") {
-                        RawCaptureCard(
-                            rawCaptureMode = settingsState.rawCaptureMode,
-                            onSelectRawMode = onSelectRawCaptureMode
+                    item(key = "card_watermark", contentType = "watermark_card") {
+                        WatermarkCard(
+                            watermarkConfig = settingsState.watermarkConfig,
+                            isPostCaptureWatermarkEditingEnabled = settingsState.isPostCaptureWatermarkEditingEnabled,
+                            isWatermarkCacheLimitConfigured = settingsState.isWatermarkCacheLimitConfigured,
+                            watermarkCacheLimit = settingsState.watermarkCacheLimit,
+                            storageStats = settingsState.privateOriginalStorageStats,
+                            onToggleWatermark = onToggleWatermark,
+                            onOpenWatermarkStudio = onOpenWatermarkStudio,
+                            onSetPostCaptureWatermarkEditing = onSetPostCaptureWatermarkEditing,
+                            onSetWatermarkCacheLimit = onSetWatermarkCacheLimit,
+                            onClearAllPrivateOriginals = onClearAllPrivateOriginals,
+                            onShowInfo = handleShowInfo,
+                            isScrollInProgress = isScrollInProgress
                         )
                     }
-                }
 
-                item(key = "card_hdr", contentType = "switch_row_single") {
-                    HdrSwitchCard(
-                        isHdrEnabled = settingsState.isHdrEnabled,
-                        onToggleHdr = onToggleHdr
-                    )
-                }
+                    // =====================================================
+                    // 2. VIDEO
+                    // =====================================================
+                    item(key = "hdr_video", contentType = "section_header") {
+                        SettingsSectionHeader(title = "VIDEO")
+                    }
 
-                item(key = "card_watermark", contentType = "watermark_card") {
-                    WatermarkCard(
-                        watermarkConfig = settingsState.watermarkConfig,
-                        isPostCaptureWatermarkEditingEnabled = settingsState.isPostCaptureWatermarkEditingEnabled,
-                        isWatermarkCacheLimitConfigured = settingsState.isWatermarkCacheLimitConfigured,
-                        watermarkCacheLimit = settingsState.watermarkCacheLimit,
-                        storageStats = settingsState.privateOriginalStorageStats,
-                        onToggleWatermark = onToggleWatermark,
-                        onOpenWatermarkStudio = onOpenWatermarkStudio,
-                        onSetPostCaptureWatermarkEditing = onSetPostCaptureWatermarkEditing,
-                        onSetWatermarkCacheLimit = onSetWatermarkCacheLimit,
-                        onClearAllPrivateOriginals = onClearAllPrivateOriginals,
-                        isScrollInProgress = isScrollInProgress
-                    )
-                }
+                    item(key = "card_video_quality", contentType = "segmented_card") {
+                        VideoQualityCard(
+                            supportedQualities = settingsState.supportedVideoQualities,
+                            selectedQuality = settingsState.videoQuality,
+                            onSelectQuality = onSelectVideoQuality,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
 
-                // SECTION 2: OEM ENHANCEMENT & PROCESSING
-                item(key = "hdr_oem_enhancement", contentType = "section_header") {
-                    SettingsSectionHeader(title = "OEM ENHANCEMENT & PROCESSING")
-                }
+                    item(key = "card_video_fps", contentType = "segmented_card") {
+                        VideoFpsCard(
+                            supportedFps = settingsState.supportedVideoFps,
+                            selectedFps = settingsState.videoFps,
+                            onSelectFps = onSelectVideoFps,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
 
-                item(key = "card_oem_engine", contentType = "oem_card") {
-                    OemEnhancementCard(
-                        activeAdapterName = settingsState.activeOemAdapterName,
-                        oemEnhancementMode = settingsState.oemEnhancementMode,
-                        onSelectMode = onSelectOemEnhancementMode
-                    )
-                }
+                    if (settingsState.isVideoStabilizationSupported) {
+                        item(
+                            key = "switch_video_eis",
+                            contentType = if (settingsState.isVideoStabilizationEnabled) "switch_row_on" else "switch_row_off"
+                        ) {
+                            GroupedSwitchItem(
+                                glyph = StuDOSettingGlyph.EIS_STABILIZATION,
+                                title = "Electronic Video Stabilization (EIS)",
+                                infoTopic = SettingsInfoTopic.EIS,
+                                onShowInfo = handleShowInfo,
+                                isChecked = settingsState.isVideoStabilizationEnabled,
+                                onCheckedChange = handleToggleVideoStabilization,
+                                testTag = "settings_toggle_video_stabilization",
+                                groupPosition = CardGroupPosition.TOP
+                            )
+                        }
+                    }
 
-                // SECTION 3: VIDEO RECORDING
-                item(key = "hdr_video_recording", contentType = "section_header") {
-                    SettingsSectionHeader(title = "VIDEO RECORDING")
-                }
-
-                item(key = "card_video_quality", contentType = "chip_row_card") {
-                    VideoQualityCard(
-                        supportedQualities = settingsState.supportedVideoQualities,
-                        selectedQuality = settingsState.videoQuality,
-                        onSelectQuality = onSelectVideoQuality
-                    )
-                }
-
-                item(key = "card_video_fps", contentType = "chip_row_card") {
-                    VideoFpsCard(
-                        supportedFps = settingsState.supportedVideoFps,
-                        selectedFps = settingsState.videoFps,
-                        onSelectFps = onSelectVideoFps
-                    )
-                }
-
-                if (settingsState.isVideoStabilizationSupported) {
                     item(
-                        key = "switch_video_eis",
-                        contentType = if (settingsState.isVideoStabilizationEnabled) "switch_row_on" else "switch_row_off"
+                        key = "switch_video_audio",
+                        contentType = if (settingsState.isAudioEnabled) "switch_row_on" else "switch_row_off"
                     ) {
                         GroupedSwitchItem(
-                            icon = Icons.Default.StayCurrentPortrait,
-                            title = "Electronic Video Stabilization (EIS)",
-                            subtitle = "Smooth handheld camera jitter and motion vibrations using sensor EIS pipeline",
-                            isChecked = settingsState.isVideoStabilizationEnabled,
-                            onCheckedChange = handleToggleVideoStabilization,
-                            testTag = "settings_toggle_video_stabilization",
-                            groupPosition = CardGroupPosition.TOP
+                            glyph = StuDOSettingGlyph.RECORD_AUDIO,
+                            title = "Record Audio",
+                            infoTopic = SettingsInfoTopic.RECORD_AUDIO,
+                            onShowInfo = handleShowInfo,
+                            isChecked = settingsState.isAudioEnabled,
+                            onCheckedChange = handleToggleAudio,
+                            testTag = "settings_toggle_video_audio",
+                            groupPosition = if (settingsState.isVideoStabilizationSupported) CardGroupPosition.BOTTOM else CardGroupPosition.SINGLE
                         )
                     }
-                }
 
-                val supportsHevc = settingsState.supportedVideoCodecs.contains(VideoCodecOption.HEVC)
+                    // =====================================================
+                    // 3. VIEWFINDER & TOOLS
+                    // =====================================================
+                    item(key = "hdr_viewfinder_tools", contentType = "section_header") {
+                        SettingsSectionHeader(title = "VIEWFINDER & TOOLS")
+                    }
 
-                item(
-                    key = "switch_video_audio",
-                    contentType = if (settingsState.isAudioEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.AutoMirrored.Filled.VolumeUp,
-                        title = "Record Audio",
-                        subtitle = "Synchronize microphone audio track during video recording",
-                        isChecked = settingsState.isAudioEnabled,
-                        onCheckedChange = handleToggleAudio,
-                        testTag = "settings_toggle_video_audio",
-                        groupPosition = if (settingsState.isVideoStabilizationSupported) CardGroupPosition.MIDDLE else CardGroupPosition.TOP
-                    )
-                }
+                    item(key = "card_framing_grid", contentType = "grid_horizontal_card") {
+                        FramingGridCard(
+                            selectedGrid = settingsState.selectedGrid,
+                            onSelectGrid = onSelectGrid,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
 
-                if (supportsHevc) {
+                    item(key = "card_aspect_ratio", contentType = "segmented_card") {
+                        AspectRatioCard(
+                            selectedRatio = settingsState.aspectRatio,
+                            onSelectAspectRatio = onSelectAspectRatio,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
+
+                    item(key = "card_capture_timer", contentType = "segmented_card") {
+                        CaptureTimerCard(
+                            selectedTimer = settingsState.selectedTimer,
+                            onSelectTimer = onSelectTimer,
+                            customTimerSeconds = settingsState.customTimerSeconds,
+                            onSetCustomTimerSeconds = onSetCustomTimerSeconds,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
+
                     item(
-                        key = "switch_video_codec",
-                        contentType = if (settingsState.videoCodec == VideoCodecOption.HEVC) "switch_row_on" else "switch_row_off"
+                        key = "switch_hud_level",
+                        contentType = if (settingsState.isLevelIndicatorEnabled) "switch_row_on" else "switch_row_off"
                     ) {
                         GroupedSwitchItem(
-                            icon = Icons.Default.Tune,
-                            title = "High Efficiency Video (H.265 / HEVC)",
-                            subtitle = "Captures videos in HEVC format to reduce storage size while preserving quality",
-                            isChecked = settingsState.videoCodec == VideoCodecOption.HEVC,
-                            onCheckedChange = handleSelectVideoCodec,
-                            testTag = "settings_toggle_video_codec",
-                            groupPosition = CardGroupPosition.BOTTOM
+                            glyph = StuDOSettingGlyph.HORIZON_LEVEL,
+                            title = "Horizon Level Indicator",
+                            infoTopic = SettingsInfoTopic.HORIZON_LEVEL,
+                            onShowInfo = handleShowInfo,
+                            isChecked = settingsState.isLevelIndicatorEnabled,
+                            onCheckedChange = handleToggleLevel,
+                            testTag = "settings_toggle_level",
+                            groupPosition = CardGroupPosition.SINGLE
                         )
                     }
-                } else {
+
+                    // =====================================================
+                    // 4. GENERAL & STORAGE
+                    // =====================================================
+                    item(key = "hdr_general_storage", contentType = "section_header") {
+                        SettingsSectionHeader(title = "GENERAL & STORAGE")
+                    }
+
+                    item(key = "card_recycle_bin", contentType = "action_card") {
+                        RecycleBinSettingsCard(
+                            binCount = settingsState.binCount,
+                            onOpenRecycleBin = onOpenRecycleBin,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
+
                     item(
-                        key = "info_video_codec",
-                        contentType = "info_row"
+                        key = "switch_selfie_mirror",
+                        contentType = if (settingsState.isSelfieMirrorEnabled) "switch_row_on" else "switch_row_off"
                     ) {
-                        GroupedInfoItem(
-                            icon = Icons.Default.Tune,
-                            title = "Video Codec: H.264 / AVC",
-                            subtitle = "Standard MP4/AVC encoder active (HEVC encoder not advertised on this device)",
-                            badgeText = "AVC",
-                            testTag = "settings_info_video_codec",
-                            groupPosition = CardGroupPosition.BOTTOM
+                        GroupedSwitchItem(
+                            glyph = StuDOSettingGlyph.SELFIE_MIRROR,
+                            title = "Mirror Front Camera Selfies",
+                            infoTopic = SettingsInfoTopic.SELFIE_MIRROR,
+                            onShowInfo = handleShowInfo,
+                            isChecked = settingsState.isSelfieMirrorEnabled,
+                            onCheckedChange = handleToggleSelfieMirror,
+                            testTag = "settings_toggle_selfie_mirror",
+                            groupPosition = CardGroupPosition.SINGLE
                         )
                     }
-                }
 
-                // SECTION 4: GENERAL & HARDWARE
-                item(key = "hdr_general_hardware", contentType = "section_header") {
-                    SettingsSectionHeader(title = "GENERAL & HARDWARE")
-                }
+                    item(key = "card_volume_key", contentType = "segmented_card") {
+                        VolumeKeyCard(
+                            volumeKeyAction = settingsState.volumeKeyAction,
+                            onSelectVolumeKeyAction = onSelectVolumeKeyAction,
+                            onShowInfo = handleShowInfo
+                        )
+                    }
 
-                item(
-                    key = "switch_selfie_mirror",
-                    contentType = if (settingsState.isSelfieMirrorEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.FlipCameraAndroid,
-                        title = "Mirror Front Camera Selfies",
-                        subtitle = "Save front camera selfies as viewed in the preview mirror",
-                        isChecked = settingsState.isSelfieMirrorEnabled,
-                        onCheckedChange = handleToggleSelfieMirror,
-                        testTag = "settings_toggle_selfie_mirror",
-                        groupPosition = CardGroupPosition.TOP
-                    )
-                }
+                    item(
+                        key = "switch_hud_sound",
+                        contentType = if (settingsState.isShutterSoundEnabled) "switch_row_on" else "switch_row_off"
+                    ) {
+                        GroupedSwitchItem(
+                            glyph = StuDOSettingGlyph.SHUTTER_SOUND,
+                            title = "Shutter Click Sound",
+                            infoTopic = SettingsInfoTopic.SHUTTER_SOUND,
+                            onShowInfo = handleShowInfo,
+                            isChecked = settingsState.isShutterSoundEnabled,
+                            onCheckedChange = handleToggleShutterSound,
+                            testTag = "settings_toggle_sound",
+                            groupPosition = CardGroupPosition.SINGLE
+                        )
+                    }
 
-                item(
-                    key = "switch_save_location",
-                    contentType = if (settingsState.isSaveLocationEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.LocationOn,
-                        title = "Save Location (Geotagging)",
-                        subtitle = "Attach GPS coordinates to photo and video EXIF metadata",
-                        isChecked = settingsState.isSaveLocationEnabled,
-                        onCheckedChange = handleSaveLocationChange,
-                        testTag = "settings_toggle_save_location",
-                        groupPosition = CardGroupPosition.MIDDLE
-                    )
-                }
+                    // =====================================================
+                    // 5. ADVANCED SETTINGS (Collapsible Accordion)
+                    // =====================================================
+                    item(key = "advanced_settings_accordion", contentType = "accordion") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                                .animateContentSize(
+                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                                )
+                        ) {
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (isAdvancedExpanded) 180f else 0f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                                label = "advanced_chevron_rotation"
+                            )
 
-                item(
-                    key = "switch_keep_screen_awake",
-                    contentType = if (settingsState.isKeepScreenAwakeEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.StayCurrentPortrait,
-                        title = "Keep Screen Awake",
-                        subtitle = "Prevent display from dimming while camera viewfinder is active",
-                        isChecked = settingsState.isKeepScreenAwakeEnabled,
-                        onCheckedChange = handleToggleKeepScreenAwake,
-                        testTag = "settings_toggle_screen_awake",
-                        groupPosition = CardGroupPosition.MIDDLE
-                    )
-                }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .liquidGlassSurface(
+                                        shape = RoundedCornerShape(22.dp),
+                                        cornerRadius = 22.dp,
+                                        topColor = LiquidGlassSurfaceFill,
+                                        bottomColor = Color(0xFF141418).copy(alpha = 0.68f),
+                                        activeGlowColor = if (isAdvancedExpanded) ChampagneGold else null
+                                    )
+                                    .liquidTactileClickable(role = Role.Button) {
+                                        isAdvancedExpanded = !isAdvancedExpanded
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("settings_advanced_accordion_header"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StuDOGlyphIcon(
+                                        glyph = StuDOSettingGlyph.ADVANCED_TUNING,
+                                        tint = ChampagneGold,
+                                        size = 18.dp,
+                                        contentDescription = "Advanced Settings"
+                                    )
+                                    Text(
+                                        text = "ADVANCED SETTINGS",
+                                        style = SettingsCategoryHeaderStyle
+                                    )
+                                }
 
-                item(
-                    key = "switch_haptic_feedback",
-                    contentType = if (settingsState.isHapticFeedbackEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.Vibration,
-                        title = "Haptic Feedback",
-                        subtitle = "Vibrate softly on shutter capture, focus lock, and control toggles",
-                        isChecked = settingsState.isHapticFeedbackEnabled,
-                        onCheckedChange = handleToggleHapticFeedback,
-                        testTag = "settings_toggle_haptics",
-                        groupPosition = CardGroupPosition.BOTTOM
-                    )
-                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (isAdvancedExpanded) "HIDE" else "8 ITEMS",
+                                        color = StuDOSilverMuted,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (isAdvancedExpanded) "Collapse Advanced Settings" else "Expand Advanced Settings",
+                                        tint = ChampagneGold,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .graphicsLayer { rotationZ = chevronRotation }
+                                    )
+                                }
+                            }
 
-                item(key = "card_volume_key", contentType = "chip_row_card") {
-                    VolumeKeyCard(
-                        volumeKeyAction = settingsState.volumeKeyAction,
-                        onSelectVolumeKeyAction = onSelectVolumeKeyAction
-                    )
-                }
+                            AnimatedVisibility(
+                                visible = isAdvancedExpanded,
+                                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_advanced_accordion_content")
+                                ) {
+                                    CapturePriorityCard(
+                                        selectedPriority = settingsState.capturePriority,
+                                        actualConfiguredSize = settingsState.actualConfiguredResolution,
+                                        onSelectPriority = onSelectCapturePriority,
+                                        onShowInfo = handleShowInfo
+                                    )
 
-                item(key = "card_recycle_bin", contentType = "action_card") {
-                    RecycleBinSettingsCard(
-                        binCount = settingsState.binCount,
-                        onOpenRecycleBin = onOpenRecycleBin
-                    )
-                }
+                                    OemEnhancementCard(
+                                        activeAdapterName = settingsState.activeOemAdapterName,
+                                        oemEnhancementMode = settingsState.oemEnhancementMode,
+                                        onSelectMode = onSelectOemEnhancementMode,
+                                        onShowInfo = handleShowInfo
+                                    )
 
-                // SECTION 5: DISPLAY & HUD OVERLAYS
-                item(key = "hdr_display_hud", contentType = "section_header") {
-                    SettingsSectionHeader(title = "DISPLAY & HUD OVERLAYS")
-                }
+                                    val supportsHevc = settingsState.supportedVideoCodecs.contains(VideoCodecOption.HEVC)
+                                    if (supportsHevc) {
+                                        GroupedSwitchItem(
+                                            glyph = StuDOSettingGlyph.HEVC_CODEC,
+                                            title = "High Efficiency Video (H.265 / HEVC)",
+                                            infoTopic = SettingsInfoTopic.HEVC_CODEC,
+                                            onShowInfo = handleShowInfo,
+                                            isChecked = settingsState.videoCodec == VideoCodecOption.HEVC,
+                                            onCheckedChange = handleSelectVideoCodec,
+                                            testTag = "settings_toggle_video_codec",
+                                            groupPosition = CardGroupPosition.TOP
+                                        )
+                                    } else {
+                                        GroupedInfoItem(
+                                            glyph = StuDOSettingGlyph.HEVC_CODEC,
+                                            title = "Video Codec: H.264 / AVC",
+                                            badgeText = "AVC",
+                                            infoTopic = SettingsInfoTopic.HEVC_CODEC,
+                                            onShowInfo = handleShowInfo,
+                                            testTag = "settings_info_video_codec",
+                                            groupPosition = CardGroupPosition.TOP
+                                        )
+                                    }
 
-                item(
-                    key = "switch_hud_histogram",
-                    contentType = if (settingsState.isHistogramEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.Tune,
-                        title = "Live RGB Histogram",
-                        subtitle = "Display real-time exposure distribution HUD on the camera preview",
-                        isChecked = settingsState.isHistogramEnabled,
-                        onCheckedChange = handleToggleHistogram,
-                        testTag = "settings_toggle_histogram",
-                        groupPosition = CardGroupPosition.TOP
-                    )
-                }
+                                    GroupedSwitchItem(
+                                        glyph = StuDOSettingGlyph.RGB_HISTOGRAM,
+                                        title = "Live RGB Histogram",
+                                        infoTopic = SettingsInfoTopic.RGB_HISTOGRAM,
+                                        onShowInfo = handleShowInfo,
+                                        isChecked = settingsState.isHistogramEnabled,
+                                        onCheckedChange = handleToggleHistogram,
+                                        testTag = "settings_toggle_histogram",
+                                        groupPosition = CardGroupPosition.MIDDLE
+                                    )
 
-                item(
-                    key = "switch_hud_level",
-                    contentType = if (settingsState.isLevelIndicatorEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.Default.ScreenRotation,
-                        title = "Horizon Level Indicator",
-                        subtitle = "Electronic horizon guide to keep shots level and aligned",
-                        isChecked = settingsState.isLevelIndicatorEnabled,
-                        onCheckedChange = handleToggleLevel,
-                        testTag = "settings_toggle_level",
-                        groupPosition = CardGroupPosition.MIDDLE
-                    )
-                }
+                                    GroupedSwitchItem(
+                                        glyph = StuDOSettingGlyph.SAVE_LOCATION,
+                                        title = "Save Location (Geotagging)",
+                                        infoTopic = SettingsInfoTopic.SAVE_LOCATION,
+                                        onShowInfo = handleShowInfo,
+                                        isChecked = settingsState.isSaveLocationEnabled,
+                                        onCheckedChange = handleSaveLocationChange,
+                                        testTag = "settings_toggle_save_location",
+                                        groupPosition = CardGroupPosition.MIDDLE
+                                    )
 
-                item(
-                    key = "switch_hud_sound",
-                    contentType = if (settingsState.isShutterSoundEnabled) "switch_row_on" else "switch_row_off"
-                ) {
-                    GroupedSwitchItem(
-                        icon = Icons.AutoMirrored.Filled.VolumeUp,
-                        title = "Shutter Click Sound",
-                        subtitle = "Audible feedback tone on capture",
-                        isChecked = settingsState.isShutterSoundEnabled,
-                        onCheckedChange = handleToggleShutterSound,
-                        testTag = "settings_toggle_sound",
-                        groupPosition = CardGroupPosition.BOTTOM
-                    )
-                }
+                                    GroupedSwitchItem(
+                                        glyph = StuDOSettingGlyph.KEEP_AWAKE,
+                                        title = "Keep Screen Awake",
+                                        infoTopic = SettingsInfoTopic.KEEP_AWAKE,
+                                        onShowInfo = handleShowInfo,
+                                        isChecked = settingsState.isKeepScreenAwakeEnabled,
+                                        onCheckedChange = handleToggleKeepScreenAwake,
+                                        testTag = "settings_toggle_screen_awake",
+                                        groupPosition = CardGroupPosition.MIDDLE
+                                    )
 
-                item(key = "card_framing_grid", contentType = "chip_row_card") {
-                    FramingGridCard(
-                        selectedGrid = settingsState.selectedGrid,
-                        onSelectGrid = onSelectGrid
-                    )
-                }
+                                    GroupedSwitchItem(
+                                        glyph = StuDOSettingGlyph.HAPTICS,
+                                        title = "Haptic Feedback",
+                                        infoTopic = SettingsInfoTopic.HAPTICS,
+                                        onShowInfo = handleShowInfo,
+                                        isChecked = settingsState.isHapticFeedbackEnabled,
+                                        onCheckedChange = handleToggleHapticFeedback,
+                                        testTag = "settings_toggle_haptics",
+                                        groupPosition = CardGroupPosition.BOTTOM
+                                    )
 
-                item(key = "card_capture_timer", contentType = "chip_row_card") {
-                    CaptureTimerCard(
-                        selectedTimer = settingsState.selectedTimer,
-                        onSelectTimer = onSelectTimer,
-                        customTimerSeconds = settingsState.customTimerSeconds,
-                        onSetCustomTimerSeconds = onSetCustomTimerSeconds
-                    )
-                }
+                                    AboutHardwareCard(
+                                        onVersionTapped = onVersionTapped,
+                                        onShowInfo = handleShowInfo
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                item(key = "card_aspect_ratio", contentType = "chip_row_card") {
-                    AspectRatioCard(
-                        selectedRatio = settingsState.aspectRatio,
-                        onSelectAspectRatio = onSelectAspectRatio
-                    )
-                }
-
-                // SECTION 6: ABOUT & HARDWARE INFO
-                item(key = "hdr_about_hardware", contentType = "section_header") {
-                    SettingsSectionHeader(title = "ABOUT & HARDWARE INFO")
-                }
-
-                item(key = "card_about_hardware", contentType = "about_card") {
-                    AboutHardwareCard(
-                        onVersionTapped = onVersionTapped
-                    )
-                }
-
-                item(key = "settings_bottom_spacer", contentType = "spacer") {
-                    Spacer(modifier = Modifier.height(16.dp))
+                    item(key = "settings_bottom_spacer", contentType = "spacer") {
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                 }
             }
+
+            // Floating Liquid Glass `(i)` Info Sheet
+            AnimatedVisibility(
+                visible = activeInfoTopic != null,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(130))
+            ) {
+                activeInfoTopic?.let { topic ->
+                    SettingsInfoModalOverlay(
+                        topic = topic,
+                        settingsState = settingsState,
+                        onDismiss = { activeInfoTopic = null }
+                    )
+                }
             }
         }
     }

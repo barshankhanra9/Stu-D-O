@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,12 +61,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.BinMediaItem
-import com.example.ui.theme.GlassCoolBlueSpecular
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOCarbon
-import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
@@ -117,6 +119,7 @@ fun RecycleBinDialog(
                     Text(
                         text = "STU•D•O BIN",
                         color = StuDOWhite,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 2.sp
@@ -130,6 +133,7 @@ fun RecycleBinDialog(
                     Text(
                         text = countText,
                         color = StuDOSilverMuted,
+                        fontFamily = if (binItems.isEmpty()) PlusJakartaSansFontFamily else JetBrainsMonoFontFamily,
                         fontSize = 12.sp
                     )
                 }
@@ -146,7 +150,7 @@ fun RecycleBinDialog(
                                     cornerRadius = 16.dp,
                                     isActive = false
                                 )
-                                .clickable { pendingClearConfirm = true }
+                                .liquidTactileClickable(role = Role.Button) { pendingClearConfirm = true }
                                 .padding(horizontal = 10.dp, vertical = 7.dp)
                                 .testTag("bin_clear_all_button"),
                             contentAlignment = Alignment.Center
@@ -164,6 +168,7 @@ fun RecycleBinDialog(
                                 Text(
                                     text = "Empty",
                                     color = StuDOSilver,
+                                    fontFamily = PlusJakartaSansFontFamily,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -178,7 +183,7 @@ fun RecycleBinDialog(
                                 shape = CircleShape,
                                 cornerRadius = 19.dp
                             )
-                            .clickable(onClick = onDismiss)
+                            .liquidTactileClickable(role = Role.Button, onClick = onDismiss)
                             .testTag("bin_close_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -212,8 +217,11 @@ fun RecycleBinDialog(
                                 .liquidGlassSurface(
                                     shape = CircleShape,
                                     cornerRadius = 32.dp,
-                                    topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                                    bottomColor = GlassObsidianBottom.copy(alpha = 0.72f)
+                                    topColor = LiquidGlassSurfaceFill,
+                                    bottomColor = GlassObsidianBottom.copy(alpha = 0.68f),
+                                    borderWidth = 1.dp,
+                                    coolHighlightAlpha = 0.28f,
+                                    warmHighlightAlpha = 0.06f
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -227,12 +235,14 @@ fun RecycleBinDialog(
                         Text(
                             text = "StuDO Bin is empty",
                             color = StuDOWhite,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "Photos and videos you delete from the StuDO gallery appear here so you can restore or permanently remove them.",
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
                             lineHeight = 18.sp
@@ -362,11 +372,13 @@ private fun RecycleBinItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .liquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                cornerRadius = 18.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.52f),
+                shape = RoundedCornerShape(20.dp),
+                cornerRadius = 20.dp,
+                topColor = LiquidGlassSurfaceFill,
                 bottomColor = GlassObsidianBottom.copy(alpha = 0.68f),
-                borderWidth = 0.8.dp
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f
             )
             .padding(10.dp)
             .testTag("bin_item_${item.id}"),
@@ -442,6 +454,7 @@ private fun RecycleBinItemCard(
             Text(
                 text = item.displayName,
                 color = StuDOWhite,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -460,6 +473,7 @@ private fun RecycleBinItemCard(
             Text(
                 text = metaParts,
                 color = StuDOSilverMuted,
+                fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -477,10 +491,10 @@ private fun RecycleBinItemCard(
                             shape = RoundedCornerShape(10.dp),
                             cornerRadius = 10.dp,
                             isActive = true,
-                            accentColor = GlassCoolBlueSpecular,
-                            activeFillAlpha = 0.18f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
-                        .clickable(onClick = onRestore)
+                        .liquidTactileClickable(role = Role.Button, onClick = onRestore)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("bin_restore_${item.id}"),
                     contentAlignment = Alignment.Center
@@ -492,12 +506,13 @@ private fun RecycleBinItemCard(
                         Icon(
                             imageVector = Icons.Default.RestoreFromTrash,
                             contentDescription = "Restore",
-                            tint = GlassCoolBlueSpecular,
+                            tint = ChampagneGold,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "Restore",
-                            color = GlassCoolBlueSpecular,
+                            color = ChampagneGold,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -511,7 +526,7 @@ private fun RecycleBinItemCard(
                             cornerRadius = 10.dp,
                             isActive = false
                         )
-                        .clickable(onClick = onDeleteForever)
+                        .liquidTactileClickable(role = Role.Button, onClick = onDeleteForever)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("bin_delete_${item.id}"),
                     contentAlignment = Alignment.Center
@@ -529,6 +544,7 @@ private fun RecycleBinItemCard(
                         Text(
                             text = "Delete",
                             color = StuDOSilver,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )

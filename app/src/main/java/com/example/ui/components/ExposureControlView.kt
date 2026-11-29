@@ -1,13 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +12,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
@@ -30,16 +21,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.StuDOAmber
-import com.example.ui.theme.StuDOBlack
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOWhite
 import java.util.Locale
@@ -63,24 +55,15 @@ fun ExposureControlView(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.15f),
-                        Color(0xFF14151D).copy(alpha = 0.85f)
-                    )
-                )
-            )
-            .border(
-                1.dp,
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.35f),
-                        Color.White.copy(alpha = 0.08f)
-                    )
-                ),
-                RoundedCornerShape(22.dp)
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                cornerRadius = 22.dp,
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.68f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.12f
             )
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("exposure_control_panel")
@@ -102,7 +85,7 @@ fun ExposureControlView(
                     Icon(
                         imageVector = Icons.Default.WbSunny,
                         contentDescription = "Exposure",
-                        tint = StuDOAmber,
+                        tint = ChampagneGold,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -110,7 +93,7 @@ fun ExposureControlView(
                         color = StuDOWhite,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = JetBrainsMonoFontFamily
                     )
                 }
 
@@ -120,14 +103,19 @@ fun ExposureControlView(
                 if (exposureIndex != 0) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .clickable { onExposureChanged(0) }
+                            .liquidGlassChipSurface(
+                                shape = RoundedCornerShape(8.dp),
+                                cornerRadius = 8.dp,
+                                isActive = false,
+                                accentColor = ChampagneGold
+                            )
+                            .liquidTactileClickable(role = Role.Button) { onExposureChanged(0) }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = "RESET",
-                            color = StuDOAmber,
+                            color = ChampagneGold,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -138,10 +126,12 @@ fun ExposureControlView(
                 // Close Button
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .clickable(onClick = onClose),
+                        .size(22.dp)
+                        .liquidGlassChipSurface(
+                            shape = CircleShape,
+                            cornerRadius = 11.dp
+                        )
+                        .liquidTactileClickable(role = Role.Button, onClick = onClose),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -162,8 +152,8 @@ fun ExposureControlView(
                 valueRange = minExposureIndex.toFloat()..maxExposureIndex.toFloat(),
                 steps = (maxExposureIndex - minExposureIndex - 1).coerceAtLeast(0),
                 colors = SliderDefaults.colors(
-                    thumbColor = StuDOAmber,
-                    activeTrackColor = StuDOAmber,
+                    thumbColor = ChampagneGold,
+                    activeTrackColor = ChampagneGold,
                     inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                 ),
                 modifier = Modifier.height(28.dp)
@@ -180,12 +170,14 @@ fun ExposureControlView(
                 Text(
                     text = String.format(Locale.US, "%.0f", minEV),
                     color = StuDOSilver,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = "0",
-                    color = if (exposureIndex == 0) StuDOAmber else StuDOSilver,
+                    color = if (exposureIndex == 0) ChampagneGold else StuDOSilver,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -193,9 +185,11 @@ fun ExposureControlView(
                 Text(
                     text = String.format(Locale.US, "+%.0f", maxEV),
                     color = StuDOSilver,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp
                 )
             }
         }
     }
 }
+

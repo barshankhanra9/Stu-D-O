@@ -336,6 +336,7 @@ fun CameraViewfinder(
     orientationState: kotlinx.coroutines.flow.StateFlow<com.example.model.DeviceOrientationState>? = null,
     proAssistFrameState: kotlinx.coroutines.flow.StateFlow<com.example.util.ProAssistOverlayFrame?>? = null,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {},
+    onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -370,6 +371,37 @@ fun CameraViewfinder(
     val latestOnNightBindingChanged by rememberUpdatedState(onNightBindingChanged)
     val latestOnExposureTelemetry by rememberUpdatedState(onExposureTelemetry)
     val latestOnProAssistFrame by rememberUpdatedState(onProAssistFrame)
+    val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
+
+    DisposableEffect(Unit) {
+        val provider: () -> Bitmap? = {
+            try {
+                val pv = previewViewInstance
+                var tv: android.view.TextureView? = null
+                if (pv != null) {
+                    for (i in 0 until pv.childCount) {
+                        val child = pv.getChildAt(i)
+                        if (child is android.view.TextureView) {
+                            tv = child
+                            break
+                        }
+                    }
+                }
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    tv.getBitmap(
+                        (tv.width / 8).coerceIn(48, 240),
+                        (tv.height / 8).coerceIn(64, 320)
+                    )
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        latestOnSnapshotProviderReady?.invoke(provider)
+        onDispose { }
+    }
 
     val isOverlayBlocking = uiState.isSettingsOpen ||
         uiState.isWatermarkStudioOpen ||

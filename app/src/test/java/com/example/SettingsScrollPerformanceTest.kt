@@ -174,8 +174,9 @@ class SettingsScrollPerformanceTest {
             }
         }
 
-        // Bottom item should be reachable cleanly
-        composeTestRule.onNodeWithText("STU•D•O Pro Camera").assertExists()
+        // Bottom item (Advanced Settings accordion header) should be reachable cleanly
+        composeTestRule.onNodeWithTag("settings_advanced_accordion_header").assertExists()
+        composeTestRule.onNodeWithText("ADVANCED SETTINGS").assertExists()
 
         repeat(4) {
             listNode.performTouchInput {
@@ -586,30 +587,38 @@ class SettingsScrollPerformanceTest {
 
         val listNode = composeTestRule.onNodeWithTag("settings_lazy_column")
 
-        // Verify Active Session Stream footer is displayed and clickable resolution row updates state
-        composeTestRule.onNodeWithText("Active Session Stream: 4080 × 3072").assertIsDisplayed()
-        composeTestRule.onNodeWithText("9 MP Balanced").performClick()
+        // Click compact resolution segment cleanly
+        composeTestRule.onNodeWithTag("settings_resolution_option_high_12mp").performClick()
         composeTestRule.waitForIdle()
         assertEquals(PhotoResolution.HIGH_12MP, uiState.photoResolution)
 
-        // Fling to bottom and back to top, then select a Capture Priority row
+        // Fling to bottom, expand Advanced Settings accordion, verify Active Session Stream readout & About card
         repeat(5) {
             listNode.performTouchInput {
                 swipeUp(startY = bottom * 0.85f, endY = top + 50f, durationMillis = 80L)
             }
             composeTestRule.waitForIdle()
         }
-        composeTestRule.onNodeWithText("STU•D•O Pro Camera").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_advanced_accordion_header")
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
 
-        repeat(6) {
-            listNode.performTouchInput {
-                swipeDown(startY = top + 50f, endY = bottom * 0.85f, durationMillis = 80L)
-            }
-            composeTestRule.waitForIdle()
+        listNode.performTouchInput {
+            swipeUp(startY = bottom * 0.85f, endY = top + 50f, durationMillis = 80L)
         }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_active_stream_readout").assertExists()
+        composeTestRule.onNodeWithText("4080 × 3072").assertExists()
 
-        composeTestRule.onNodeWithText(com.example.model.CapturePriority.LATENCY.displayName).performClick()
+        composeTestRule.onNodeWithTag("settings_priority_latency")
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
         assertEquals(com.example.model.CapturePriority.LATENCY, uiState.capturePriority)
+
+        composeTestRule.onNodeWithText("STU•D•O Pro Camera")
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }

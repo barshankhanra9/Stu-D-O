@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -82,9 +81,13 @@ import com.example.model.PhotoResolution
 import com.example.model.RawCaptureMode
 import com.example.model.ScreenFlashMode
 import com.example.model.VideoQualityOption
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOGreen
 import com.example.ui.theme.StuDORed
@@ -138,7 +141,7 @@ fun CameraTopBar(
         targetValue = when {
             uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedTop
             uiState.isRecordingVideo -> LiquidGlassTints.recordingTop
-            else -> GlassObsidianTop.copy(alpha = 0.46f)
+            else -> LiquidGlassSurfaceFill
         },
         animationSpec = tween(durationMillis = 240),
         label = "left_capsule_top_tint"
@@ -147,7 +150,7 @@ fun CameraTopBar(
         targetValue = when {
             uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedBottom
             uiState.isRecordingVideo -> LiquidGlassTints.recordingBottom
-            else -> GlassObsidianBottom.copy(alpha = 0.60f)
+            else -> GlassObsidianBottom.copy(alpha = 0.64f)
         },
         animationSpec = tween(durationMillis = 240),
         label = "left_capsule_bottom_tint"
@@ -171,14 +174,14 @@ fun CameraTopBar(
                     scaleY = brandPressScale
                 }
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(24.dp),
-                    cornerRadius = 24.dp,
+                    shape = RoundedCornerShape(22.dp),
+                    cornerRadius = 22.dp,
                     topColor = leftTopTint,
                     bottomColor = leftBottomTint,
-                    borderWidth = 0.8.dp,
-                    coolHighlightAlpha = if (uiState.isRecordingVideo) 0.44f else 0.36f,
-                    warmHighlightAlpha = 0.24f,
-                    specularSheenAlpha = 0.14f
+                    borderWidth = 1.dp,
+                    coolHighlightAlpha = if (uiState.isRecordingVideo) 0.44f else 0.28f,
+                    warmHighlightAlpha = 0.06f,
+                    specularSheenAlpha = 0.12f
                 )
                 .drawWithCache {
                     val cr = CornerRadius(24.dp.toPx(), 24.dp.toPx())
@@ -235,6 +238,7 @@ fun CameraTopBar(
                 Text(
                     text = "STU•D•O",
                     color = StuDOWhite.copy(alpha = 0.78f),
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.6.sp,
@@ -244,6 +248,7 @@ fun CameraTopBar(
                 Text(
                     text = "STU•D•O",
                     color = StuDOWhite.copy(alpha = 0.96f),
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 2.2.sp,
@@ -274,6 +279,7 @@ fun CameraTopBar(
                         Text(
                             text = fStopText,
                             color = GlassCoolBlueSpecular,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -295,14 +301,15 @@ fun CameraTopBar(
                                 shape = RoundedCornerShape(8.dp),
                                 cornerRadius = 8.dp,
                                 isActive = true,
-                                accentColor = StuDOAmber,
-                                activeFillAlpha = 0.22f
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
                             )
                             .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = uhrText,
-                            color = StuDOAmber,
+                            color = ChampagneGold,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -321,7 +328,7 @@ fun CameraTopBar(
                     val rawColor = when (uiState.rawCaptureMode) {
                         RawCaptureMode.OFF -> StuDOWhite
                         RawCaptureMode.DNG_ONLY -> GlassCoolBlueSpecular
-                        RawCaptureMode.JPEG_AND_DNG -> StuDOAmber
+                        RawCaptureMode.JPEG_AND_DNG -> ChampagneGold
                     }
                     val isRawActive = uiState.rawCaptureMode != RawCaptureMode.OFF
 
@@ -335,7 +342,7 @@ fun CameraTopBar(
                                 accentColor = rawColor,
                                 activeFillAlpha = 0.20f
                             )
-                            .clickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
+                            .liquidTactileClickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
                                 onCycleRawMode()
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -345,6 +352,7 @@ fun CameraTopBar(
                         Text(
                             text = rawLabel,
                             color = rawColor,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -358,14 +366,16 @@ fun CameraTopBar(
                                 shape = RoundedCornerShape(8.dp),
                                 cornerRadius = 8.dp,
                                 isActive = true,
-                                accentColor = StuDOAmber,
+                                accentColor = ChampagneGold,
                                 activeFillAlpha = 0.20f
                             )
                             .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .testTag("top_hdr_badge")
                     ) {
                         Text(
                             text = "HDR",
-                            color = StuDOAmber,
+                            color = ChampagneGold,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -387,6 +397,7 @@ fun CameraTopBar(
                         Text(
                             text = "SPEED",
                             color = Color(0xFFA5D6A7),
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -402,14 +413,14 @@ fun CameraTopBar(
         Row(
             modifier = Modifier
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(24.dp),
-                    cornerRadius = 24.dp,
-                    topColor = GlassObsidianTop.copy(alpha = 0.46f),
-                    bottomColor = GlassObsidianBottom.copy(alpha = 0.60f),
-                    borderWidth = 0.8.dp,
-                    coolHighlightAlpha = 0.36f,
-                    warmHighlightAlpha = 0.24f,
-                    specularSheenAlpha = 0.14f
+                    shape = RoundedCornerShape(22.dp),
+                    cornerRadius = 22.dp,
+                    topColor = LiquidGlassSurfaceFill,
+                    bottomColor = GlassObsidianBottom.copy(alpha = 0.64f),
+                    borderWidth = 1.dp,
+                    coolHighlightAlpha = 0.28f,
+                    warmHighlightAlpha = 0.06f,
+                    specularSheenAlpha = 0.12f
                 )
                 .padding(horizontal = 7.dp, vertical = 5.dp)
                 .testTag("top_right_controls_capsule"),
@@ -435,10 +446,10 @@ fun CameraTopBar(
                             cornerRadius = 14.dp,
                             isActive = isVideoPanelOpen,
                             isEnabled = !uiState.isRecordingVideo,
-                            accentColor = StuDOAmber,
-                            activeFillAlpha = 0.22f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = {
                                 if (onToggleVideoSettingsPanel != null) {
@@ -454,7 +465,8 @@ fun CameraTopBar(
                 ) {
                     Text(
                         text = resFpsLabel,
-                        color = if (isVideoPanelOpen) StuDOAmber else StuDOWhite.copy(alpha = 0.94f),
+                        color = if (isVideoPanelOpen) ChampagneGold else StuDOWhite.copy(alpha = 0.94f),
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -473,7 +485,7 @@ fun CameraTopBar(
                                 isActive = false,
                                 isEnabled = !uiState.isRecordingVideo
                             )
-                            .clickable(
+                            .liquidTactileClickable(
                                 enabled = !uiState.isRecordingVideo,
                                 onClick = { onCycleVideoAspectRatio?.invoke() }
                             )
@@ -484,6 +496,7 @@ fun CameraTopBar(
                         Text(
                             text = uiState.videoAspectRatio.displayName,
                             color = if (!uiState.isRecordingVideo) StuDOWhite.copy(alpha = 0.94f) else StuDOSilverMuted.copy(alpha = 0.40f),
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -503,9 +516,9 @@ fun CameraTopBar(
                                 cornerRadius = 14.dp,
                                 isActive = isEisEnabled,
                                 isEnabled = !uiState.isRecordingVideo,
-                                accentColor = StuDOAmber
+                                accentColor = ChampagneGold
                             )
-                            .clickable(
+                            .liquidTactileClickable(
                                 enabled = !uiState.isRecordingVideo,
                                 onClick = { onToggleVideoStabilization?.invoke() }
                             )
@@ -515,7 +528,8 @@ fun CameraTopBar(
                     ) {
                         Text(
                             text = "EIS",
-                            color = if (isEisEnabled) StuDOAmber else StuDOSilverMuted,
+                            color = if (isEisEnabled) ChampagneGold else StuDOSilverMuted,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -531,7 +545,7 @@ fun CameraTopBar(
                             isActive = !uiState.isAudioEnabled,
                             accentColor = StuDORed
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             onClick = { onToggleAudio?.invoke() }
                         )
                         .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -555,9 +569,9 @@ fun CameraTopBar(
                             cornerRadius = 14.dp,
                             isActive = torchActive,
                             isEnabled = uiState.isFlashAvailable,
-                            accentColor = StuDOAmber
+                            accentColor = ChampagneGold
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = uiState.isFlashAvailable,
                             onClick = onCycleFlash
                         )
@@ -568,7 +582,7 @@ fun CameraTopBar(
                     Icon(
                         imageVector = Icons.Default.Highlight,
                         contentDescription = "Torch: ${if (torchActive) "On" else "Off"}",
-                        tint = if (torchActive) StuDOAmber else if (uiState.isFlashAvailable) StuDOSilver else StuDOSilverMuted.copy(alpha = 0.40f),
+                        tint = if (torchActive) ChampagneGold else if (uiState.isFlashAvailable) StuDOSilver else StuDOSilverMuted.copy(alpha = 0.40f),
                         modifier = Modifier.size(14.dp)
                     )
                 }
@@ -584,7 +598,7 @@ fun CameraTopBar(
                             isActive = false,
                             isEnabled = !uiState.isRecordingVideo
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = onOpenSettings
                         )
@@ -602,7 +616,7 @@ fun CameraTopBar(
                 // Live Filter Selector Pill
                 val isFilterActive = uiState.selectedFilter != CameraFilter.NATURAL
                 val filterChipActive = isFilterActive || uiState.isFilterSelectorOpen
-                val filterAccent = if (isFilterActive) uiState.selectedFilter.tintColor else StuDOAmber
+                val filterAccent = if (isFilterActive) uiState.selectedFilter.tintColor else ChampagneGold
                 Box(
                     modifier = Modifier
                         .liquidGlassChipSurface(
@@ -613,7 +627,7 @@ fun CameraTopBar(
                             accentColor = filterAccent,
                             activeFillAlpha = 0.20f
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = onToggleFilterSelector
                         )
@@ -634,6 +648,7 @@ fun CameraTopBar(
                         Text(
                             text = uiState.selectedFilter.displayName.uppercase(),
                             color = if (isFilterActive) uiState.selectedFilter.tintColor else StuDOSilver,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -654,10 +669,10 @@ fun CameraTopBar(
                             cornerRadius = 14.dp,
                             isActive = isToolsActive,
                             isEnabled = !uiState.isRecordingVideo,
-                            accentColor = StuDOAmber,
+                            accentColor = ChampagneGold,
                             activeFillAlpha = 0.20f
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = onToggleQuickSettings
                         )
@@ -669,16 +684,17 @@ fun CameraTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
+                        StuDOGlyphIcon(
+                            glyph = StuDOSettingGlyph.ADVANCED_TUNING,
                             contentDescription = "Camera Pro Tools",
-                            tint = if (isToolsActive) StuDOAmber else StuDOSilver,
-                            modifier = Modifier.size(13.dp)
+                            tint = if (isToolsActive) ChampagneGold else StuDOSilver,
+                            size = 13.dp
                         )
                         if (uiState.selectedTimer != CaptureTimer.OFF) {
                             Text(
                                 text = uiState.activeTimerLabel,
-                                color = StuDOAmber,
+                                color = ChampagneGold,
+                                fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -695,7 +711,7 @@ fun CameraTopBar(
                             isActive = false,
                             isEnabled = !uiState.isRecordingVideo
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = onCycleAspectRatio
                         )
@@ -706,6 +722,7 @@ fun CameraTopBar(
                     Text(
                         text = uiState.aspectRatio.displayName,
                         color = if (!uiState.isRecordingVideo) StuDOWhite.copy(alpha = 0.94f) else StuDOSilverMuted.copy(alpha = 0.40f),
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -719,12 +736,12 @@ fun CameraTopBar(
                     uiState.isScreenFlashAvailable -> uiState.screenFlashMode != ScreenFlashMode.OFF
                     else -> false
                 }
-                val flashAccentColor = if (isScreenFlashMode) Color(0xFFFFE5B4) else StuDOAmber
+                val flashAccentColor = if (isScreenFlashMode) Color(0xFFFFE5B4) else ChampagneGold
                 val flashIconColor by animateColorAsState(
                     targetValue = when {
                         !canToggleFlash && !(uiState.isFlashAvailable || uiState.isScreenFlashAvailable) -> StuDOSilverMuted.copy(alpha = 0.40f)
                         isScreenFlashMode && flashActive -> Color(0xFFFFF3D6)
-                        flashActive -> StuDOAmber
+                        flashActive -> ChampagneGold
                         uiState.isFlashAvailable || uiState.isScreenFlashAvailable -> StuDOSilver
                         else -> StuDOSilverMuted.copy(alpha = 0.40f)
                     },
@@ -748,9 +765,9 @@ fun CameraTopBar(
                             isActive = flashActive,
                             isEnabled = canToggleFlash,
                             accentColor = flashAccentColor,
-                            activeFillAlpha = if (isScreenFlashMode) 0.24f else 0.16f
+                            activeFillAlpha = if (isScreenFlashMode) 0.24f else 0.18f
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = canToggleFlash,
                             onClick = onCycleFlash
                         )
@@ -786,6 +803,7 @@ fun CameraTopBar(
                             Text(
                                 text = stringResource(R.string.screen_flash_badge),
                                 color = flashIconColor,
+                                fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.testTag("screen_flash_mode_badge")
@@ -805,7 +823,7 @@ fun CameraTopBar(
                             isActive = false,
                             isEnabled = !uiState.isRecordingVideo
                         )
-                        .clickable(
+                        .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
                             onClick = onOpenSettings
                         )
@@ -840,7 +858,7 @@ private fun ActiveRecordingBadge(
         label = "rec_dot_alpha"
     )
 
-    val dotColor = if (isPaused) StuDOAmber else StuDORed.copy(alpha = recordingAlpha)
+    val dotColor = if (isPaused) ChampagneGold else StuDORed.copy(alpha = recordingAlpha)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -858,7 +876,8 @@ private fun ActiveRecordingBadge(
         val timeString = String.format(Locale.US, "%02d:%02d", mins, secs)
         Text(
             text = if (isPaused) "PAUSED $timeString" else timeString,
-            color = if (isPaused) StuDOAmber else StuDOWhite,
+            color = if (isPaused) ChampagneGold else StuDOWhite,
+            fontFamily = JetBrainsMonoFontFamily,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
@@ -881,13 +900,13 @@ private fun CameraSourceSelectorDialog(
                 .padding(horizontal = 24.dp)
                 .widthIn(max = 380.dp)
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(26.dp),
-                    cornerRadius = 26.dp,
+                    shape = RoundedCornerShape(24.dp),
+                    cornerRadius = 24.dp,
                     topColor = GlassObsidianTop.copy(alpha = 0.90f),
                     bottomColor = GlassObsidianBottom.copy(alpha = 0.95f),
                     borderWidth = 1.dp,
-                    coolHighlightAlpha = 0.36f,
-                    warmHighlightAlpha = 0.24f,
+                    coolHighlightAlpha = 0.28f,
+                    warmHighlightAlpha = 0.06f,
                     specularSheenAlpha = 0.14f,
                     internalShadowAlpha = 0.28f
                 )
@@ -906,14 +925,16 @@ private fun CameraSourceSelectorDialog(
                     ) {
                         Text(
                             text = "IMPORT PHOTO",
-                            color = StuDOAmber,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.3.sp
+                            color = ChampagneGold,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.5.sp
                         )
                         Text(
                             text = "Open in Photo Editor",
                             color = StuDOWhite,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
@@ -954,10 +975,10 @@ private fun CameraSourceSelectorDialog(
                             shape = RoundedCornerShape(18.dp),
                             cornerRadius = 18.dp,
                             isActive = true,
-                            accentColor = StuDOAmber,
-                            activeFillAlpha = 0.14f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.16f
                         )
-                        .clickable {
+                        .liquidTactileClickable {
                             onDismiss()
                             onOpenGallery()
                         }
@@ -970,13 +991,13 @@ private fun CameraSourceSelectorDialog(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(StuDOAmber.copy(alpha = 0.18f)),
+                            .background(ChampagneGold.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.PhotoLibrary,
                             contentDescription = "Gallery",
-                            tint = StuDOAmber,
+                            tint = ChampagneGold,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -984,12 +1005,14 @@ private fun CameraSourceSelectorDialog(
                         Text(
                             text = "Gallery",
                             color = StuDOWhite,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
                         Text(
                             text = "Choose from Albums & Media Library",
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.5.sp
                         )
                     }
@@ -1007,7 +1030,7 @@ private fun CameraSourceSelectorDialog(
                             accentColor = GlassCoolBlueSpecular,
                             activeFillAlpha = 0.14f
                         )
-                        .clickable {
+                        .liquidTactileClickable {
                             onDismiss()
                             onOpenFiles()
                         }
@@ -1034,12 +1057,14 @@ private fun CameraSourceSelectorDialog(
                         Text(
                             text = "Files",
                             color = StuDOWhite,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
                         Text(
                             text = "Browse device storage, downloads & folders",
                             color = StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 11.5.sp
                         )
                     }
@@ -1055,7 +1080,12 @@ private fun CameraSourceSelectorDialog(
                             .heightIn(min = 48.dp)
                             .testTag("source_selector_cancel_button")
                     ) {
-                        Text("Cancel", color = StuDOSilver, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Cancel",
+                            color = StuDOSilver,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }

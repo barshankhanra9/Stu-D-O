@@ -17,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -77,15 +80,17 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.MediaItem
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassNightCyanGlow
 import com.example.ui.theme.GlassNightMoonAccent
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.GlassWarmAmberSpecular
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOBlack
-import com.example.ui.theme.StuDOGrey
 import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
@@ -201,17 +206,17 @@ fun CameraBottomBar(
                         modifier = Modifier
                             .size(56.dp)
                             .liquidGlassSurface(
-                                shape = RoundedCornerShape(18.dp),
-                                cornerRadius = 18.dp,
-                                topColor = if (uiState.isRecordingPaused) StuDOAmber.copy(alpha = 0.24f) else GlassObsidianTop.copy(alpha = 0.56f),
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                                borderWidth = 0.85.dp,
-                                coolHighlightAlpha = if (uiState.isRecordingPaused) 0.48f else 0.36f,
-                                warmHighlightAlpha = 0.24f,
-                                specularSheenAlpha = 0.16f
+                                shape = RoundedCornerShape(20.dp),
+                                cornerRadius = 20.dp,
+                                topColor = if (uiState.isRecordingPaused) ChampagneGold.copy(alpha = 0.24f) else LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                borderWidth = 1.dp,
+                                coolHighlightAlpha = if (uiState.isRecordingPaused) 0.48f else 0.28f,
+                                warmHighlightAlpha = 0.06f,
+                                specularSheenAlpha = 0.14f,
+                                activeGlowColor = if (uiState.isRecordingPaused) ChampagneGold else null
                             )
-                            .clickable {
-                                haptic.confirm()
+                            .liquidTactileClickable {
                                 onTogglePauseResume?.invoke()
                             }
                             .testTag("video_pause_resume_button"),
@@ -220,30 +225,29 @@ fun CameraBottomBar(
                         Icon(
                             imageVector = if (uiState.isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                             contentDescription = if (uiState.isRecordingPaused) "Resume Video" else "Pause Video",
-                            tint = if (uiState.isRecordingPaused) StuDOAmber else StuDOWhite.copy(alpha = 0.96f),
+                            tint = if (uiState.isRecordingPaused) ChampagneGold else StuDOWhite.copy(alpha = 0.96f),
                             modifier = Modifier.size(26.dp)
                         )
                     }
                 } else {
                     // Left: Recent capture thumbnail in Liquid Glass container
+                    val galleryClickable = (uiState.lastCapturedUri != null || uiState.galleryItems.isNotEmpty()) &&
+                        !uiState.isRecordingVideo &&
+                        !uiState.isNightCapturing
                     Box(
                         modifier = Modifier
                             .size(56.dp)
                             .liquidGlassSurface(
-                                shape = RoundedCornerShape(18.dp),
-                                cornerRadius = 18.dp,
-                                topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                                borderWidth = 0.85.dp,
-                                coolHighlightAlpha = 0.36f,
-                                warmHighlightAlpha = 0.24f,
-                                specularSheenAlpha = 0.16f
+                                shape = RoundedCornerShape(20.dp),
+                                cornerRadius = 20.dp,
+                                topColor = LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                borderWidth = 1.dp,
+                                coolHighlightAlpha = 0.28f,
+                                warmHighlightAlpha = 0.06f,
+                                specularSheenAlpha = 0.14f
                             )
-                            .clickable(
-                                enabled = (uiState.lastCapturedUri != null || uiState.galleryItems.isNotEmpty()) &&
-                                    !uiState.isRecordingVideo &&
-                                    !uiState.isNightCapturing
-                            ) {
+                            .liquidTactileClickable(enabled = galleryClickable) {
                                 val targetUri = uiState.lastCapturedUri ?: uiState.galleryItems.firstOrNull()?.uri
                                 targetUri?.let { uri -> onThumbnailClick(uri) }
                             }
@@ -583,15 +587,15 @@ fun CameraBottomBar(
                             .liquidGlassSurface(
                                 shape = CircleShape,
                                 cornerRadius = 28.dp,
-                                topColor = if (!uiState.isAudioEnabled) StuDORed.copy(alpha = 0.26f) else GlassObsidianTop.copy(alpha = 0.56f),
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                                borderWidth = 0.85.dp,
-                                coolHighlightAlpha = if (!uiState.isAudioEnabled) 0.48f else 0.36f,
-                                warmHighlightAlpha = 0.24f,
-                                specularSheenAlpha = 0.16f
+                                topColor = if (!uiState.isAudioEnabled) StuDORed.copy(alpha = 0.26f) else LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                borderWidth = 1.dp,
+                                coolHighlightAlpha = if (!uiState.isAudioEnabled) 0.48f else 0.28f,
+                                warmHighlightAlpha = 0.06f,
+                                specularSheenAlpha = 0.14f,
+                                activeGlowColor = if (!uiState.isAudioEnabled) StuDORed else null
                             )
-                            .clickable {
-                                haptic.confirm()
+                            .liquidTactileClickable {
                                 onToggleAudio?.invoke()
                             }
                             .testTag("video_recording_mic_toggle_button"),
@@ -617,19 +621,16 @@ fun CameraBottomBar(
                             .liquidGlassSurface(
                                 shape = CircleShape,
                                 cornerRadius = 28.dp,
-                                topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                                borderWidth = 0.85.dp,
-                                coolHighlightAlpha = 0.36f,
-                                warmHighlightAlpha = 0.24f,
-                                specularSheenAlpha = 0.16f
+                                topColor = LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                borderWidth = 1.dp,
+                                coolHighlightAlpha = 0.28f,
+                                warmHighlightAlpha = 0.06f,
+                                specularSheenAlpha = 0.14f
                             )
-                            .clickable(
+                            .liquidTactileClickable(
                                 enabled = lensSwitchEnabled,
-                                onClick = {
-                                    haptic.tick()
-                                    onToggleLens()
-                                }
+                                onClick = onToggleLens
                             )
                             .testTag("lens_switch_button"),
                         contentAlignment = Alignment.Center
@@ -673,14 +674,14 @@ private fun ElasticModeSelector(
     val targetWidth = targetBounds?.second ?: 0f
     val targetEnd = targetStart + targetWidth
 
-    // Asymmetric spring stiffness: leading edge leads ahead while trailing edge follows,
-    // producing an authentic elastic droplet stretch during mode transitions.
+    // Asymmetric damped spring around 380f stiffness: leading edge leads ahead while trailing edge follows,
+    // producing an authentic liquid-mercury stretch during mode transitions.
     val movingRight = lastTapDirection >= 0f
     val animatedStart by animateFloatAsState(
         targetValue = targetStart,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 280f else 480f
+            stiffness = if (movingRight) 320f else 440f
         ),
         label = "elastic_mode_start"
     )
@@ -688,7 +689,7 @@ private fun ElasticModeSelector(
         targetValue = targetEnd,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 480f else 280f
+            stiffness = if (movingRight) 440f else 320f
         ),
         label = "elastic_mode_end"
     )
@@ -696,22 +697,28 @@ private fun ElasticModeSelector(
     val isPro = selectedMode == CameraMode.PRO
     val isPortrait = selectedMode == CameraMode.PORTRAIT
     val isNight = selectedMode == CameraMode.NIGHT
+    val activeModeGlow = when {
+        isPro -> ChampagneGold
+        isPortrait -> GlassCoolBlueSpecular
+        isNight -> GlassNightMoonAccent
+        else -> null
+    }
     val beadTintTop by animateColorAsState(
         targetValue = when {
-            isPro -> StuDOAmber.copy(alpha = 0.28f)
-            isPortrait -> GlassCoolBlueSpecular.copy(alpha = 0.28f)
-            isNight -> GlassNightMoonAccent.copy(alpha = 0.28f)
-            else -> Color.White.copy(alpha = 0.22f)
+            isPro -> ChampagneGold.copy(alpha = 0.22f)
+            isPortrait -> GlassCoolBlueSpecular.copy(alpha = 0.26f)
+            isNight -> GlassNightMoonAccent.copy(alpha = 0.26f)
+            else -> Color(0xFF28282E).copy(alpha = 0.78f)
         },
         animationSpec = tween(200),
         label = "mode_bead_top"
     )
     val beadTintBottom by animateColorAsState(
         targetValue = when {
-            isPro -> Color(0xFF3A2206).copy(alpha = 0.74f)
+            isPro -> Color(0xFF3A2206).copy(alpha = 0.72f)
             isPortrait -> Color(0xFF102438).copy(alpha = 0.78f)
             isNight -> Color(0xFF141836).copy(alpha = 0.80f)
-            else -> GlassObsidianBottom.copy(alpha = 0.82f)
+            else -> LiquidGlassSurfaceFill
         },
         animationSpec = tween(200),
         label = "mode_bead_bottom"
@@ -723,7 +730,7 @@ private fun ElasticModeSelector(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.20f
+                warmHighlightAlpha = 0.06f
             )
             .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
@@ -741,7 +748,7 @@ private fun ElasticModeSelector(
                     val stretchRatio = ((width - targetWidth) / targetWidth).coerceIn(0f, 1f)
                     if (stretchRatio > 0.04f) {
                         val trailColor = when {
-                            isPro -> StuDOAmber
+                            isPro -> ChampagneGold
                             isNight -> GlassNightMoonAccent
                             else -> GlassCoolBlueSpecular
                         }
@@ -789,11 +796,12 @@ private fun ElasticModeSelector(
                             cornerRadius = 18.dp,
                             topColor = beadTintTop,
                             bottomColor = beadTintBottom,
-                            borderWidth = 0.8.dp,
-                            coolHighlightAlpha = if (isPro) 0.36f else if (isPortrait || isNight) 0.56f else 0.44f,
-                            warmHighlightAlpha = if (isPro) 0.36f else 0.28f,
-                            specularSheenAlpha = 0.20f,
-                            internalShadowAlpha = 0.26f
+                            borderWidth = 1.dp,
+                            coolHighlightAlpha = 0.34f,
+                            warmHighlightAlpha = 0.10f,
+                            specularSheenAlpha = 0.18f,
+                            internalShadowAlpha = 0.22f,
+                            activeGlowColor = activeModeGlow
                         )
                 )
             }
@@ -814,7 +822,7 @@ private fun ElasticModeSelector(
                 }
                 val textColor by animateColorAsState(
                     targetValue = when {
-                        isSelected && mode == CameraMode.PRO -> StuDOAmber
+                        isSelected && mode == CameraMode.PRO -> ChampagneGold
                         isSelected && mode == CameraMode.PORTRAIT -> GlassCoolBlueSpecular
                         isSelected && mode == CameraMode.NIGHT -> GlassNightMoonAccent
                         isSelected -> StuDOWhite.copy(alpha = 0.98f)
@@ -823,14 +831,29 @@ private fun ElasticModeSelector(
                     animationSpec = tween(160),
                     label = "mode_text_color_${mode.name}"
                 )
+                val interactionSource = remember { MutableInteractionSource() }
+                val isTabPressed by interactionSource.collectIsPressedAsState()
+                val tabScale by animateFloatAsState(
+                    targetValue = if (isTabPressed && enabled) 0.96f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                    label = "mode_tab_scale_${mode.name}"
+                )
 
                 Box(
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
                             tabBounds[mode] = coords.positionInParent().x to coords.size.width.toFloat()
                         }
+                        .graphicsLayer {
+                            scaleX = tabScale
+                            scaleY = tabScale
+                        }
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = enabled) {
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            enabled = enabled
+                        ) {
                             onModeSelected(mode)
                         }
                         .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -840,6 +863,7 @@ private fun ElasticModeSelector(
                     Text(
                         text = mode.displayName,
                         color = textColor,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 10.sp,
                         letterSpacing = 0.7.sp,

@@ -26,10 +26,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
 import java.util.Locale
 import kotlin.math.abs
 
@@ -146,17 +147,10 @@ fun LevelIndicatorView(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.6f),
-                                Color.Black.copy(alpha = 0.85f)
-                            )
-                        )
-                    )
+                    .background(LiquidGlassSurfaceFill)
                     .border(
-                        0.8.dp,
-                        if (isLevel) neonLevelGreen.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f),
+                        1.dp,
+                        if (isLevel) neonLevelGreen.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.24f),
                         RoundedCornerShape(10.dp)
                     )
                     .padding(horizontal = 8.dp, vertical = 2.5.dp)
@@ -166,7 +160,7 @@ fun LevelIndicatorView(
                     color = indicatorColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = JetBrainsMonoFontFamily,
                     letterSpacing = 0.5.sp
                 )
             }

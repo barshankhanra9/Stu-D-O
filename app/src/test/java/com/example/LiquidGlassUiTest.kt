@@ -830,9 +830,9 @@ class LiquidGlassUiTest {
         composeTestRule.onNodeWithTag("raw_format_toggle_button").assertDoesNotExist()
         composeTestRule.onNodeWithText("RAW+").assertDoesNotExist()
         composeTestRule.onNodeWithText("RAW").assertDoesNotExist()
-        composeTestRule.onNodeWithText("HDR").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("top_hdr_badge").assertDoesNotExist()
         composeTestRule.onNodeWithText("UHR 50MP").assertDoesNotExist()
-        composeTestRule.onNodeWithText("RAW_SENSOR Capture (DNG)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("File Format").assertDoesNotExist()
     }
 }
 

@@ -1,8 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,26 +8,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.StayCurrentPortrait
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,10 +31,12 @@ import com.example.model.CameraUiState
 import com.example.model.VideoCodecOption
 import com.example.model.VideoFpsOption
 import com.example.model.VideoQualityOption
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
-import com.example.ui.theme.StuDOAmber
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SettingsCategoryHeaderStyle
 import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
@@ -57,7 +53,6 @@ fun VideoSettingsPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
     val availableQualities = uiState.supportedVideoQualities.ifEmpty {
         listOf(VideoQualityOption.QUALITY_1080P, VideoQualityOption.QUALITY_720P)
     }
@@ -73,15 +68,15 @@ fun VideoSettingsPanel(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
-                borderWidth = 0.85.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.14f
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.66f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.12f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb inside panel taps */ } }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("video_settings_panel")
     ) {
         Column(
@@ -100,26 +95,23 @@ fun VideoSettingsPanel(
                     Icon(
                         imageVector = Icons.Default.Videocam,
                         contentDescription = "Video Settings",
-                        tint = StuDOAmber,
-                        modifier = Modifier.size(15.dp)
+                        tint = ChampagneGold,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "VIDEO SETTINGS",
-                        color = StuDOWhite,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp
+                        style = SettingsCategoryHeaderStyle.copy(color = StuDOWhite)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(26.dp)
                         .liquidGlassChipSurface(
                             shape = CircleShape,
-                            cornerRadius = 11.dp
+                            cornerRadius = 13.dp
                         )
-                        .clickable(onClick = onClose)
+                        .liquidTactileClickable(role = Role.Button, onClick = onClose)
                         .testTag("video_settings_close_button"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -132,128 +124,88 @@ fun VideoSettingsPanel(
                 }
             }
 
-            // Row 1: Supported Resolutions
+            // Row 1: Supported Resolutions (Sliding Liquid Pill)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.width(102.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = "Resolution",
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.VIDEO_RESOLUTION,
                         tint = StuDOSilver,
-                        modifier = Modifier.size(14.dp)
+                        size = 15.dp,
+                        contentDescription = "Resolution"
                     )
                     Text(
                         text = "RESOLUTION",
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                 }
 
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    availableQualities.forEach { quality ->
-                        val isSelected = quality == uiState.videoQuality
-                        val label = when (quality) {
-                            VideoQualityOption.QUALITY_2160P -> "4K"
-                            VideoQualityOption.QUALITY_1080P -> "1080P"
-                            VideoQualityOption.QUALITY_720P -> "720P"
-                            VideoQualityOption.QUALITY_480P -> "480P"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    cornerRadius = 12.dp,
-                                    isActive = isSelected,
-                                    accentColor = StuDOAmber
-                                )
-                                .clickable {
-                                    haptic.tick()
-                                    onSelectQuality(quality)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                .testTag("video_panel_quality_${quality.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) StuDOAmber else StuDOWhite.copy(alpha = 0.90f),
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+                SlidingLiquidPillSelector(
+                    options = availableQualities,
+                    selectedOption = uiState.videoQuality,
+                    labelProvider = { it.shortLabel },
+                    onSelect = onSelectQuality,
+                    useMonospace = true,
+                    accentColor = ChampagneGold,
+                    fontSize = 10.5.sp,
+                    trackCornerRadius = 15.dp,
+                    pillHeight = 28.dp,
+                    itemTagProvider = { "video_panel_quality_${it.name.lowercase()}" },
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             // Row 2: Dynamically Verified Framerate (FPS) per selected resolution
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.width(102.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Speed,
-                        contentDescription = "Framerate",
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.FRAMERATE,
                         tint = StuDOSilver,
-                        modifier = Modifier.size(14.dp)
+                        size = 15.dp,
+                        contentDescription = "Framerate"
                     )
                     Text(
                         text = "FPS",
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                 }
 
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    availableFps.forEach { fpsOption ->
-                        val isSelected = fpsOption == uiState.videoFps
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    cornerRadius = 12.dp,
-                                    isActive = isSelected,
-                                    accentColor = StuDOAmber
-                                )
-                                .clickable {
-                                    haptic.tick()
-                                    onSelectFps(fpsOption)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                .testTag("video_panel_fps_${fpsOption.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = fpsOption.shortLabel,
-                                color = if (isSelected) StuDOAmber else StuDOWhite.copy(alpha = 0.90f),
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+                SlidingLiquidPillSelector(
+                    options = availableFps,
+                    selectedOption = uiState.videoFps,
+                    labelProvider = { it.shortLabel },
+                    onSelect = onSelectFps,
+                    useMonospace = true,
+                    accentColor = ChampagneGold,
+                    fontSize = 10.5.sp,
+                    trackCornerRadius = 15.dp,
+                    pillHeight = 28.dp,
+                    itemTagProvider = { "video_panel_fps_${it.name.lowercase()}" },
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             // Row 3: Genuinely Supported MP4 Codecs
@@ -266,52 +218,39 @@ fun VideoSettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Video Codec",
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.HEVC_CODEC,
                         tint = StuDOSilver,
-                        modifier = Modifier.size(14.dp)
+                        size = 15.dp,
+                        contentDescription = "Video Codec"
                     )
                     Text(
                         text = "CODEC",
                         color = StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    availableCodecs.forEach { codec ->
-                        val isSelected = codec == uiState.videoCodec
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    cornerRadius = 12.dp,
-                                    isActive = isSelected,
-                                    accentColor = GlassCoolBlueSpecular
-                                )
-                                .clickable {
-                                    haptic.tick()
-                                    onSelectCodec(codec)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                .testTag("video_panel_codec_${codec.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = codec.shortLabel,
-                                color = if (isSelected) GlassCoolBlueSpecular else StuDOWhite.copy(alpha = 0.90f),
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+                SlidingLiquidPillSelector(
+                    options = availableCodecs,
+                    selectedOption = uiState.videoCodec,
+                    labelProvider = { it.shortLabel },
+                    onSelect = onSelectCodec,
+                    useMonospace = true,
+                    accentColor = GlassCoolBlueSpecular,
+                    fontSize = 10.5.sp,
+                    trackCornerRadius = 15.dp,
+                    pillHeight = 28.dp,
+                    itemTagProvider = { "video_panel_codec_${it.name.lowercase()}" },
+                    modifier = if (availableCodecs.size == 1) {
+                        Modifier.widthIn(max = 100.dp)
+                    } else {
+                        Modifier.width(168.dp)
                     }
-                }
+                )
             }
 
             // Row 4: Stabilization & Audio Quick Toggles
@@ -328,30 +267,28 @@ fun VideoSettingsPanel(
                                 shape = RoundedCornerShape(12.dp),
                                 cornerRadius = 12.dp,
                                 isActive = eisOn,
-                                accentColor = StuDOAmber,
-                                activeFillAlpha = 0.18f
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
                             )
-                            .clickable {
-                                haptic.tick()
-                                onToggleStabilization()
-                            }
+                            .liquidTactileClickable(role = Role.Switch, onClick = onToggleStabilization)
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                             .testTag("video_panel_eis_toggle"),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.StayCurrentPortrait,
-                                contentDescription = "Electronic Video Stabilization",
-                                tint = if (eisOn) StuDOAmber else StuDOSilver,
-                                modifier = Modifier.size(13.dp)
+                            StuDOGlyphIcon(
+                                glyph = StuDOSettingGlyph.EIS_STABILIZATION,
+                                tint = if (eisOn) ChampagneGold else StuDOSilver,
+                                size = 14.dp,
+                                contentDescription = "Electronic Video Stabilization"
                             )
                             Text(
                                 text = if (eisOn) "EIS ON" else "EIS OFF",
-                                color = if (eisOn) StuDOAmber else StuDOSilverMuted,
+                                color = if (eisOn) ChampagneGold else StuDOSilverMuted,
+                                fontFamily = PlusJakartaSansFontFamily,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.7.sp
@@ -366,31 +303,38 @@ fun VideoSettingsPanel(
                         .liquidGlassChipSurface(
                             shape = RoundedCornerShape(12.dp),
                             cornerRadius = 12.dp,
-                            isActive = !micOn,
-                            accentColor = StuDORed,
-                            activeFillAlpha = 0.18f
+                            isActive = micOn,
+                            accentColor = if (micOn) ChampagneGold else StuDORed,
+                            activeFillAlpha = 0.20f
                         )
-                        .clickable {
-                            haptic.tick()
-                            onToggleAudio()
-                        }
+                        .liquidTactileClickable(role = Role.Switch, onClick = onToggleAudio)
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                         .testTag("video_panel_mic_toggle"),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
-                            contentDescription = if (micOn) "Microphone On" else "Microphone Muted",
-                            tint = if (micOn) Color(0xFF00E676) else StuDORed,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        if (micOn) {
+                            StuDOGlyphIcon(
+                                glyph = StuDOSettingGlyph.RECORD_AUDIO,
+                                tint = ChampagneGold,
+                                size = 14.dp,
+                                contentDescription = "Microphone On"
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.MicOff,
+                                contentDescription = "Microphone Muted",
+                                tint = StuDORed,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
                             text = if (micOn) "MIC ON" else "MIC MUTED",
                             color = if (micOn) StuDOWhite else StuDORed,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.7.sp
@@ -401,3 +345,4 @@ fun VideoSettingsPanel(
         }
     }
 }
+

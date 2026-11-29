@@ -1,15 +1,41 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -18,35 +44,65 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.ChampagneGoldGlow
 import com.example.ui.theme.GlassChannelDark
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.GlassWarmAmberSpecular
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassBorderBottom
+import com.example.ui.theme.LiquidGlassBorderTop
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDORed
+import com.example.ui.theme.StuDOSilverMuted
+import com.example.ui.theme.StuDOWhite
+import kotlin.math.roundToInt
 
 /**
- * Lightweight, GPU-friendly Liquid Glass surface modifier tailored for mid-range and flagship Android devices.
- * Renders a deep translucent charcoal optical base, soft frosted refraction sheen, subtle internal shadow,
- * and fine translucent specular edges (soft cool-blue upper-left, restrained warm-amber lower-right)
- * without expensive full-screen blur shaders.
+ * CompositionLocal so deeply nested Liquid Glass controls respect the user's Haptic Feedback toggle.
+ */
+val LocalStuDOHapticsEnabled = compositionLocalOf { true }
+
+/**
+ * Lightweight, GPU-friendly Liquid Glass surface modifier (iOS 26 / visionOS aesthetic).
+ * Renders semi-transparent dark frosted glass (`rgba(28, 28, 32, 0.58)`), rounded corners (`20dp-24dp`),
+ * soft internal shadow, optional Champagne Gold inner radial glow, and a 1dp specular top-to-bottom
+ * linear gradient border (`rgba(255, 255, 255, 0.28)` -> `rgba(255, 255, 255, 0.06)`).
  */
 fun Modifier.liquidGlassSurface(
-    shape: Shape = RoundedCornerShape(24.dp),
-    cornerRadius: Dp = 24.dp,
-    topColor: Color = GlassObsidianTop.copy(alpha = 0.48f),
-    bottomColor: Color = GlassObsidianBottom.copy(alpha = 0.62f),
-    borderWidth: Dp = 0.8.dp,
-    coolHighlightAlpha: Float = 0.36f,
-    warmHighlightAlpha: Float = 0.24f,
-    specularSheenAlpha: Float = 0.14f,
-    internalShadowAlpha: Float = 0.24f
+    shape: Shape = RoundedCornerShape(22.dp),
+    cornerRadius: Dp = 22.dp,
+    topColor: Color = LiquidGlassSurfaceFill,
+    bottomColor: Color = GlassObsidianBottom.copy(alpha = 0.64f),
+    borderWidth: Dp = 1.dp,
+    coolHighlightAlpha: Float = 0.28f,
+    warmHighlightAlpha: Float = 0.06f,
+    specularSheenAlpha: Float = 0.12f,
+    internalShadowAlpha: Float = 0.20f,
+    activeGlowColor: Color? = null,
+    borderBoost: Float = 0f
 ): Modifier = this
     .clip(shape)
     .drawWithCache {
@@ -61,58 +117,82 @@ fun Modifier.liquidGlassSurface(
             endY = size.height
         )
 
-        // Subtle optical refraction sheen from upper-left + restrained warm whisper bottom-right
+        val glowBrush = activeGlowColor?.let { glow ->
+            Brush.radialGradient(
+                colors = listOf(
+                    glow.copy(alpha = 0.20f),
+                    glow.copy(alpha = 0.06f),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.5f),
+                radius = maxOf(size.width, size.height) * 0.68f
+            )
+        }
+
+        // Subtle optical refraction sheen from upper-left
         val sheenBrush = Brush.linearGradient(
             colorStops = arrayOf(
                 0.0f to Color.White.copy(alpha = specularSheenAlpha),
-                0.26f to GlassCoolBlueSpecular.copy(alpha = specularSheenAlpha * 0.42f),
-                0.58f to Color.Transparent,
-                1.0f to GlassWarmAmberSpecular.copy(alpha = specularSheenAlpha * 0.24f)
+                0.35f to Color.White.copy(alpha = specularSheenAlpha * 0.25f),
+                0.70f to Color.Transparent,
+                1.0f to GlassWarmAmberSpecular.copy(alpha = specularSheenAlpha * 0.18f)
             ),
             start = Offset(0f, 0f),
             end = Offset(size.width, size.height)
         )
 
-        // Subtle internal depth shadow near the lower edge for realistic curved glass thickness
         val internalDepthBrush = Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
-                0.52f to Color.Transparent,
+                0.55f to Color.Transparent,
                 1.0f to Color.Black.copy(alpha = internalShadowAlpha)
             ),
             startY = 0f,
             endY = size.height
         )
 
-        // Fine translucent optical border (cool-blue upper-left -> muted middle -> warm amber lower-right)
-        val chromaticBorderBrush = Brush.linearGradient(
-            colorStops = arrayOf(
-                0.0f to GlassCoolBlueSpecular.copy(alpha = coolHighlightAlpha),
-                0.24f to Color.White.copy(alpha = coolHighlightAlpha * 0.52f),
-                0.52f to Color.White.copy(alpha = 0.06f),
-                0.80f to Color.White.copy(alpha = warmHighlightAlpha * 0.40f),
-                1.0f to GlassWarmAmberSpecular.copy(alpha = warmHighlightAlpha)
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(size.width, size.height)
-        )
+        // 1dp top-to-bottom specular linear gradient border (0.28 -> 0.06)
+        val topBorderAlpha = (coolHighlightAlpha + borderBoost).coerceIn(0f, 0.72f)
+        val bottomBorderAlpha = (warmHighlightAlpha + borderBoost * 0.45f).coerceIn(0f, 0.42f)
+        val specularBorderBrush = if (activeGlowColor != null) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to activeGlowColor.copy(alpha = (0.56f + borderBoost).coerceIn(0f, 0.85f)),
+                    0.45f to Color.White.copy(alpha = 0.24f),
+                    1.0f to activeGlowColor.copy(alpha = 0.20f)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+        } else {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = topBorderAlpha),
+                    0.50f to Color.White.copy(alpha = (topBorderAlpha + bottomBorderAlpha) * 0.42f),
+                    1.0f to Color.White.copy(alpha = bottomBorderAlpha)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+        }
 
-        // Crisp inner top bevel highlight
         val innerTopRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = specularSheenAlpha * 0.85f),
+                Color.White.copy(alpha = specularSheenAlpha * 0.75f),
                 Color.Transparent
             ),
             startY = 0f,
-            endY = size.height * 0.36f
+            endY = size.height * 0.34f
         )
 
         onDrawBehind {
             drawRoundRect(brush = bodyBrush, cornerRadius = cr)
+            if (glowBrush != null) {
+                drawRoundRect(brush = glowBrush, cornerRadius = cr)
+            }
             drawRoundRect(brush = sheenBrush, cornerRadius = cr)
             drawRoundRect(brush = internalDepthBrush, cornerRadius = cr)
 
-            // Thin inner top specular highlight line
             drawRoundRect(
                 brush = innerTopRimBrush,
                 topLeft = Offset(strokePx, strokePx),
@@ -127,9 +207,8 @@ fun Modifier.liquidGlassSurface(
                 style = Stroke(width = insetStrokePx)
             )
 
-            // Fine outer translucent edge
             drawRoundRect(
-                brush = chromaticBorderBrush,
+                brush = specularBorderBrush,
                 topLeft = Offset(strokePx / 2f, strokePx / 2f),
                 size = Size(
                     (size.width - strokePx).coerceAtLeast(0f),
@@ -142,26 +221,26 @@ fun Modifier.liquidGlassSurface(
     }
 
 /**
- * Recessed carved optical glass channel with realistic inner shadow so active glass beads
- * appear elevated inside a dark translucent trough.
+ * Recessed carved optical glass channel with realistic inner shadow so active glass pills
+ * appear elevated inside a dark translucent track.
  */
 fun Modifier.liquidGlassRecessedTrack(
-    shape: Shape = RoundedCornerShape(24.dp),
-    cornerRadius: Dp = 24.dp,
+    shape: Shape = RoundedCornerShape(22.dp),
+    cornerRadius: Dp = 22.dp,
     coolHighlightAlpha: Float = 0.28f,
-    warmHighlightAlpha: Float = 0.20f
+    warmHighlightAlpha: Float = 0.06f
 ): Modifier = this
     .clip(shape)
     .drawWithCache {
         val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
         val cr = CornerRadius(radiusPx, radiusPx)
-        val strokePx = 0.85.dp.toPx()
-        val innerShadowPx = 2.2.dp.toPx()
+        val strokePx = 1.dp.toPx()
+        val innerShadowPx = 2.dp.toPx()
 
         val trackFill = Brush.verticalGradient(
             colors = listOf(
-                GlassChannelDark.copy(alpha = 0.78f),
-                GlassObsidianBottom.copy(alpha = 0.66f)
+                GlassChannelDark.copy(alpha = 0.72f),
+                LiquidGlassSurfaceFill
             ),
             startY = 0f,
             endY = size.height
@@ -169,34 +248,29 @@ fun Modifier.liquidGlassRecessedTrack(
 
         val recessedTopShadow = Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color.Black.copy(alpha = 0.38f),
-                0.42f to Color.Black.copy(alpha = 0.14f),
-                0.85f to Color.Transparent,
+                0.0f to Color.Black.copy(alpha = 0.36f),
+                0.45f to Color.Black.copy(alpha = 0.12f),
                 1.0f to Color.White.copy(alpha = 0.04f)
             ),
             startY = 0f,
             endY = size.height
         )
 
-        val chromaticRim = Brush.linearGradient(
+        val specularRim = Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to GlassCoolBlueSpecular.copy(alpha = coolHighlightAlpha),
-                0.28f to Color.White.copy(alpha = 0.16f),
-                0.55f to Color.White.copy(alpha = 0.05f),
-                0.82f to Color.White.copy(alpha = 0.11f),
-                1.0f to GlassWarmAmberSpecular.copy(alpha = warmHighlightAlpha)
+                0.0f to Color.White.copy(alpha = coolHighlightAlpha),
+                0.55f to Color.White.copy(alpha = 0.12f),
+                1.0f to Color.White.copy(alpha = warmHighlightAlpha)
             ),
-            start = Offset(0f, 0f),
-            end = Offset(size.width, size.height)
+            startY = 0f,
+            endY = size.height
         )
 
         onDrawBehind {
             drawRoundRect(brush = trackFill, cornerRadius = cr)
             drawRoundRect(brush = recessedTopShadow, cornerRadius = cr)
-
-            // Recessed inner shadow rim
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.28f),
+                color = Color.Black.copy(alpha = 0.26f),
                 topLeft = Offset(innerShadowPx * 0.5f, innerShadowPx * 0.5f),
                 size = Size(
                     (size.width - innerShadowPx).coerceAtLeast(0f),
@@ -208,10 +282,8 @@ fun Modifier.liquidGlassRecessedTrack(
                 ),
                 style = Stroke(width = innerShadowPx)
             )
-
-            // Outer translucent channel lip
             drawRoundRect(
-                brush = chromaticRim,
+                brush = specularRim,
                 topLeft = Offset(strokePx / 2f, strokePx / 2f),
                 size = Size(
                     (size.width - strokePx).coerceAtLeast(0f),
@@ -225,29 +297,31 @@ fun Modifier.liquidGlassRecessedTrack(
 
 /**
  * Consistent lightweight inner glass chip modifier for control pills inside capsules and drawers.
- * Preserves dark translucent depth, subtle specular bevel, and restrained active tinting.
+ * Renders soft radial inner glow (`rgba(226, 177, 68, 0.20)` for Champagne Gold) on active chips
+ * and a 1dp top-to-bottom specular border (`0.28f` -> `0.06f`).
  */
 fun Modifier.liquidGlassChipSurface(
     shape: Shape = RoundedCornerShape(14.dp),
     cornerRadius: Dp = 14.dp,
     isActive: Boolean = false,
     isEnabled: Boolean = true,
-    accentColor: Color = GlassCoolBlueSpecular,
-    inactiveTopAlpha: Float = 0.09f,
-    inactiveBottomAlpha: Float = 0.24f,
-    activeFillAlpha: Float = 0.22f
+    accentColor: Color = ChampagneGold,
+    inactiveTopAlpha: Float = 0.58f,
+    inactiveBottomAlpha: Float = 0.64f,
+    activeFillAlpha: Float = 0.20f,
+    borderBoost: Float = 0f
 ): Modifier = this
     .clip(shape)
     .drawWithCache {
         val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
         val cr = CornerRadius(radiusPx, radiusPx)
-        val strokePx = if (isActive) 0.9.dp.toPx() else 0.7.dp.toPx()
+        val strokePx = 1.dp.toPx()
 
         val fillBrush = if (!isEnabled) {
             Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = 0.04f),
-                    Color.Black.copy(alpha = 0.14f)
+                    Color.Black.copy(alpha = 0.16f)
                 ),
                 startY = 0f,
                 endY = size.height
@@ -255,26 +329,47 @@ fun Modifier.liquidGlassChipSurface(
         } else if (isActive) {
             Brush.verticalGradient(
                 colors = listOf(
-                    accentColor.copy(alpha = activeFillAlpha),
-                    GlassObsidianBottom.copy(alpha = 0.44f)
+                    LiquidGlassSurfaceFill,
+                    GlassObsidianBottom.copy(alpha = 0.68f)
                 ),
                 startY = 0f,
                 endY = size.height
             )
         } else {
+            val topBase = if (inactiveTopAlpha <= 0.2f) {
+                Color.White.copy(alpha = inactiveTopAlpha)
+            } else {
+                Color(0xFF1C1C20).copy(alpha = inactiveTopAlpha)
+            }
+            val bottomBase = if (inactiveBottomAlpha <= 0.35f) {
+                Color.Black.copy(alpha = inactiveBottomAlpha)
+            } else {
+                Color(0xFF141418).copy(alpha = inactiveBottomAlpha)
+            }
             Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = inactiveTopAlpha),
-                    Color.Black.copy(alpha = inactiveBottomAlpha)
-                ),
+                colors = listOf(topBase, bottomBase),
                 startY = 0f,
                 endY = size.height
             )
         }
 
+        val activeRadialGlow = if (isActive && isEnabled) {
+            Brush.radialGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = activeFillAlpha),
+                    accentColor.copy(alpha = activeFillAlpha * 0.32f),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.5f),
+                radius = maxOf(size.width, size.height) * 0.72f
+            )
+        } else {
+            null
+        }
+
         val innerTopHighlight = Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (!isEnabled) 0.04f else if (isActive) 0.18f else 0.11f),
+                Color.White.copy(alpha = if (!isEnabled) 0.04f else if (isActive) 0.18f else 0.10f),
                 Color.Transparent
             ),
             startY = 0f,
@@ -282,37 +377,38 @@ fun Modifier.liquidGlassChipSurface(
         )
 
         val borderBrush = if (!isEnabled) {
-            Brush.linearGradient(
+            Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = 0.08f),
-                    Color.White.copy(alpha = 0.04f)
+                    Color.White.copy(alpha = 0.03f)
                 )
             )
         } else if (isActive) {
-            Brush.linearGradient(
+            Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to accentColor.copy(alpha = 0.62f),
-                    0.5f to Color.White.copy(alpha = 0.26f),
-                    1.0f to accentColor.copy(alpha = 0.44f)
+                    0.0f to accentColor.copy(alpha = (0.70f + borderBoost).coerceIn(0f, 0.95f)),
+                    0.5f to Color.White.copy(alpha = 0.24f),
+                    1.0f to accentColor.copy(alpha = 0.26f)
                 ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
+                startY = 0f,
+                endY = size.height
             )
         } else {
-            Brush.linearGradient(
+            Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to GlassCoolBlueSpecular.copy(alpha = 0.22f),
-                    0.35f to Color.White.copy(alpha = 0.14f),
-                    0.70f to Color.White.copy(alpha = 0.06f),
-                    1.0f to GlassWarmAmberSpecular.copy(alpha = 0.14f)
+                    0.0f to LiquidGlassBorderTop.copy(alpha = (0.28f + borderBoost).coerceIn(0f, 0.70f)),
+                    1.0f to LiquidGlassBorderBottom.copy(alpha = (0.06f + borderBoost * 0.4f).coerceIn(0f, 0.38f))
                 ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
+                startY = 0f,
+                endY = size.height
             )
         }
 
         onDrawBehind {
             drawRoundRect(brush = fillBrush, cornerRadius = cr)
+            if (activeRadialGlow != null) {
+                drawRoundRect(brush = activeRadialGlow, cornerRadius = cr)
+            }
             drawRoundRect(brush = innerTopHighlight, cornerRadius = cr)
             drawRoundRect(
                 brush = borderBrush,
@@ -326,6 +422,335 @@ fun Modifier.liquidGlassChipSurface(
             )
         }
     }
+
+/**
+ * Tactile spring scale-down (`0.96f`) + subtle border brightness boost + `CLOCK_TICK` haptic on click.
+ */
+fun Modifier.liquidTactileClickable(
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClick: () -> Unit
+): Modifier = composed {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.96f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+        label = "liquid_tactile_scale"
+    )
+    val pressHighlightAlpha by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.14f else 0f,
+        animationSpec = tween(durationMillis = 100),
+        label = "liquid_tactile_highlight"
+    )
+
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .drawWithCache {
+            onDrawWithContent {
+                drawContent()
+                if (pressHighlightAlpha > 0.005f) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = pressHighlightAlpha),
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
+                }
+            }
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role
+        ) {
+            haptic.tick()
+            onClick()
+        }
+}
+
+/**
+ * Sliding Liquid Pill Segmented Control:
+ * Animates a translucent Champagne-glowing glass pill smoothly across the track using damped spring
+ * physics (`dampingRatio = 0.72f`, `stiffness = 380f`) with subtle horizontal liquid-mercury stretch.
+ */
+@Composable
+fun <T> SlidingLiquidPillSelector(
+    options: List<T>,
+    selectedOption: T,
+    labelProvider: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    useMonospace: Boolean = false,
+    accentColor: Color = ChampagneGold,
+    fontSize: TextUnit = 11.sp,
+    trackCornerRadius: Dp = 20.dp,
+    pillHeight: Dp = 34.dp,
+    itemTagProvider: ((T) -> String)? = null,
+    onReselectSelected: ((T) -> Unit)? = null
+) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+    val density = LocalDensity.current
+
+    val itemBounds = remember(options) { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
+    var previousIndex by remember(options) { mutableStateOf(selectedIndex) }
+    var lastDirection by remember(options) { mutableFloatStateOf(1f) }
+
+    if (previousIndex != selectedIndex) {
+        lastDirection = if (selectedIndex >= previousIndex) 1f else -1f
+        previousIndex = selectedIndex
+    }
+
+    val targetBounds = itemBounds[selectedIndex]
+    val targetStart = targetBounds?.first ?: 0f
+    val targetWidth = targetBounds?.second ?: 0f
+    val targetEnd = targetStart + targetWidth
+
+    // Asymmetric damped spring around 380f stiffness produces liquid-mercury horizontal stretch mid-flight
+    val movingRight = lastDirection >= 0f
+    val animatedStart by animateFloatAsState(
+        targetValue = targetStart,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = if (movingRight) 320f else 440f
+        ),
+        label = "sliding_pill_start"
+    )
+    val animatedEnd by animateFloatAsState(
+        targetValue = targetEnd,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = if (movingRight) 440f else 320f
+        ),
+        label = "sliding_pill_end"
+    )
+
+    val trackShape = RoundedCornerShape(trackCornerRadius)
+    val pillCorner = (trackCornerRadius - 4.dp).coerceAtLeast(12.dp)
+    val pillShape = RoundedCornerShape(pillCorner)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlassRecessedTrack(
+                shape = trackShape,
+                cornerRadius = trackCornerRadius,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f
+            )
+            .padding(4.dp)
+    ) {
+        // Sliding liquid mercury pill layer
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val left = minOf(animatedStart, animatedEnd)
+                    val right = maxOf(animatedStart, animatedEnd)
+                    val width = (right - left).coerceAtLeast(0f)
+                    if (width <= 1f || targetWidth <= 1f) return@drawBehind
+                    val stretchRatio = ((width - targetWidth) / targetWidth).coerceIn(0f, 1f)
+                    if (stretchRatio > 0.04f) {
+                        val trailBrush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                accentColor.copy(alpha = 0.16f * stretchRatio),
+                                Color.Transparent
+                            ),
+                            startX = left,
+                            endX = right
+                        )
+                        drawRoundRect(
+                            brush = trailBrush,
+                            topLeft = Offset(left, 0f),
+                            size = Size(width, size.height),
+                            cornerRadius = CornerRadius(pillCorner.toPx(), pillCorner.toPx())
+                        )
+                    }
+                }
+        ) {
+            if (targetWidth > 1f) {
+                val leftPx = minOf(animatedStart, animatedEnd)
+                val widthPx = (maxOf(animatedStart, animatedEnd) - leftPx).coerceAtLeast(targetWidth * 0.75f)
+                val widthDp = with(density) { widthPx.toDp() }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(leftPx.roundToInt(), 0) }
+                        .width(widthDp)
+                        .height(pillHeight)
+                        .liquidGlassSurface(
+                            shape = pillShape,
+                            cornerRadius = pillCorner,
+                            topColor = Color(0xFF28282E).copy(alpha = 0.78f),
+                            bottomColor = LiquidGlassSurfaceFill,
+                            borderWidth = 1.dp,
+                            coolHighlightAlpha = 0.40f,
+                            warmHighlightAlpha = 0.12f,
+                            specularSheenAlpha = 0.18f,
+                            internalShadowAlpha = 0.18f,
+                            activeGlowColor = accentColor
+                        )
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            options.forEachIndexed { index, option ->
+                val isSelected = index == selectedIndex
+                val textColor by animateColorAsState(
+                    targetValue = when {
+                        !enabled -> StuDOSilverMuted.copy(alpha = 0.45f)
+                        isSelected -> accentColor
+                        else -> StuDOWhite.copy(alpha = 0.82f)
+                    },
+                    animationSpec = tween(160),
+                    label = "sliding_pill_text_$index"
+                )
+                val interactionSource = remember { MutableInteractionSource() }
+                val isPressed by interactionSource.collectIsPressedAsState()
+                val pressScale by animateFloatAsState(
+                    targetValue = if (isPressed && enabled) 0.96f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                    label = "sliding_item_scale_$index"
+                )
+
+                val itemTag = itemTagProvider?.invoke(option)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(pillHeight)
+                        .onGloballyPositioned { coords ->
+                            itemBounds[index] = coords.positionInParent().x to coords.size.width.toFloat()
+                        }
+                        .graphicsLayer {
+                            scaleX = pressScale
+                            scaleY = pressScale
+                        }
+                        .clip(pillShape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.RadioButton
+                        ) {
+                            haptic.tick()
+                            if (isSelected && onReselectSelected != null) {
+                                onReselectSelected(option)
+                            } else {
+                                onSelect(option)
+                            }
+                        }
+                        .semantics { selected = isSelected }
+                        .let { mod -> if (itemTag != null) mod.testTag(itemTag) else mod }
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelProvider(option),
+                        color = textColor,
+                        fontFamily = if (useMonospace) JetBrainsMonoFontFamily else PlusJakartaSansFontFamily,
+                        fontSize = fontSize,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Fast, CPU-efficient multi-pass box blur approximating Gaussian blur for 1/8th-res static
+ * viewfinder snapshots. Runs once off the main thread when Settings opens (zero per-frame shader lag).
+ */
+fun blurSnapshotBitmap(source: Bitmap, radius: Int = 14): Bitmap {
+    val w = source.width.coerceAtLeast(1)
+    val h = source.height.coerceAtLeast(1)
+    val copy = if (source.config == Bitmap.Config.ARGB_8888 && !source.isRecycled) {
+        source.copy(Bitmap.Config.ARGB_8888, true)
+    } else {
+        Bitmap.createScaledBitmap(source, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
+    }
+    if (radius < 1 || w < 3 || h < 3) return copy
+
+    val r = radius.coerceIn(1, minOf(w, h) / 2)
+    val pixels = IntArray(w * h)
+    val temp = IntArray(w * h)
+    copy.getPixels(pixels, 0, w, 0, 0, w, h)
+
+    val window = r * 2 + 1
+    // 2 passes give a silky Gaussian-like backdrop blur on 1/8th-scale frames in ~1-2ms
+    repeat(2) {
+        // Horizontal pass
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for (dx in -r..r) {
+                val px = pixels[rowOffset + dx.coerceIn(0, w - 1)]
+                rSum += (px ushr 16) and 0xFF
+                gSum += (px ushr 8) and 0xFF
+                bSum += px and 0xFF
+            }
+            for (x in 0 until w) {
+                temp[rowOffset + x] = (0xFF shl 24) or
+                    ((rSum / window) shl 16) or
+                    ((gSum / window) shl 8) or
+                    (bSum / window)
+                val outIdx = (x - r).coerceIn(0, w - 1)
+                val inIdx = (x + r + 1).coerceIn(0, w - 1)
+                val outPx = pixels[rowOffset + outIdx]
+                val inPx = pixels[rowOffset + inIdx]
+                rSum += ((inPx ushr 16) and 0xFF) - ((outPx ushr 16) and 0xFF)
+                gSum += ((inPx ushr 8) and 0xFF) - ((outPx ushr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+        // Vertical pass
+        for (x in 0 until w) {
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for (dy in -r..r) {
+                val px = temp[dy.coerceIn(0, h - 1) * w + x]
+                rSum += (px ushr 16) and 0xFF
+                gSum += (px ushr 8) and 0xFF
+                bSum += px and 0xFF
+            }
+            for (y in 0 until h) {
+                pixels[y * w + x] = (0xFF shl 24) or
+                    ((rSum / window) shl 16) or
+                    ((gSum / window) shl 8) or
+                    (bSum / window)
+                val outY = (y - r).coerceIn(0, h - 1)
+                val inY = (y + r + 1).coerceIn(0, h - 1)
+                val outPx = temp[outY * w + x]
+                val inPx = temp[inY * w + x]
+                rSum += ((inPx ushr 16) and 0xFF) - ((outPx ushr 16) and 0xFF)
+                gSum += ((inPx ushr 8) and 0xFF) - ((outPx ushr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+
+    copy.setPixels(pixels, 0, w, 0, 0, w, h)
+    return copy
+}
 
 /**
  * Computes recording tint colors smoothly for the left brand/timer capsule.
@@ -425,14 +850,14 @@ fun Modifier.adaptiveLiquidGlassPanel(
     bottomColor: Color = GlassObsidianBottom.copy(alpha = 0.90f),
     borderWidth: Dp = 1.dp,
     coolHighlightAlpha: Float = 0.28f,
-    warmHighlightAlpha: Float = 0.20f,
+    warmHighlightAlpha: Float = 0.06f,
     specularSheenAlpha: Float = 0.12f
 ): Modifier {
     return if (visualTier.isLowEndDevice) {
         this
             .clip(shape)
             .background(bottomColor)
-            .border(borderWidth, Color.White.copy(alpha = 0.16f), shape)
+            .border(borderWidth, Color.White.copy(alpha = 0.18f), shape)
     } else {
         this.liquidGlassSurface(
             shape = shape,

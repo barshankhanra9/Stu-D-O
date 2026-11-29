@@ -5,9 +5,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,15 +14,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.QueryBuilder
-import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,15 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,8 +38,12 @@ import com.example.model.CameraUiState
 import com.example.model.CapturePriority
 import com.example.model.CaptureTimer
 import com.example.model.GridOption
-import com.example.ui.theme.StuDOAmber
-import com.example.ui.theme.StuDOFocusYellow
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SettingsCategoryHeaderStyle
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOWhite
 
@@ -66,7 +58,6 @@ fun CameraQuickSettingsDrawer(
     onSetCustomTimerSeconds: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
     var showCustomTimerDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -75,15 +66,15 @@ fun CameraQuickSettingsDrawer(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
-                topColor = com.example.ui.theme.GlassObsidianTop.copy(alpha = 0.56f),
-                bottomColor = com.example.ui.theme.GlassObsidianBottom.copy(alpha = 0.72f),
-                borderWidth = 0.85.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.14f
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.66f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.12f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb inside drawer taps */ } }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("camera_quick_settings_drawer")
     ) {
         Column(
@@ -99,18 +90,15 @@ fun CameraQuickSettingsDrawer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.QueryBuilder,
-                        contentDescription = "Timer",
-                        tint = if (uiState.selectedTimer != CaptureTimer.OFF) StuDOAmber else StuDOSilver,
-                        modifier = Modifier.size(15.dp)
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.CAPTURE_TIMER,
+                        tint = if (uiState.selectedTimer != CaptureTimer.OFF) ChampagneGold else StuDOSilver,
+                        size = 15.dp,
+                        contentDescription = "Timer"
                     )
                     Text(
                         text = "TIMER",
-                        color = StuDOSilver,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        style = SettingsCategoryHeaderStyle.copy(color = StuDOSilver)
                     )
                 }
 
@@ -129,16 +117,17 @@ fun CameraQuickSettingsDrawer(
                         } else {
                             timer.displayName
                         }
+                        val isNumericBadge = chipLabel.any { it.isDigit() }
                         Box(
                             modifier = Modifier
                                 .liquidGlassChipSurface(
                                     shape = RoundedCornerShape(12.dp),
                                     cornerRadius = 12.dp,
                                     isActive = isSelected,
-                                    accentColor = StuDOAmber
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.20f
                                 )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                .liquidTactileClickable(role = Role.RadioButton) {
                                     if (timer == CaptureTimer.CUSTOM && isSelected) {
                                         showCustomTimerDialog = true
                                     } else {
@@ -155,7 +144,8 @@ fun CameraQuickSettingsDrawer(
                             ) {
                                 Text(
                                     text = chipLabel,
-                                    color = if (isSelected) StuDOAmber else StuDOWhite.copy(alpha = 0.90f),
+                                    color = if (isSelected) ChampagneGold else StuDOWhite.copy(alpha = 0.90f),
+                                    fontFamily = if (isNumericBadge) JetBrainsMonoFontFamily else PlusJakartaSansFontFamily,
                                     fontSize = 10.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -164,7 +154,7 @@ fun CameraQuickSettingsDrawer(
                                     Icon(
                                         imageVector = Icons.Default.Edit,
                                         contentDescription = "Edit custom timer",
-                                        tint = if (isSelected) StuDOAmber else StuDOSilver,
+                                        tint = if (isSelected) ChampagneGold else StuDOSilver,
                                         modifier = Modifier.size(10.dp)
                                     )
                                 }
@@ -197,18 +187,15 @@ fun CameraQuickSettingsDrawer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.GridOn,
-                        contentDescription = "Grid framing",
-                        tint = if (uiState.selectedGrid != GridOption.OFF) StuDOFocusYellow else StuDOSilver,
-                        modifier = Modifier.size(15.dp)
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.FRAMING_GRID,
+                        tint = if (uiState.selectedGrid != GridOption.OFF) ChampagneGold else StuDOSilver,
+                        size = 15.dp,
+                        contentDescription = "Grid framing"
                     )
                     Text(
                         text = "GRID",
-                        color = StuDOSilver,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        style = SettingsCategoryHeaderStyle.copy(color = StuDOSilver)
                     )
                 }
 
@@ -222,16 +209,17 @@ fun CameraQuickSettingsDrawer(
                 ) {
                     GridOption.entries.forEach { grid ->
                         val isSelected = grid == uiState.selectedGrid
+                        val isRatioOrNumber = grid.shortLabel.any { it.isDigit() }
                         Box(
                             modifier = Modifier
                                 .liquidGlassChipSurface(
                                     shape = RoundedCornerShape(12.dp),
                                     cornerRadius = 12.dp,
                                     isActive = isSelected,
-                                    accentColor = StuDOFocusYellow
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.20f
                                 )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                .liquidTactileClickable(role = Role.RadioButton) {
                                     onSelectGrid(grid)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -240,7 +228,8 @@ fun CameraQuickSettingsDrawer(
                         ) {
                             Text(
                                 text = grid.shortLabel,
-                                color = if (isSelected) StuDOFocusYellow else StuDOWhite.copy(alpha = 0.90f),
+                                color = if (isSelected) ChampagneGold else StuDOWhite.copy(alpha = 0.90f),
+                                fontFamily = if (isRatioOrNumber) JetBrainsMonoFontFamily else PlusJakartaSansFontFamily,
                                 fontSize = 10.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1
@@ -250,7 +239,7 @@ fun CameraQuickSettingsDrawer(
                 }
             }
 
-            // Row 3: Capture Strategy & Engine Priority
+            // Row 3: Capture Strategy & Engine Priority (Sliding Liquid Pill)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -260,52 +249,31 @@ fun CameraQuickSettingsDrawer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Capture Priority",
-                        tint = if (uiState.capturePriority == CapturePriority.QUALITY) StuDOAmber else StuDOFocusYellow,
-                        modifier = Modifier.size(15.dp)
+                    StuDOGlyphIcon(
+                        glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
+                        tint = ChampagneGold,
+                        size = 15.dp,
+                        contentDescription = "Capture Priority"
                     )
                     Text(
                         text = "PRIORITY",
-                        color = StuDOSilver,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        style = SettingsCategoryHeaderStyle.copy(color = StuDOSilver)
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CapturePriority.values().forEach { priority ->
-                        val isSelected = priority == uiState.capturePriority
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    cornerRadius = 12.dp,
-                                    isActive = isSelected,
-                                    accentColor = StuDOAmber
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectCapturePriority(priority)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                .testTag("priority_option_${priority.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = priority.shortLabel,
-                                color = if (isSelected) StuDOAmber else StuDOWhite.copy(alpha = 0.90f),
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+                SlidingLiquidPillSelector(
+                    options = CapturePriority.entries.toList(),
+                    selectedOption = uiState.capturePriority,
+                    labelProvider = { it.shortLabel },
+                    onSelect = onSelectCapturePriority,
+                    useMonospace = false,
+                    accentColor = ChampagneGold,
+                    fontSize = 11.sp,
+                    trackCornerRadius = 15.dp,
+                    pillHeight = 28.dp,
+                    itemTagProvider = { "priority_option_${it.name.lowercase()}" },
+                    modifier = Modifier.width(172.dp)
+                )
             }
 
             // Row 4: Quick Toggles (Level Indicator & Shutter Sound)
@@ -314,27 +282,19 @@ fun CameraQuickSettingsDrawer(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Level Indicator Toggle
                 QuickToggleChip(
-                    icon = Icons.Default.ScreenRotation,
+                    glyph = StuDOSettingGlyph.HORIZON_LEVEL,
                     label = "LEVEL",
                     isActive = uiState.isLevelIndicatorEnabled,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleLevel()
-                    },
+                    onClick = onToggleLevel,
                     testTag = "toggle_level_button"
                 )
 
-                // Shutter Sound Toggle
                 QuickToggleChip(
-                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                    glyph = StuDOSettingGlyph.SHUTTER_SOUND,
                     label = "SOUND",
                     isActive = uiState.isShutterSoundEnabled,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleShutterSound()
-                    },
+                    onClick = onToggleShutterSound,
                     testTag = "toggle_sound_button"
                 )
             }
@@ -355,40 +315,40 @@ fun CameraQuickSettingsDrawer(
 
 @Composable
 private fun QuickToggleChip(
-    icon: ImageVector,
+    glyph: StuDOSettingGlyph,
     label: String,
     isActive: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
-    val activeColor = Color(0xFF00E676)
     Box(
         modifier = Modifier
             .liquidGlassChipSurface(
                 shape = RoundedCornerShape(12.dp),
                 cornerRadius = 12.dp,
                 isActive = isActive,
-                accentColor = activeColor,
-                activeFillAlpha = 0.18f
+                accentColor = ChampagneGold,
+                activeFillAlpha = 0.20f
             )
-            .clickable { onClick() }
+            .liquidTactileClickable(role = Role.Switch, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isActive) activeColor else StuDOSilver,
-                modifier = Modifier.size(14.dp)
+            StuDOGlyphIcon(
+                glyph = glyph,
+                tint = if (isActive) ChampagneGold else StuDOSilver,
+                size = 14.dp,
+                contentDescription = label
             )
             Text(
                 text = label,
-                color = if (isActive) Color.White else StuDOSilver,
+                color = if (isActive) ChampagneGold else StuDOSilver,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp
@@ -396,3 +356,4 @@ private fun QuickToggleChip(
         }
     }
 }
+

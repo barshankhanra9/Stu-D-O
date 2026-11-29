@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -39,9 +39,12 @@ import com.example.model.PortraitCaptureTier
 import com.example.model.PortraitDepthSource
 import com.example.model.PortraitPreviewStrategy
 import com.example.model.PortraitSubjectModelStatus
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOGreen
 import com.example.ui.theme.StuDOSilver
@@ -100,12 +103,12 @@ fun PortraitControlsBar(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.56f),
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                borderWidth = 0.85.dp,
-                coolHighlightAlpha = 0.42f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.16f
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.68f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.14f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb taps inside portrait panel */ } }
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -124,19 +127,21 @@ fun PortraitControlsBar(
                 Icon(
                     imageVector = Icons.Default.BlurOn,
                     contentDescription = stringResource(R.string.portrait_blur_label),
-                    tint = GlassCoolBlueSpecular,
+                    tint = ChampagneGold,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = fStopText,
                     color = StuDOWhite,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("portrait_aperture_readout")
                 )
                 Text(
                     text = "$blurPct%",
-                    color = GlassCoolBlueSpecular,
+                    color = ChampagneGold,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -153,8 +158,8 @@ fun PortraitControlsBar(
                             shape = RoundedCornerShape(10.dp),
                             cornerRadius = 10.dp,
                             isActive = uiState.portraitDepthSource != PortraitDepthSource.AI_SEGMENTATION,
-                            accentColor = StuDOAmber,
-                            activeFillAlpha = 0.18f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                         .testTag("portrait_depth_source_chip")
@@ -162,10 +167,11 @@ fun PortraitControlsBar(
                     Text(
                         text = depthBadgeText.uppercase(),
                         color = if (uiState.portraitDepthSource != PortraitDepthSource.AI_SEGMENTATION) {
-                            StuDOAmber
+                            ChampagneGold
                         } else {
                             StuDOSilver
                         },
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -203,6 +209,7 @@ fun PortraitControlsBar(
                         Text(
                             text = subjectText,
                             color = if (uiState.isPortraitSubjectDetected) StuDOWhite else StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -223,7 +230,7 @@ fun PortraitControlsBar(
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
                 thumbColor = StuDOWhite,
-                activeTrackColor = GlassCoolBlueSpecular,
+                activeTrackColor = ChampagneGold,
                 inactiveTrackColor = Color.White.copy(alpha = 0.18f)
             ),
             modifier = Modifier
@@ -249,11 +256,10 @@ fun PortraitControlsBar(
                             shape = RoundedCornerShape(12.dp),
                             cornerRadius = 12.dp,
                             isActive = isSelected,
-                            accentColor = GlassCoolBlueSpecular,
-                            activeFillAlpha = 0.22f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
-                        .clickable {
-                            haptic.tick()
+                        .liquidTactileClickable(role = Role.RadioButton) {
                             onBlurIntensityChanged(preset.intensity)
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -262,7 +268,8 @@ fun PortraitControlsBar(
                 ) {
                     Text(
                         text = preset.label,
-                        color = if (isSelected) GlassCoolBlueSpecular else StuDOSilverMuted,
+                        color = if (isSelected) ChampagneGold else StuDOSilverMuted,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,

@@ -3,6 +3,8 @@ package com.example.ui.components
 import android.content.Context
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,39 +12,32 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.HdrOn
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.QueryBuilder
-import androidx.compose.material.icons.filled.RestoreFromTrash
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,7 +53,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,20 +67,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PrivateOriginalStorageManager
 import com.example.model.CaptureAspectRatio
 import com.example.model.CapturePriority
 import com.example.model.CaptureTimer
@@ -96,16 +94,20 @@ import com.example.model.OemEnhancementMode
 import com.example.model.PhotoResolution
 import com.example.model.PrivateOriginalStorageStats
 import com.example.model.RawCaptureMode
+import com.example.model.SettingsUiState
 import com.example.model.VideoFpsOption
 import com.example.model.VideoQualityOption
 import com.example.model.VolumeKeyAction
 import com.example.model.WatermarkCacheLimit
 import com.example.model.WatermarkConfig
-import com.example.data.PrivateOriginalStorageManager
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SettingsCategoryHeaderStyle
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOBlack
-import com.example.ui.theme.StuDOCarbon
-import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
@@ -118,137 +120,85 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.roundToInt
 
-// Pre-allocated visual constants to eliminate per-recomposition object and shader churn
-private val StudioButtonShape = RoundedCornerShape(12.dp)
-private val PreviewInnerShape = RoundedCornerShape(8.dp)
+// Pre-allocated Liquid Glass constants (dark frosted glass 0.58 alpha + 1dp specular border 0.28 -> 0.06)
+private val StudioButtonShape = RoundedCornerShape(14.dp)
+private val PreviewInnerShape = RoundedCornerShape(10.dp)
+private val CardCornerDp = 22.dp
 
-private val CardBackgroundColor = StuDOCarbon.copy(alpha = 0.72f)
-private val CardBorderColor = Color.White.copy(alpha = 0.12f)
-private val CardBorderTopColor = Color.White.copy(alpha = 0.16f)
-private val CardBorderSideColor = Color.White.copy(alpha = 0.11f)
+private val CardBackgroundFill = LiquidGlassSurfaceFill // rgba(28, 28, 32, 0.58)
+private val CardBorderTopColor = Color.White.copy(alpha = 0.28f)
+private val CardBorderMidColor = Color.White.copy(alpha = 0.14f)
 private val CardBorderBottomColor = Color.White.copy(alpha = 0.06f)
-private val DividerColor = Color.White.copy(alpha = 0.06f)
-private val SwitchUncheckedTrackColor = Color.White.copy(alpha = 0.12f)
-private val OptionSelectedBg = Color.White.copy(alpha = 0.18f)
-private val OptionUnselectedBg = Color.White.copy(alpha = 0.05f)
-private val OptionBorderUnselected = Color.White.copy(alpha = 0.12f)
-private val ChipSelectedBg = Color.White.copy(alpha = 0.22f)
-private val ChipUnselectedBg = Color.White.copy(alpha = 0.06f)
-private val ChipBorderUnselected = Color.White.copy(alpha = 0.15f)
-private val BadgeBackgroundColor = StuDOFocusYellow.copy(alpha = 0.15f)
-private val ActiveStreamBg = Color.White.copy(alpha = 0.04f)
-private val PreviewContainerBg = Color.Black.copy(alpha = 0.5f)
+private val DividerColor = Color.White.copy(alpha = 0.08f)
+private val SwitchUncheckedTrackColor = Color.White.copy(alpha = 0.14f)
+private val PreviewContainerBg = Color.Black.copy(alpha = 0.48f)
 private val PreviewPlaceholderBg = Color(0xFF14151C)
 
-// Pre-allocated immutable TextStyles to avoid per-item TextStyle merging/allocations during fast fling
-private val SectionHeaderStyle = TextStyle(
-    color = StuDOAmber,
-    fontSize = 11.sp,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 1.2.sp
-)
+// Pre-allocated immutable TextStyles (Plus Jakarta Sans for labels/headers, JetBrains Mono for technical specs)
 private val CardTitleStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = StuDOWhite,
     fontSize = 14.sp,
     fontWeight = FontWeight.SemiBold
 )
-private val CardSubtitleStyle = TextStyle(
+private val CardCompactSubtitleStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = StuDOSilverMuted,
     fontSize = 11.sp
 )
-private val SwitchSubtitleStyle = TextStyle(
-    color = StuDOSilverMuted,
+private val MonoBadgeStyle = TextStyle(
+    fontFamily = JetBrainsMonoFontFamily,
+    color = ChampagneGold,
     fontSize = 11.sp,
-    lineHeight = 15.sp
+    fontWeight = FontWeight.SemiBold
 )
-private val OptionTitleSelectedStyle = TextStyle(
-    color = StuDOFocusYellow,
-    fontSize = 13.sp,
-    fontWeight = FontWeight.Bold
-)
-private val OptionTitleNormalStyle = TextStyle(
-    color = StuDOWhite,
-    fontSize = 13.sp,
-    fontWeight = FontWeight.Medium
-)
-private val OptionSubtitleStyle = TextStyle(
-    color = StuDOSilverMuted,
-    fontSize = 11.sp
-)
-private val ActiveBadgeStyle = TextStyle(
-    color = StuDOFocusYellow,
-    fontSize = 10.sp,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 1.sp
-)
-private val FullSensorBadgeStyle = TextStyle(
-    color = StuDOFocusYellow,
-    fontSize = 9.sp,
-    fontWeight = FontWeight.Bold
-)
-private val DefaultBadgeStyle = TextStyle(
-    color = StuDOAmber,
-    fontSize = 9.sp,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 0.8.sp
-)
-private val StreamStatusStyle = TextStyle(
+private val MonoReadoutStyle = TextStyle(
+    fontFamily = JetBrainsMonoFontFamily,
     color = StuDOSilver,
-    fontSize = 11.sp
-)
-private val OemActiveLabelStyle = TextStyle(
-    color = StuDOAmber,
     fontSize = 11.sp,
     fontWeight = FontWeight.Medium
-)
-private val OemChipTitleSelectedStyle = TextStyle(
-    color = StuDOFocusYellow,
-    fontSize = 12.sp,
-    fontWeight = FontWeight.Bold
-)
-private val OemChipTitleNormalStyle = TextStyle(
-    color = StuDOWhite,
-    fontSize = 12.sp,
-    fontWeight = FontWeight.Medium
-)
-private val OemChipDescStyle = TextStyle(
-    color = StuDOSilverMuted,
-    fontSize = 10.sp,
-    lineHeight = 13.sp
 )
 private val PreviewHeaderTitleStyle = TextStyle(
-    color = StuDOFocusYellow,
+    fontFamily = PlusJakartaSansFontFamily,
+    color = ChampagneGold,
     fontSize = 10.sp,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 1.sp
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 1.2.sp
 )
 private val PreviewStyleNameStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = StuDOSilver,
     fontSize = 10.sp,
     fontWeight = FontWeight.Medium
 )
 private val PreviewLoadingStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = StuDOSilverMuted,
     fontSize = 11.sp
 )
 private val ButtonLabelStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = Color.Black,
     fontSize = 13.sp,
     fontWeight = FontWeight.Bold
 )
 private val AboutTitleStyle = TextStyle(
+    fontFamily = PlusJakartaSansFontFamily,
     color = StuDOWhite,
     fontSize = 14.sp,
-    fontWeight = FontWeight.Bold
+    fontWeight = FontWeight.SemiBold
 )
 private val AboutVersionStyle = TextStyle(
-    color = StuDOFocusYellow,
+    fontFamily = JetBrainsMonoFontFamily,
+    color = ChampagneGold,
     fontSize = 12.sp,
     fontWeight = FontWeight.Bold
 )
 
-// Cached enum lists to avoid Enum.entries allocations in composition
+// Cached enum lists to avoid Enum.entries allocations during fast scrolling
 internal val ALL_PHOTO_RESOLUTIONS: List<PhotoResolution> = PhotoResolution.entries.toList()
 internal val NON_UHR_PHOTO_RESOLUTIONS: List<PhotoResolution> =
     PhotoResolution.entries.filter { it != PhotoResolution.ULTRA_RES }
@@ -258,7 +208,7 @@ private val OEM_ENHANCEMENT_MODES: List<OemEnhancementMode> = OemEnhancementMode
 private val DEFAULT_VIDEO_QUALITIES: List<VideoQualityOption> =
     listOf(VideoQualityOption.QUALITY_1080P, VideoQualityOption.QUALITY_720P)
 private val DEFAULT_VIDEO_FPS: List<VideoFpsOption> =
-    listOf(VideoFpsOption.FPS_AUTO, VideoFpsOption.FPS_30)
+    listOf(VideoFpsOption.FPS_AUTO, VideoFpsOption.FPS_24, VideoFpsOption.FPS_30)
 private val VOLUME_KEY_ACTIONS: List<VolumeKeyAction> = VolumeKeyAction.entries.toList()
 private val GRID_OPTIONS: List<GridOption> = GridOption.entries.toList()
 private val CAPTURE_TIMERS: List<CaptureTimer> = CaptureTimer.entries.toList()
@@ -268,6 +218,7 @@ private val ASPECT_RATIO_OPTIONS: List<CaptureAspectRatio> = listOf(
     CaptureAspectRatio.RATIO_1_1,
     CaptureAspectRatio.RATIO_FULL
 )
+private val WATERMARK_CACHE_LIMITS: List<WatermarkCacheLimit> = WatermarkCacheLimit.entries.toList()
 
 private const val PREVIEW_RENDER_WIDTH = 360
 private const val PREVIEW_RENDER_HEIGHT = 225
@@ -282,12 +233,163 @@ enum class CardGroupPosition {
 internal val LocalSettingsSwitchColors = staticCompositionLocalOf<SwitchColors?> { null }
 
 /**
+ * Technical metadata topics displayed in the floating Liquid Glass `(i)` info tooltip/sheet.
+ */
+enum class SettingsInfoTopic(
+    val title: String,
+    val badge: String,
+    val glyph: StuDOSettingGlyph,
+    val explanation: String
+) {
+    PHOTO_RESOLUTION(
+        title = "Photo Resolution",
+        badge = "SENSOR OUTPUT",
+        glyph = StuDOSettingGlyph.PHOTO_RESOLUTION,
+        explanation = "Controls JPEG sensor output dimensions and pixel binning. Full 12.5MP preserves native quad-bayer detail, High 9.4MP balances framing and throughput, Standard 2.4MP minimizes storage footprint, and Ultra High Resolution unlocks unbinned hardware mode when supported."
+    ),
+    FILE_FORMAT(
+        title = "File Format",
+        badge = "RAW_SENSOR DNG",
+        glyph = StuDOSettingGlyph.FILE_FORMAT,
+        explanation = "Choose between processed JPEG, dual JPEG+RAW (saving an uncompressed 10/12-bit DNG alongside your JPEG), or RAW Only for maximum post-processing latitude in highlight recovery and white balance."
+    ),
+    HDR(
+        title = "HDR (High Dynamic Range)",
+        badge = "MULTI-EXPOSURE",
+        glyph = StuDOSettingGlyph.HDR,
+        explanation = "Synthesizes bracketed short and long exposures to protect bright sky highlights while lifting shadow detail in high-contrast scenes."
+    ),
+    WATERMARK(
+        title = "Watermark & Studio",
+        badge = "EXIF STAMPING",
+        glyph = StuDOSettingGlyph.WATERMARK,
+        explanation = "Renders studio borders, lens focal metadata, and custom signatures onto captured photos. Turning on Post-Capture Editing also caches a clean private original so watermarks can be edited or removed non-destructively later."
+    ),
+    VIDEO_RESOLUTION(
+        title = "Video Resolution",
+        badge = "RECORDING STREAM",
+        glyph = StuDOSettingGlyph.VIDEO_RESOLUTION,
+        explanation = "Sets the hardware encoder output resolution (4K, 1080p, 720p, or 480p) supported by the active rear or front camera sensor."
+    ),
+    TARGET_FRAMERATE(
+        title = "Target Framerate",
+        badge = "AE CADENCE",
+        glyph = StuDOSettingGlyph.FRAMERATE,
+        explanation = "Locks the camera auto-exposure frame cadence. Auto adapts dynamically for low light, 24 FPS delivers classic cinema motion blur, and 30/60 FPS maximize temporal smoothness."
+    ),
+    EIS(
+        title = "Electronic Video Stabilization",
+        badge = "GYRO EIS",
+        glyph = StuDOSettingGlyph.EIS_STABILIZATION,
+        explanation = "Uses real-time gyroscope telemetry and sensor margin cropping to counter handheld jitter and walking motion vibrations during video capture."
+    ),
+    RECORD_AUDIO(
+        title = "Record Audio",
+        badge = "AAC TRACK",
+        glyph = StuDOSettingGlyph.RECORD_AUDIO,
+        explanation = "Captures synchronized stereo/mono microphone audio alongside your video stream. Requires Microphone permission."
+    ),
+    FRAMING_GRID(
+        title = "Framing Grid",
+        badge = "COMPOSITION",
+        glyph = StuDOSettingGlyph.FRAMING_GRID,
+        explanation = "Overlays live composition guides (Rule of Thirds, 4×4, Diagonals, Golden Ratio Phi, Fibonacci Spiral, 1:1 Square, Crosshair, or 2.39:1 Cinema) directly on the viewfinder without appearing in saved photos."
+    ),
+    ASPECT_RATIO(
+        title = "Aspect Ratio",
+        badge = "SENSOR CROP",
+        glyph = StuDOSettingGlyph.ASPECT_RATIO,
+        explanation = "Selects the live framing and still output aspect ratio. 4:3 uses the full native sensor height; 16:9, 1:1, and FULL frame cleanly inside Liquid Glass edges."
+    ),
+    CAPTURE_TIMER(
+        title = "Capture Timer",
+        badge = "SELF-TIMER",
+        glyph = StuDOSettingGlyph.CAPTURE_TIMER,
+        explanation = "Adds a countdown delay (Off, 3s, 5s, 10s, or a custom duration from 1s to 5m) before triggering the shutter."
+    ),
+    HORIZON_LEVEL(
+        title = "Horizon Level Indicator",
+        badge = "IMU LEVEL",
+        glyph = StuDOSettingGlyph.HORIZON_LEVEL,
+        explanation = "Uses device orientation sensors to display an optical pitch and roll reticle so architectural lines and horizons stay dead level."
+    ),
+    STUDO_BIN(
+        title = "StuDO Bin",
+        badge = "LOCAL RECOVERY",
+        glyph = StuDOSettingGlyph.RECYCLE_BIN,
+        explanation = "Safely holds deleted photos and videos in local app storage so you can restore mistakes or permanently free disk space."
+    ),
+    SELFIE_MIRROR(
+        title = "Mirror Front Camera Selfies",
+        badge = "ORIENTATION",
+        glyph = StuDOSettingGlyph.SELFIE_MIRROR,
+        explanation = "Saves front-facing photos horizontally mirrored so the final image matches what you saw in the selfie preview."
+    ),
+    VOLUME_BUTTONS(
+        title = "Volume Buttons Function",
+        badge = "HARDWARE KEY",
+        glyph = StuDOSettingGlyph.VOLUME_BUTTONS,
+        explanation = "Maps the physical volume rocker keys when the viewfinder is active: trigger Shutter/Record, step optical Zoom, or adjust System Volume."
+    ),
+    SHUTTER_SOUND(
+        title = "Shutter Click Sound",
+        badge = "AUDIO FEEDBACK",
+        glyph = StuDOSettingGlyph.SHUTTER_SOUND,
+        explanation = "Plays a crisp acoustic shutter cue when capturing still photos or starting/stopping video."
+    ),
+    CAPTURE_PRIORITY(
+        title = "Capture Priority",
+        badge = "ISP PIPELINE",
+        glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
+        explanation = "Maximize Quality engages multi-frame ISP noise reduction and dynamic range refinement. Zero Shutter Lag minimizes capture latency for fast-moving subjects."
+    ),
+    PROCESSING_ENGINE(
+        title = "Camera Processing Engine",
+        badge = "HAL / OEM ADAPTER",
+        glyph = StuDOSettingGlyph.PROCESSING_ENGINE,
+        explanation = "Automatic enables verified OEM vendor extensions and ISP optimizations for your device; Universal Only enforces strict standard Android Camera2/CameraX behavior."
+    ),
+    HEVC_CODEC(
+        title = "High Efficiency Video (HEVC)",
+        badge = "H.265 ENCODER",
+        glyph = StuDOSettingGlyph.HEVC_CODEC,
+        explanation = "Encodes video with H.265/HEVC instead of H.264/AVC to cut file sizes substantially while preserving crisp detail."
+    ),
+    RGB_HISTOGRAM(
+        title = "Live RGB Histogram",
+        badge = "EXPOSURE METER",
+        glyph = StuDOSettingGlyph.RGB_HISTOGRAM,
+        explanation = "Renders a draggable real-time luminance and RGB channel exposure graph on the viewfinder with highlight/shadow clipping indicators."
+    ),
+    SAVE_LOCATION(
+        title = "Save Location (Geotagging)",
+        badge = "EXIF GPS",
+        glyph = StuDOSettingGlyph.SAVE_LOCATION,
+        explanation = "Embeds device GPS latitude and longitude coordinates into photo and video EXIF metadata tags."
+    ),
+    KEEP_AWAKE(
+        title = "Keep Screen Awake",
+        badge = "DISPLAY LOCK",
+        glyph = StuDOSettingGlyph.KEEP_AWAKE,
+        explanation = "Prevents the screen from dimming or sleeping while the live viewfinder is open during tripod or long-exposure setups."
+    ),
+    HAPTICS(
+        title = "Haptic Feedback",
+        badge = "TACTILE ENGINE",
+        glyph = StuDOSettingGlyph.HAPTICS,
+        explanation = "Delivers crisp CLOCK_TICK tactile vibrations across Liquid Glass segmented selectors, dials, focus lock, and shutter triggers."
+    ),
+    ABOUT_HARDWARE(
+        title = "About & Hardware Info",
+        badge = "DIAGNOSTICS",
+        glyph = StuDOSettingGlyph.ADVANCED_TUNING,
+        explanation = "Displays active build version. Tap the version badge 5 times to open the full Camera2 HAL, sensor, lens, and encoder hardware diagnostics report."
+    )
+}
+
+/**
  * Thread-safe LRU cache with in-flight deduplication for pre-converted Compose ImageBitmaps
  * of live watermark previews.
- * Storing ImageBitmap directly avoids calling asImageBitmap() on every scroll re-entry,
- * deduplication prevents concurrent duplicate renders between warmup and visible cards,
- * and omitting premature Bitmap.recycle() prevents Canvas recycled-bitmap crashes while
- * RenderThread/Compose draws frames.
  */
 object WatermarkPreviewCache {
     private const val MAX_ENTRIES = 6
@@ -359,7 +461,47 @@ object WatermarkPreviewCache {
     }
 }
 
-// Draws rounded background fill + optional stroke in a single drawWithCache pass without outline clip layers
+/**
+ * Fast, scroll-safe Liquid Glass card surface (22dp corners, rgba(28,28,32,0.58) dark glass,
+ * 1dp top-to-bottom specular border 0.28 -> 0.06, zero live shader overhead).
+ */
+private fun Modifier.liquidSettingsCardSurface(
+    cornerDp: Dp = CardCornerDp,
+    fillColor: Color = CardBackgroundFill
+): Modifier = this.drawWithCache {
+    val radiusPx = cornerDp.toPx()
+    val cr = CornerRadius(radiusPx, radiusPx)
+    val strokePx = 1.dp.toPx()
+    val halfStroke = strokePx * 0.5f
+    val borderStroke = Stroke(width = strokePx)
+    val strokeTopLeft = Offset(halfStroke, halfStroke)
+    val strokeSize = Size(
+        (size.width - strokePx).coerceAtLeast(0f),
+        (size.height - strokePx).coerceAtLeast(0f)
+    )
+    val specularBorder = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to CardBorderTopColor,
+            0.50f to CardBorderMidColor,
+            1.0f to CardBorderBottomColor
+        ),
+        startY = 0f,
+        endY = size.height
+    )
+    onDrawBehind {
+        drawRoundRect(color = fillColor, cornerRadius = cr)
+        if (strokeSize.width > 0f && strokeSize.height > 0f) {
+            drawRoundRect(
+                brush = specularBorder,
+                topLeft = strokeTopLeft,
+                size = strokeSize,
+                cornerRadius = cr,
+                style = borderStroke
+            )
+        }
+    }
+}
+
 private fun Modifier.settingsRoundedSurface(
     cornerDp: Dp,
     fillColor: Color,
@@ -399,9 +541,9 @@ fun SettingsSectionHeader(
     modifier: Modifier = Modifier
 ) {
     Text(
-        text = title,
-        style = SectionHeaderStyle,
-        modifier = modifier.padding(top = 8.dp, bottom = 12.dp)
+        text = title.uppercase(Locale.US),
+        style = SettingsCategoryHeaderStyle,
+        modifier = modifier.padding(top = 12.dp, bottom = 8.dp, start = 4.dp)
     )
 }
 
@@ -414,12 +556,7 @@ fun SettingsCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
-            .settingsRoundedSurface(
-                cornerDp = 16.dp,
-                fillColor = CardBackgroundColor,
-                borderColor = CardBorderColor,
-                borderWidthDp = 1.dp
-            )
+            .liquidSettingsCardSurface()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Column(
@@ -446,27 +583,22 @@ private fun SettingsGroupedSurface(
     }
 
     val drawModifier = when (groupPosition) {
-        CardGroupPosition.SINGLE -> Modifier.settingsRoundedSurface(
-            cornerDp = 16.dp,
-            fillColor = CardBackgroundColor,
-            borderColor = CardBorderColor,
-            borderWidthDp = 1.dp
-        )
+        CardGroupPosition.SINGLE -> Modifier.liquidSettingsCardSurface()
         CardGroupPosition.MIDDLE -> Modifier.drawWithCache {
             val strokePx = 1.dp.toPx()
             val halfStroke = strokePx * 0.5f
             val dividerInsetPx = 16.dp.toPx()
-            val dividerStrokePx = 0.5.dp.toPx()
+            val dividerStrokePx = 0.6.dp.toPx()
             onDrawBehind {
-                drawRect(color = CardBackgroundColor)
+                drawRect(color = CardBackgroundFill)
                 drawLine(
-                    color = CardBorderSideColor,
+                    color = CardBorderMidColor,
                     start = Offset(halfStroke, 0f),
                     end = Offset(halfStroke, size.height),
                     strokeWidth = strokePx
                 )
                 drawLine(
-                    color = CardBorderSideColor,
+                    color = CardBorderMidColor,
                     start = Offset(size.width - halfStroke, 0f),
                     end = Offset(size.width - halfStroke, size.height),
                     strokeWidth = strokePx
@@ -485,10 +617,10 @@ private fun SettingsGroupedSurface(
         CardGroupPosition.TOP -> Modifier.drawWithCache {
             val strokePx = 1.dp.toPx()
             val halfStroke = strokePx * 0.5f
-            val radiusPx = 16.dp.toPx().coerceAtMost(size.width * 0.5f).coerceAtMost(size.height)
+            val radiusPx = CardCornerDp.toPx().coerceAtMost(size.width * 0.5f).coerceAtMost(size.height)
             val corner = CornerRadius(radiusPx, radiusPx)
             val dividerInsetPx = 16.dp.toPx()
-            val dividerStrokePx = 0.5.dp.toPx()
+            val dividerStrokePx = 0.6.dp.toPx()
             val borderStroke = Stroke(width = strokePx)
             val fillPath = Path().apply {
                 addRoundRect(
@@ -529,10 +661,15 @@ private fun SettingsGroupedSurface(
             } else {
                 null
             }
+            val topBorderBrush = Brush.verticalGradient(
+                colors = listOf(CardBorderTopColor, CardBorderMidColor),
+                startY = 0f,
+                endY = size.height
+            )
             onDrawBehind {
-                drawPath(path = fillPath, color = CardBackgroundColor)
+                drawPath(path = fillPath, color = CardBackgroundFill)
                 if (borderPath != null) {
-                    drawPath(path = borderPath, color = CardBorderTopColor, style = borderStroke)
+                    drawPath(path = borderPath, brush = topBorderBrush, style = borderStroke)
                 }
                 if (drawBottomDivider && size.width > dividerInsetPx * 2f) {
                     val dividerY = size.height - dividerStrokePx * 0.5f
@@ -548,10 +685,10 @@ private fun SettingsGroupedSurface(
         CardGroupPosition.BOTTOM -> Modifier.drawWithCache {
             val strokePx = 1.dp.toPx()
             val halfStroke = strokePx * 0.5f
-            val radiusPx = 16.dp.toPx().coerceAtMost(size.width * 0.5f).coerceAtMost(size.height)
+            val radiusPx = CardCornerDp.toPx().coerceAtMost(size.width * 0.5f).coerceAtMost(size.height)
             val corner = CornerRadius(radiusPx, radiusPx)
             val dividerInsetPx = 16.dp.toPx()
-            val dividerStrokePx = 0.5.dp.toPx()
+            val dividerStrokePx = 0.6.dp.toPx()
             val borderStroke = Stroke(width = strokePx)
             val fillPath = Path().apply {
                 addRoundRect(
@@ -597,10 +734,15 @@ private fun SettingsGroupedSurface(
             } else {
                 null
             }
+            val bottomBorderBrush = Brush.verticalGradient(
+                colors = listOf(CardBorderMidColor, CardBorderBottomColor),
+                startY = 0f,
+                endY = size.height
+            )
             onDrawBehind {
-                drawPath(path = fillPath, color = CardBackgroundColor)
+                drawPath(path = fillPath, color = CardBackgroundFill)
                 if (borderPath != null) {
-                    drawPath(path = borderPath, color = CardBorderBottomColor, style = borderStroke)
+                    drawPath(path = borderPath, brush = bottomBorderBrush, style = borderStroke)
                 }
                 if (drawBottomDivider && size.width > dividerInsetPx * 2f) {
                     val dividerY = size.height - dividerStrokePx * 0.5f
@@ -630,63 +772,134 @@ private fun SettingsGroupedSurface(
 }
 
 @Composable
-private fun rememberSettingsSwitchColors(): SwitchColors {
-    LocalSettingsSwitchColors.current?.let { return it }
-    val thumbChecked = StuDOBlack
-    val trackChecked = StuDOFocusYellow
-    val thumbUnchecked = StuDOSilver
-    val trackUnchecked = SwitchUncheckedTrackColor
-    return SwitchDefaults.colors(
-        checkedThumbColor = thumbChecked,
-        checkedTrackColor = trackChecked,
-        uncheckedThumbColor = thumbUnchecked,
-        uncheckedTrackColor = trackUnchecked
-    )
+private fun SettingsInfoIconButton(
+    topic: SettingsInfoTopic,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .liquidTactileClickable(role = Role.Button) {
+                onShowInfo(topic)
+            }
+            .testTag("settings_info_${topic.name.lowercase()}"),
+        contentAlignment = Alignment.Center
+    ) {
+        StuDOGlyphIcon(
+            glyph = StuDOSettingGlyph.INFO,
+            tint = StuDOSilverMuted.copy(alpha = 0.85f),
+            size = 16.dp,
+            contentDescription = "${topic.title} info"
+        )
+    }
 }
 
 @Composable
-fun SettingsSwitchRow(
-    icon: ImageVector,
+private fun SettingsTitleWithInfoHeader(
+    glyph: StuDOSettingGlyph,
     title: String,
-    subtitle: String,
-    isChecked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
+    topic: SettingsInfoTopic,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    tint: Color = StuDOSilver,
+    trailingBadge: (@Composable () -> Unit)? = null
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = if (isChecked) StuDOFocusYellow else StuDOSilver,
-                modifier = Modifier.size(20.dp)
+            StuDOGlyphIcon(
+                glyph = glyph,
+                tint = tint,
+                size = 18.dp,
+                contentDescription = title
             )
-            Column {
-                Text(
-                    text = title,
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = subtitle,
-                    style = SwitchSubtitleStyle
-                )
-            }
+            Text(
+                text = title,
+                style = CardTitleStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            SettingsInfoIconButton(topic = topic, onShowInfo = onShowInfo)
         }
+        if (trailingBadge != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            trailingBadge()
+        }
+    }
+}
+
+@Composable
+private fun rememberSettingsSwitchColors(): SwitchColors {
+    LocalSettingsSwitchColors.current?.let { return it }
+    return SwitchDefaults.colors(
+        checkedThumbColor = StuDOBlack,
+        checkedTrackColor = ChampagneGold,
+        uncheckedThumbColor = StuDOSilver,
+        uncheckedTrackColor = SwitchUncheckedTrackColor,
+        uncheckedBorderColor = Color.White.copy(alpha = 0.20f)
+    )
+}
+
+@Composable
+fun SettingsSwitchRow(
+    glyph: StuDOSettingGlyph,
+    title: String,
+    infoTopic: SettingsInfoTopic,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    isChecked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StuDOGlyphIcon(
+                glyph = glyph,
+                tint = if (isChecked) ChampagneGold else StuDOSilver,
+                size = 18.dp,
+                contentDescription = title
+            )
+            Text(
+                text = title,
+                style = CardTitleStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            SettingsInfoIconButton(topic = infoTopic, onShowInfo = onShowInfo)
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
 
         Switch(
             checked = isChecked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = { checked ->
+                haptic.tick()
+                onCheckedChange(checked)
+            },
             colors = rememberSettingsSwitchColors(),
             modifier = Modifier.testTag(testTag)
         )
@@ -695,17 +908,18 @@ fun SettingsSwitchRow(
 
 @Composable
 fun GroupedSwitchItem(
-    icon: ImageVector,
+    glyph: StuDOSettingGlyph,
     title: String,
-    subtitle: String,
+    infoTopic: SettingsInfoTopic,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     isChecked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
     groupPosition: CardGroupPosition,
     modifier: Modifier = Modifier
 ) {
-    val topPad = if (groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.SINGLE) 12 else 4
-    val bottomPad = if (groupPosition == CardGroupPosition.BOTTOM || groupPosition == CardGroupPosition.SINGLE) 12 else 4
+    val topPad = if (groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.SINGLE) 10 else 4
+    val bottomPad = if (groupPosition == CardGroupPosition.BOTTOM || groupPosition == CardGroupPosition.SINGLE) 10 else 4
     val showDivider = groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.MIDDLE
 
     SettingsGroupedSurface(
@@ -716,9 +930,10 @@ fun GroupedSwitchItem(
         modifier = modifier
     ) {
         SettingsSwitchRow(
-            icon = icon,
+            glyph = glyph,
             title = title,
-            subtitle = subtitle,
+            infoTopic = infoTopic,
+            onShowInfo = onShowInfo,
             isChecked = isChecked,
             onCheckedChange = onCheckedChange,
             testTag = testTag
@@ -728,16 +943,17 @@ fun GroupedSwitchItem(
 
 @Composable
 fun GroupedInfoItem(
-    icon: ImageVector,
+    glyph: StuDOSettingGlyph,
     title: String,
-    subtitle: String,
     badgeText: String,
+    infoTopic: SettingsInfoTopic,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     testTag: String,
     groupPosition: CardGroupPosition,
     modifier: Modifier = Modifier
 ) {
-    val topPad = if (groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.SINGLE) 12 else 4
-    val bottomPad = if (groupPosition == CardGroupPosition.BOTTOM || groupPosition == CardGroupPosition.SINGLE) 12 else 4
+    val topPad = if (groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.SINGLE) 10 else 4
+    val bottomPad = if (groupPosition == CardGroupPosition.BOTTOM || groupPosition == CardGroupPosition.SINGLE) 10 else 4
     val showDivider = groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.MIDDLE
 
     SettingsGroupedSurface(
@@ -750,8 +966,7 @@ fun GroupedInfoItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .defaultMinSize(minHeight = 48.dp)
+                .defaultMinSize(minHeight = 46.dp)
                 .testTag(testTag),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -759,24 +974,22 @@ fun GroupedInfoItem(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
+                StuDOGlyphIcon(
+                    glyph = glyph,
                     tint = StuDOSilver,
-                    modifier = Modifier.size(20.dp)
+                    size = 18.dp,
+                    contentDescription = title
                 )
-                Column {
-                    Text(
-                        text = title,
-                        style = CardTitleStyle
-                    )
-                    Text(
-                        text = subtitle,
-                        style = SwitchSubtitleStyle
-                    )
-                }
+                Text(
+                    text = title,
+                    style = CardTitleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                SettingsInfoIconButton(topic = infoTopic, onShowInfo = onShowInfo)
             }
             Spacer(modifier = Modifier.width(8.dp))
             Box(
@@ -792,507 +1005,101 @@ fun GroupedInfoItem(
             ) {
                 Text(
                     text = badgeText,
-                    color = StuDOSilver,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    style = MonoReadoutStyle
                 )
             }
         }
     }
 }
 
-internal fun buildFallbackResolutionTitle(
-    res: PhotoResolution,
-    uhrMegapixels: Double,
-    uhrSize: android.util.Size?,
-    standardSensorText: String
-): String {
-    return if (res == PhotoResolution.ULTRA_RES && uhrMegapixels > 0) {
-        val mpStr = String.format(java.util.Locale.US, "%.0f", uhrMegapixels)
-        val dimStr = uhrSize?.let { " (${it.width} × ${it.height})" } ?: ""
-        "$mpStr MP Ultra Resolution$dimStr"
-    } else if (res == PhotoResolution.MAX && standardSensorText.isNotBlank()) {
-        "Maximum Quality ($standardSensorText)"
-    } else {
-        res.displayName
-    }
+private fun formatMegapixelCompact(mp: Double): String {
+    if (mp <= 0.0) return ""
+    return String.format(Locale.US, "%.1fMP", mp)
 }
 
-@Composable
-fun PhotoResolutionHeaderItem(
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = CardGroupPosition.TOP,
-        topContentPaddingDp = 12,
-        bottomContentPaddingDp = 8,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.HighQuality,
-                contentDescription = "Photo Resolution",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Photo Resolution",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Sensor output resolution and pixel binning",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun PhotoResolutionDynamicRowItem(
-    option: DynamicResolutionOption,
-    isSelected: Boolean,
-    isBottomItem: Boolean,
-    onSelectResolution: (PhotoResolution) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = if (isBottomItem) CardGroupPosition.BOTTOM else CardGroupPosition.MIDDLE,
-        topContentPaddingDp = 3,
-        bottomContentPaddingDp = if (isBottomItem) 12 else 3,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        PhotoResolutionDynamicRow(
-            option = option,
-            isSelected = isSelected,
-            onSelectResolution = onSelectResolution
-        )
-    }
-}
-
-@Composable
-fun PhotoResolutionFallbackRowItem(
+private fun compactResolutionPillLabel(
     resolution: PhotoResolution,
-    title: String,
-    isSelected: Boolean,
-    isBottomItem: Boolean,
-    onSelectResolution: (PhotoResolution) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = if (isBottomItem) CardGroupPosition.BOTTOM else CardGroupPosition.MIDDLE,
-        topContentPaddingDp = 3,
-        bottomContentPaddingDp = if (isBottomItem) 12 else 3,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        PhotoResolutionFallbackRow(
-            resolution = resolution,
-            title = title,
-            isSelected = isSelected,
-            onSelectResolution = onSelectResolution
-        )
+    dynamicOption: DynamicResolutionOption?,
+    uhrMegapixels: Double,
+    hasFourTiers: Boolean
+): String {
+    val mpFromOption = dynamicOption?.megapixels ?: when (resolution) {
+        PhotoResolution.ULTRA_RES -> if (uhrMegapixels > 0.0) uhrMegapixels else 50.0
+        PhotoResolution.MAX -> 12.5
+        PhotoResolution.HIGH_12MP -> 9.4
+        PhotoResolution.STANDARD_8MP -> 2.4
+    }
+    val mpText = if (resolution == PhotoResolution.ULTRA_RES && mpFromOption >= 20.0) {
+        "${mpFromOption.roundToInt()}MP"
+    } else {
+        formatMegapixelCompact(mpFromOption)
+    }
+
+    return when (resolution) {
+        PhotoResolution.ULTRA_RES -> if (hasFourTiers) "$mpText UHR" else "Ultra $mpText"
+        PhotoResolution.MAX -> "Full $mpText"
+        PhotoResolution.HIGH_12MP -> "High $mpText"
+        PhotoResolution.STANDARD_8MP -> if (hasFourTiers) "Std $mpText" else "Standard $mpText"
     }
 }
 
 @Composable
-fun PhotoResolutionStreamFooterItem(
-    actualConfiguredSize: android.util.Size,
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = CardGroupPosition.BOTTOM,
-        topContentPaddingDp = 4,
-        bottomContentPaddingDp = 12,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .settingsRoundedSurface(cornerDp = 8.dp, fillColor = ActiveStreamBg)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Check,
-                contentDescription = null,
-                tint = StuDOFocusYellow,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = "Active Session Stream: ${actualConfiguredSize.width} × ${actualConfiguredSize.height}",
-                style = StreamStatusStyle
-            )
-        }
-    }
-}
-
-@Composable
-fun PhotoResolutionCard(
+fun PhotoResolutionCompactCard(
     availableOptions: List<DynamicResolutionOption>,
     selectedResolution: PhotoResolution,
     isUhrSupported: Boolean,
     uhrMegapixels: Double,
-    uhrSize: android.util.Size?,
-    standardSensorText: String,
-    actualConfiguredSize: android.util.Size?,
     onSelectResolution: (PhotoResolution) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val options = remember(availableOptions, isUhrSupported) {
+        if (availableOptions.isNotEmpty()) {
+            availableOptions.map { it.resolution }
+        } else if (isUhrSupported) {
+            ALL_PHOTO_RESOLUTIONS
+        } else {
+            NON_UHR_PHOTO_RESOLUTIONS
+        }
+    }
+    val optionMap = remember(availableOptions) {
+        availableOptions.associateBy { it.resolution }
+    }
+    val hasFourTiers = options.size >= 4
+    val activeDimText = optionMap[selectedResolution]?.dimensionsText
+
     SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.HighQuality,
-                contentDescription = "Photo Resolution",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Photo Resolution",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Sensor output resolution and pixel binning",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (availableOptions.isNotEmpty()) {
-                availableOptions.forEach { opt ->
-                    key(opt.resolution) {
-                        PhotoResolutionDynamicRow(
-                            option = opt,
-                            isSelected = opt.resolution == selectedResolution,
-                            onSelectResolution = onSelectResolution
-                        )
-                    }
-                }
-            } else {
-                val availableResolutions = if (isUhrSupported) {
-                    ALL_PHOTO_RESOLUTIONS
-                } else {
-                    NON_UHR_PHOTO_RESOLUTIONS
-                }
-
-                availableResolutions.forEach { res ->
-                    key(res) {
-                        val title = remember(res, uhrMegapixels, uhrSize, standardSensorText) {
-                            buildFallbackResolutionTitle(res, uhrMegapixels, uhrSize, standardSensorText)
-                        }
-
-                        PhotoResolutionFallbackRow(
-                            resolution = res,
-                            title = title,
-                            isSelected = res == selectedResolution,
-                            onSelectResolution = onSelectResolution
-                        )
-                    }
-                }
-            }
-
-            actualConfiguredSize?.let { actualRes ->
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .settingsRoundedSurface(cornerDp = 8.dp, fillColor = ActiveStreamBg)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        tint = StuDOFocusYellow,
-                        modifier = Modifier.size(14.dp)
-                    )
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.PHOTO_RESOLUTION,
+            title = "Photo Resolution",
+            topic = SettingsInfoTopic.PHOTO_RESOLUTION,
+            onShowInfo = onShowInfo,
+            trailingBadge = activeDimText?.let { dims ->
+                {
                     Text(
-                        text = "Active Session Stream: ${actualRes.width} × ${actualRes.height}",
-                        style = StreamStatusStyle
+                        text = dims,
+                        style = MonoBadgeStyle
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PhotoResolutionDynamicRow(
-    option: DynamicResolutionOption,
-    isSelected: Boolean,
-    onSelectResolution: (PhotoResolution) -> Unit
-) {
-    val onClick = remember(option.resolution, onSelectResolution) {
-        { onSelectResolution(option.resolution) }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .settingsRoundedSurface(
-                cornerDp = 10.dp,
-                fillColor = if (isSelected) OptionSelectedBg else OptionUnselectedBg,
-                borderColor = if (isSelected) StuDOFocusYellow else OptionBorderUnselected,
-                borderWidthDp = if (isSelected) 1.5.dp else 0.5.dp
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = option.title,
-                        style = if (isSelected) OptionTitleSelectedStyle else OptionTitleNormalStyle
-                    )
-                    if (option.isStallStream) {
-                        Text(
-                            text = "FULL SENSOR",
-                            style = FullSensorBadgeStyle,
-                            modifier = Modifier
-                                .settingsRoundedSurface(cornerDp = 4.dp, fillColor = BadgeBackgroundColor)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = "${option.dimensionsText} • ${option.description}",
-                    style = OptionSubtitleStyle
-                )
-            }
-            if (isSelected) {
-                Text(
-                    text = "ACTIVE",
-                    style = ActiveBadgeStyle
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhotoResolutionFallbackRow(
-    resolution: PhotoResolution,
-    title: String,
-    isSelected: Boolean,
-    onSelectResolution: (PhotoResolution) -> Unit
-) {
-    val onClick = remember(resolution, onSelectResolution) {
-        { onSelectResolution(resolution) }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .settingsRoundedSurface(
-                cornerDp = 10.dp,
-                fillColor = if (isSelected) OptionSelectedBg else OptionUnselectedBg,
-                borderColor = if (isSelected) StuDOFocusYellow else OptionBorderUnselected,
-                borderWidthDp = if (isSelected) 1.5.dp else 0.5.dp
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = title,
-                    style = if (isSelected) OptionTitleSelectedStyle else OptionTitleNormalStyle
-                )
-                Text(
-                    text = resolution.description,
-                    style = OptionSubtitleStyle
-                )
-            }
-            if (isSelected) {
-                Text(
-                    text = "ACTIVE",
-                    style = ActiveBadgeStyle
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun CapturePriorityHeaderItem(
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = CardGroupPosition.TOP,
-        topContentPaddingDp = 12,
-        bottomContentPaddingDp = 8,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = "Capture Priority",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Capture Priority",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Still-photo capture strategy & pipeline tuning",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun CapturePriorityRowItem(
-    priority: CapturePriority,
-    isSelected: Boolean,
-    isBottomItem: Boolean,
-    onSelectPriority: (CapturePriority) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsGroupedSurface(
-        groupPosition = if (isBottomItem) CardGroupPosition.BOTTOM else CardGroupPosition.MIDDLE,
-        topContentPaddingDp = 3,
-        bottomContentPaddingDp = if (isBottomItem) 12 else 3,
-        drawBottomDivider = false,
-        modifier = modifier
-    ) {
-        CapturePriorityOptionRow(
-            priority = priority,
-            isSelected = isSelected,
-            onSelectPriority = onSelectPriority
         )
-    }
-}
 
-@Composable
-fun CapturePriorityCard(
-    selectedPriority: CapturePriority,
-    onSelectPriority: (CapturePriority) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = "Capture Priority",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Capture Priority",
-                    style = CardTitleStyle
+        SlidingLiquidPillSelector(
+            options = options,
+            selectedOption = selectedResolution.takeIf { it in options } ?: options.first(),
+            labelProvider = { res ->
+                compactResolutionPillLabel(
+                    resolution = res,
+                    dynamicOption = optionMap[res],
+                    uhrMegapixels = uhrMegapixels,
+                    hasFourTiers = hasFourTiers
                 )
-                Text(
-                    text = "Still-photo capture strategy & pipeline tuning",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            CAPTURE_PRIORITIES.forEach { priority ->
-                CapturePriorityOptionRow(
-                    priority = priority,
-                    isSelected = priority == selectedPriority,
-                    onSelectPriority = onSelectPriority
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CapturePriorityOptionRow(
-    priority: CapturePriority,
-    isSelected: Boolean,
-    onSelectPriority: (CapturePriority) -> Unit
-) {
-    val onClick = remember(priority, onSelectPriority) { { onSelectPriority(priority) } }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .settingsRoundedSurface(
-                cornerDp = 10.dp,
-                fillColor = if (isSelected) OptionSelectedBg else OptionUnselectedBg,
-                borderColor = if (isSelected) StuDOFocusYellow else OptionBorderUnselected,
-                borderWidthDp = if (isSelected) 1.5.dp else 0.5.dp
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = priority.displayName,
-                        style = if (isSelected) OptionTitleSelectedStyle else OptionTitleNormalStyle
-                    )
-                    if (priority == CapturePriority.QUALITY) {
-                        Text(
-                            text = "DEFAULT",
-                            style = DefaultBadgeStyle
-                        )
-                    }
-                }
-                Text(
-                    text = priority.description,
-                    style = OptionSubtitleStyle
-                )
-            }
-            if (isSelected) {
-                Text(
-                    text = "ACTIVE",
-                    style = ActiveBadgeStyle,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-        }
+            },
+            onSelect = onSelectResolution,
+            useMonospace = true,
+            fontSize = if (hasFourTiers) 9.5.sp else 10.5.sp,
+            itemTagProvider = { "settings_resolution_option_${it.name.lowercase()}" }
+        )
     }
 }
 
@@ -1300,57 +1107,32 @@ private fun CapturePriorityOptionRow(
 fun RawCaptureCard(
     rawCaptureMode: RawCaptureMode,
     onSelectRawMode: (RawCaptureMode) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = "RAW Capture Mode",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "RAW_SENSOR Capture (DNG)",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Save authentic uncompressed sensor data",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.FILE_FORMAT,
+            title = "File Format",
+            topic = SettingsInfoTopic.FILE_FORMAT,
+            onShowInfo = onShowInfo
+        )
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            RAW_CAPTURE_MODES.forEach { mode ->
-                val label = when (mode) {
-                    RawCaptureMode.OFF -> "JPEG Only"
-                    RawCaptureMode.JPEG_AND_DNG -> "JPEG + RAW"
-                    RawCaptureMode.DNG_ONLY -> "RAW Only"
+        SlidingLiquidPillSelector(
+            options = RAW_CAPTURE_MODES,
+            selectedOption = rawCaptureMode,
+            labelProvider = { mode ->
+                when (mode) {
+                    RawCaptureMode.OFF -> "JPEG"
+                    RawCaptureMode.JPEG_AND_DNG -> "JPEG+RAW"
+                    RawCaptureMode.DNG_ONLY -> "RAW"
                 }
-                SettingsChoiceChip(
-                    item = mode,
-                    label = label,
-                    isSelected = mode == rawCaptureMode,
-                    selectedColor = StuDOFocusYellow,
-                    fontSize = 10.sp,
-                    cornerDp = 8.dp,
-                    selectedBackground = OptionSelectedBg,
-                    unselectedBackground = OptionUnselectedBg,
-                    unselectedBorderColor = OptionBorderUnselected,
-                    onSelect = onSelectRawMode
-                )
-            }
-        }
+            },
+            onSelect = onSelectRawMode,
+            useMonospace = true,
+            fontSize = 11.sp,
+            itemTagProvider = { "settings_raw_option_${it.name.lowercase()}" }
+        )
     }
 }
 
@@ -1358,22 +1140,22 @@ fun RawCaptureCard(
 fun HdrSwitchCard(
     isHdrEnabled: Boolean,
     onToggleHdr: () -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val onCheckedChange = remember(onToggleHdr) { { _: Boolean -> onToggleHdr() } }
     SettingsCard(modifier = modifier) {
         SettingsSwitchRow(
-            icon = Icons.Default.HdrOn,
-            title = "HDR (High Dynamic Range)",
-            subtitle = "Multi-exposure synthesis for rich highlights and shadow details",
+            glyph = StuDOSettingGlyph.HDR,
+            title = "HDR",
+            infoTopic = SettingsInfoTopic.HDR,
+            onShowInfo = onShowInfo,
             isChecked = isHdrEnabled,
             onCheckedChange = onCheckedChange,
             testTag = "settings_toggle_hdr"
         )
     }
 }
-
-private val WATERMARK_CACHE_LIMITS: List<WatermarkCacheLimit> = WatermarkCacheLimit.entries.toList()
 
 @Composable
 fun WatermarkCard(
@@ -1387,6 +1169,7 @@ fun WatermarkCard(
     onSetPostCaptureWatermarkEditing: (Boolean, WatermarkCacheLimit?) -> Unit = { _, _ -> },
     onSetWatermarkCacheLimit: (WatermarkCacheLimit) -> Unit = {},
     onClearAllPrivateOriginals: () -> Unit = {},
+    onShowInfo: (SettingsInfoTopic) -> Unit = {},
     isScrollInProgress: () -> Boolean = { false },
     modifier: Modifier = Modifier
 ) {
@@ -1408,11 +1191,12 @@ fun WatermarkCard(
         }
     }
 
-    SettingsCard(modifier = modifier) {
+    SettingsCard(modifier = modifier.animateContentSize(spring(dampingRatio = 0.82f, stiffness = 380f))) {
         SettingsSwitchRow(
-            icon = Icons.Default.PhotoCamera,
+            glyph = StuDOSettingGlyph.WATERMARK,
             title = "Watermark",
-            subtitle = "Stamp trending studio badges and custom metadata",
+            infoTopic = SettingsInfoTopic.WATERMARK,
+            onShowInfo = onShowInfo,
             isChecked = watermarkConfig.isEnabled,
             onCheckedChange = onCheckedChange,
             testTag = "settings_toggle_watermark"
@@ -1420,11 +1204,11 @@ fun WatermarkCard(
 
         AnimatedVisibility(
             visible = watermarkConfig.isEnabled,
-            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 LiveWatermarkPreviewCard(
                     watermarkConfig = watermarkConfig,
@@ -1433,9 +1217,14 @@ fun WatermarkCard(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                val hapticsEnabled = LocalStuDOHapticsEnabled.current
+                val haptic = rememberStuDOHaptic(hapticsEnabled)
                 Button(
-                    onClick = onOpenWatermarkStudio,
-                    colors = ButtonDefaults.buttonColors(containerColor = StuDOFocusYellow),
+                    onClick = {
+                        haptic.tick()
+                        onOpenWatermarkStudio()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold),
                     shape = StudioButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1460,13 +1249,10 @@ fun WatermarkCard(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 SettingsSwitchRow(
-                    icon = Icons.Default.Edit,
+                    glyph = StuDOSettingGlyph.WATERMARK,
                     title = "Post-Capture Watermark Editing",
-                    subtitle = if (isPostCaptureWatermarkEditingEnabled) {
-                        "ON: Clean unwatermarked originals are saved privately so you can edit or remove watermarks later."
-                    } else {
-                        "OFF: Only the final watermarked JPEG is saved. Turn on to keep a private clean original for later edits."
-                    },
+                    infoTopic = SettingsInfoTopic.WATERMARK,
+                    onShowInfo = onShowInfo,
                     isChecked = isPostCaptureWatermarkEditingEnabled,
                     onCheckedChange = onPostCaptureCheckedChange,
                     testTag = "settings_toggle_post_capture_watermark"
@@ -1481,13 +1267,13 @@ fun WatermarkCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .settingsRoundedSurface(
-                            cornerDp = 12.dp,
-                            fillColor = OptionUnselectedBg,
-                            borderColor = OptionBorderUnselected,
-                            borderWidthDp = 0.8.dp
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = false,
+                            accentColor = ChampagneGold
                         )
-                        .clickable { showStorageManagementDialog = true }
+                        .liquidTactileClickable { showStorageManagementDialog = true }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("open_watermark_storage_button"),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1498,11 +1284,11 @@ fun WatermarkCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Storage,
-                            contentDescription = "Private Original Cache Storage",
-                            tint = if (isPostCaptureWatermarkEditingEnabled) StuDOFocusYellow else StuDOSilver,
-                            modifier = Modifier.size(18.dp)
+                        StuDOGlyphIcon(
+                            glyph = StuDOSettingGlyph.RECYCLE_BIN,
+                            tint = if (isPostCaptureWatermarkEditingEnabled) ChampagneGold else StuDOSilver,
+                            size = 18.dp,
+                            contentDescription = "Private Original Cache Storage"
                         )
                         Column {
                             Text(
@@ -1511,13 +1297,14 @@ fun WatermarkCard(
                             )
                             Text(
                                 text = "$usedText / $maxText · $countLabel cached",
-                                style = CardSubtitleStyle
+                                style = MonoReadoutStyle.copy(color = StuDOSilverMuted, fontSize = 10.sp)
                             )
                         }
                     }
                     Text(
                         text = "MANAGE",
-                        color = StuDOFocusYellow,
+                        color = ChampagneGold,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1565,6 +1352,7 @@ fun PostCaptureWatermarkSetupDialog(
             Text(
                 text = "Enable Post-Capture Watermark Editing",
                 color = StuDOWhite,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1574,12 +1362,14 @@ fun PostCaptureWatermarkSetupDialog(
                 Text(
                     text = "When enabled, StuDO keeps a clean, unwatermarked original inside app-private storage (hidden from the system gallery) alongside your watermarked JPEG so you can adjust or remove the watermark anytime.",
                     color = StuDOSilver,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
                 )
                 Text(
                     text = "Select maximum private cache storage limit:",
                     color = StuDOWhite,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1590,6 +1380,7 @@ fun PostCaptureWatermarkSetupDialog(
                 Text(
                     text = "Note: StuDO automatically deletes the oldest cached private originals after reaching this limit. Your saved gallery photos remain intact.",
                     color = StuDOAmber,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 11.sp,
                     lineHeight = 15.sp
                 )
@@ -1598,12 +1389,13 @@ fun PostCaptureWatermarkSetupDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(selectedLimit) },
-                colors = ButtonDefaults.buttonColors(containerColor = StuDOFocusYellow),
+                colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold),
                 modifier = Modifier.testTag("post_capture_setup_confirm_button")
             ) {
                 Text(
                     text = "Enable (${selectedLimit.displayName})",
                     color = Color.Black,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1613,7 +1405,7 @@ fun PostCaptureWatermarkSetupDialog(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("post_capture_setup_cancel_button")
             ) {
-                Text("Cancel", color = StuDOSilverMuted)
+                Text("Cancel", color = StuDOSilverMuted, fontFamily = PlusJakartaSansFontFamily)
             }
         }
     )
@@ -1642,6 +1434,7 @@ fun WatermarkStorageManagementDialog(
             Text(
                 text = "Private Originals Storage",
                 color = StuDOWhite,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1652,9 +1445,9 @@ fun WatermarkStorageManagementDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .settingsRoundedSurface(
-                            cornerDp = 12.dp,
+                            cornerDp = 14.dp,
                             fillColor = Color.White.copy(alpha = 0.05f),
-                            borderColor = Color.White.copy(alpha = 0.10f),
+                            borderColor = Color.White.copy(alpha = 0.14f),
                             borderWidthDp = 0.8.dp
                         )
                         .padding(12.dp),
@@ -1664,24 +1457,25 @@ fun WatermarkStorageManagementDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Maximum allocated storage", color = StuDOSilverMuted, fontSize = 11.sp)
-                        Text(maxStr, color = StuDOFocusYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Maximum allocated storage", color = StuDOSilverMuted, fontFamily = PlusJakartaSansFontFamily, fontSize = 11.sp)
+                        Text(maxStr, color = ChampagneGold, fontFamily = JetBrainsMonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Currently used storage", color = StuDOSilverMuted, fontSize = 11.sp)
-                        Text(usedStr, color = StuDOWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Currently used storage", color = StuDOSilverMuted, fontFamily = PlusJakartaSansFontFamily, fontSize = 11.sp)
+                        Text(usedStr, color = StuDOWhite, fontFamily = JetBrainsMonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Retained original photos", color = StuDOSilverMuted, fontSize = 11.sp)
+                        Text("Retained original photos", color = StuDOSilverMuted, fontFamily = PlusJakartaSansFontFamily, fontSize = 11.sp)
                         Text(
                             text = "${storageStats.originalCount}",
                             color = StuDOWhite,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1693,7 +1487,7 @@ fun WatermarkStorageManagementDialog(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = if (progress > 0.85f) StuDOAmber else StuDOFocusYellow,
+                        color = ChampagneGold,
                         trackColor = Color.White.copy(alpha = 0.12f)
                     )
                 }
@@ -1701,6 +1495,7 @@ fun WatermarkStorageManagementDialog(
                 Text(
                     text = "Cache Limit (oldest private originals are automatically deleted after reaching this limit; gallery photos stay safe):",
                     color = StuDOSilver,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 11.sp,
                     lineHeight = 15.sp
                 )
@@ -1734,6 +1529,7 @@ fun WatermarkStorageManagementDialog(
                         } else {
                             "No Private Originals Stored"
                         },
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1743,10 +1539,10 @@ fun WatermarkStorageManagementDialog(
         confirmButton = {
             Button(
                 onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = StuDOFocusYellow),
+                colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold),
                 modifier = Modifier.testTag("watermark_storage_management_close_button")
             ) {
-                Text("Done", color = Color.Black, fontWeight = FontWeight.Bold)
+                Text("Done", color = Color.Black, fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -1759,6 +1555,7 @@ fun WatermarkStorageManagementDialog(
                 Text(
                     text = "Clear all private originals?",
                     color = StuDOWhite,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1767,6 +1564,7 @@ fun WatermarkStorageManagementDialog(
                 Text(
                     text = "This removes all ${storageStats.originalCount} cached clean originals (${usedStr}) from StuDO private storage. Your existing gallery photos will NOT be deleted, but their watermarks can no longer be non-destructively re-edited.",
                     color = StuDOSilver,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
                 )
@@ -1780,12 +1578,12 @@ fun WatermarkStorageManagementDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = StuDORed),
                     modifier = Modifier.testTag("clear_private_originals_confirm_button")
                 ) {
-                    Text("Clear All", color = StuDOWhite, fontWeight = FontWeight.Bold)
+                    Text("Clear All", color = StuDOWhite, fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) {
-                    Text("Cancel", color = StuDOSilverMuted)
+                    Text("Cancel", color = StuDOSilverMuted, fontFamily = PlusJakartaSansFontFamily)
                 }
             }
         )
@@ -1808,20 +1606,21 @@ private fun CacheLimitSelectorGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .settingsRoundedSurface(
-                                cornerDp = 10.dp,
-                                fillColor = if (isSelected) ChipSelectedBg else ChipUnselectedBg,
-                                borderColor = if (isSelected) StuDOFocusYellow else ChipBorderUnselected,
-                                borderWidthDp = if (isSelected) 1.5.dp else 0.8.dp
+                            .liquidGlassChipSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                cornerRadius = 12.dp,
+                                isActive = isSelected,
+                                accentColor = ChampagneGold
                             )
-                            .clickable { onSelectLimit(limit) }
+                            .liquidTactileClickable { onSelectLimit(limit) }
                             .padding(vertical = 10.dp)
                             .testTag("cache_limit_option_${limit.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = limit.displayName,
-                            color = if (isSelected) StuDOFocusYellow else StuDOSilver,
+                            color = if (isSelected) ChampagneGold else StuDOSilver,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -1849,7 +1648,6 @@ fun LiveWatermarkPreviewCard(
             if (sampleImage !== cached) sampleImage = cached
             return@LaunchedEffect
         }
-        // Wait for active scroll/fling to settle so preview rendering doesn't drop fling frames
         if (isScrollInProgress()) {
             snapshotFlow { isScrollInProgress() }.first { !it }
         }
@@ -1867,9 +1665,9 @@ fun LiveWatermarkPreviewCard(
         modifier = modifier
             .fillMaxWidth()
             .settingsRoundedSurface(
-                cornerDp = 14.dp,
+                cornerDp = 16.dp,
                 fillColor = PreviewContainerBg,
-                borderColor = ChipBorderUnselected,
+                borderColor = CardBorderMidColor,
                 borderWidthDp = 1.dp
             )
             .padding(10.dp)
@@ -1891,7 +1689,6 @@ fun LiveWatermarkPreviewCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Stable fixed 16:10 aspect ratio container guarantees ZERO layout shifts during scrolling
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1918,135 +1715,31 @@ fun LiveWatermarkPreviewCard(
 }
 
 @Composable
-fun OemEnhancementCard(
-    activeAdapterName: String,
-    oemEnhancementMode: OemEnhancementMode,
-    onSelectMode: (OemEnhancementMode) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = "OEM Processing Engine",
-                tint = StuDOFocusYellow,
-                modifier = Modifier.size(20.dp)
-            )
-            Column {
-                Text(
-                    text = "Camera Processing Engine",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Active: $activeAdapterName",
-                    style = OemActiveLabelStyle
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OEM_ENHANCEMENT_MODES.forEach { mode ->
-                OemModeChip(
-                    mode = mode,
-                    isSelected = mode == oemEnhancementMode,
-                    onSelectMode = onSelectMode
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RowScope.OemModeChip(
-    mode: OemEnhancementMode,
-    isSelected: Boolean,
-    onSelectMode: (OemEnhancementMode) -> Unit
-) {
-    val onClick = remember(mode, onSelectMode) { { onSelectMode(mode) } }
-    Box(
-        modifier = Modifier
-            .weight(1f)
-            .settingsRoundedSurface(
-                cornerDp = 10.dp,
-                fillColor = if (isSelected) ChipSelectedBg else ChipUnselectedBg,
-                borderColor = if (isSelected) StuDOFocusYellow else ChipBorderUnselected,
-                borderWidthDp = if (isSelected) 1.5.dp else 0.5.dp
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 12.dp)
-            .testTag("settings_oem_mode_${mode.name.lowercase()}")
-    ) {
-        Column {
-            Text(
-                text = mode.displayName,
-                style = if (isSelected) OemChipTitleSelectedStyle else OemChipTitleNormalStyle
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = mode.description,
-                style = OemChipDescStyle
-            )
-        }
-    }
-}
-
-@Composable
 fun VideoQualityCard(
     supportedQualities: List<VideoQualityOption>,
     selectedQuality: VideoQualityOption,
     onSelectQuality: (VideoQualityOption) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val availableQualities = supportedQualities.ifEmpty { DEFAULT_VIDEO_QUALITIES }
     SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Videocam,
-                contentDescription = "Video Quality",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Video Resolution Quality",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Framerate and pixel density per recording",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.VIDEO_RESOLUTION,
+            title = "Video Resolution",
+            topic = SettingsInfoTopic.VIDEO_RESOLUTION,
+            onShowInfo = onShowInfo
+        )
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        val availableQualities = supportedQualities.ifEmpty { DEFAULT_VIDEO_QUALITIES }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            availableQualities.forEach { q ->
-                SettingsChoiceChip(
-                    item = q,
-                    label = q.shortLabel,
-                    isSelected = q == selectedQuality,
-                    selectedColor = StuDOAmber,
-                    fontSize = 12.sp,
-                    onSelect = onSelectQuality
-                )
-            }
-        }
+        SlidingLiquidPillSelector(
+            options = availableQualities,
+            selectedOption = selectedQuality.takeIf { it in availableQualities } ?: availableQualities.first(),
+            labelProvider = { it.shortLabel },
+            onSelect = onSelectQuality,
+            useMonospace = true,
+            fontSize = 11.5.sp,
+            itemTagProvider = { "settings_video_quality_${it.name.lowercase()}" }
+        )
     }
 }
 
@@ -2055,104 +1748,43 @@ fun VideoFpsCard(
     supportedFps: List<VideoFpsOption>,
     selectedFps: VideoFpsOption,
     onSelectFps: (VideoFpsOption) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val availableFps = supportedFps.ifEmpty { DEFAULT_VIDEO_FPS }
     SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.QueryBuilder,
-                contentDescription = "Video FPS",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Target Framerate (FPS)",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Hardware auto-exposure target recording framerate",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.FRAMERATE,
+            title = "Target Framerate",
+            topic = SettingsInfoTopic.TARGET_FRAMERATE,
+            onShowInfo = onShowInfo
+        )
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        val availableFps = supportedFps.ifEmpty { DEFAULT_VIDEO_FPS }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            availableFps.forEach { fpsOption ->
-                SettingsChoiceChip(
-                    item = fpsOption,
-                    label = fpsOption.displayName,
-                    isSelected = fpsOption == selectedFps,
-                    selectedColor = StuDOAmber,
-                    fontSize = 12.sp,
-                    onSelect = onSelectFps
-                )
-            }
-        }
+        SlidingLiquidPillSelector(
+            options = availableFps,
+            selectedOption = selectedFps.takeIf { it in availableFps } ?: availableFps.first(),
+            labelProvider = { fpsOption ->
+                when (fpsOption) {
+                    VideoFpsOption.FPS_AUTO -> "Auto"
+                    VideoFpsOption.FPS_24 -> "24 FPS"
+                    VideoFpsOption.FPS_30 -> "30 FPS"
+                    VideoFpsOption.FPS_60 -> "60 FPS"
+                    VideoFpsOption.FPS_120 -> "120 FPS"
+                }
+            },
+            onSelect = onSelectFps,
+            useMonospace = true,
+            fontSize = 11.sp,
+            itemTagProvider = { "settings_video_fps_${it.name.lowercase()}" }
+        )
     }
 }
 
-@Composable
-fun VolumeKeyCard(
-    volumeKeyAction: VolumeKeyAction,
-    onSelectVolumeKeyAction: (VolumeKeyAction) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.VolumeDown,
-                contentDescription = "Volume Key Action",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Volume Buttons Function",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Physical button action when viewfinder is visible",
-                    style = CardSubtitleStyle
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            VOLUME_KEY_ACTIONS.forEach { action ->
-                val shortTitle = when (action) {
-                    VolumeKeyAction.SHUTTER -> "Shutter"
-                    VolumeKeyAction.ZOOM -> "Zoom"
-                    VolumeKeyAction.SYSTEM -> "Volume"
-                }
-                SettingsChoiceChip(
-                    item = action,
-                    label = shortTitle,
-                    isSelected = action == volumeKeyAction,
-                    selectedColor = StuDOFocusYellow,
-                    fontSize = 12.sp,
-                    onSelect = onSelectVolumeKeyAction
-                )
-            }
-        }
+private fun framingGridPillLabel(option: GridOption): String {
+    return when (option) {
+        GridOption.OFF -> "Off"
+        GridOption.GOLDEN_RATIO -> "Phi"
+        else -> option.shortLabel
     }
 }
 
@@ -2160,59 +1792,99 @@ fun VolumeKeyCard(
 fun FramingGridCard(
     selectedGrid: GridOption,
     onSelectGrid: (GridOption) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.GridOn,
-                contentDescription = "Framing Grid",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.FRAMING_GRID,
+            title = "Framing Grid",
+            topic = SettingsInfoTopic.FRAMING_GRID,
+            onShowInfo = onShowInfo,
+            trailingBadge = {
                 Text(
-                    text = "Framing Grid",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = "Composition rule guides",
-                    style = CardSubtitleStyle
+                    text = framingGridPillLabel(selectedGrid),
+                    style = MonoBadgeStyle
                 )
             }
-        }
+        )
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("settings_grid_horizontal_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            GRID_OPTIONS.chunked(3).forEach { rowOptions ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowOptions.forEach { option ->
-                        SettingsChoiceChip(
-                            item = option,
-                            label = option.shortLabel,
-                            isSelected = option == selectedGrid,
-                            selectedColor = StuDOFocusYellow,
-                            fontSize = 11.sp,
-                            onSelect = onSelectGrid,
-                            testTag = "settings_grid_option_${option.name.lowercase()}"
+            GRID_OPTIONS.forEach { option ->
+                val isSelected = option == selectedGrid
+                val label = framingGridPillLabel(option)
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 56.dp)
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            cornerRadius = 16.dp,
+                            isActive = isSelected,
+                            accentColor = ChampagneGold
                         )
-                    }
-                    repeat(3 - rowOptions.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
+                        .liquidTactileClickable(role = Role.RadioButton) {
+                            onSelectGrid(option)
+                        }
+                        .semantics { selected = isSelected }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("settings_grid_option_${option.name.lowercase()}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    FramingGridPreviewGlyph(
+                        grid = option,
+                        tint = if (isSelected) ChampagneGold else StuDOSilver
+                    )
+                    Text(
+                        text = label,
+                        color = if (isSelected) ChampagneGold else StuDOSilverMuted,
+                        fontFamily = if (option == GridOption.THIRDS || option == GridOption.FOUR_BY_FOUR || option == GridOption.SQUARE || option == GridOption.CINEMA_239) {
+                            JetBrainsMonoFontFamily
+                        } else {
+                            PlusJakartaSansFontFamily
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+fun AspectRatioCard(
+    selectedRatio: CaptureAspectRatio,
+    onSelectAspectRatio: (CaptureAspectRatio) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SettingsCard(modifier = modifier) {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.ASPECT_RATIO,
+            title = "Aspect Ratio",
+            topic = SettingsInfoTopic.ASPECT_RATIO,
+            onShowInfo = onShowInfo
+        )
+
+        SlidingLiquidPillSelector(
+            options = ASPECT_RATIO_OPTIONS,
+            selectedOption = selectedRatio.takeIf { it in ASPECT_RATIO_OPTIONS } ?: ASPECT_RATIO_OPTIONS.first(),
+            labelProvider = { it.displayName },
+            onSelect = onSelectAspectRatio,
+            useMonospace = true,
+            fontSize = 11.5.sp,
+            itemTagProvider = { "settings_aspect_${it.name.lowercase()}" }
+        )
     }
 }
 
@@ -2222,67 +1894,47 @@ fun CaptureTimerCard(
     onSelectTimer: (CaptureTimer) -> Unit,
     customTimerSeconds: Int = CaptureTimer.DEFAULT_CUSTOM_SECONDS,
     onSetCustomTimerSeconds: (Int) -> Unit = {},
+    onShowInfo: (SettingsInfoTopic) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCustomTimerDialog by remember { mutableStateOf(false) }
 
-    SettingsCard(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.QueryBuilder,
-                contentDescription = "Self-Timer",
-                tint = StuDOSilver,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = "Capture Timer",
-                    style = CardTitleStyle
-                )
-                Text(
-                    text = if (selectedTimer == CaptureTimer.CUSTOM) {
-                        "Custom delay: ${CaptureTimer.formatDuration(customTimerSeconds)}"
-                    } else {
-                        "Delayed photo capture countdown duration"
-                    },
-                    style = CardSubtitleStyle
-                )
-            }
-        }
+    SettingsCard(modifier = modifier.animateContentSize(spring(dampingRatio = 0.82f, stiffness = 380f))) {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.CAPTURE_TIMER,
+            title = "Capture Timer",
+            topic = SettingsInfoTopic.CAPTURE_TIMER,
+            onShowInfo = onShowInfo,
+            trailingBadge = if (selectedTimer == CaptureTimer.CUSTOM) {
+                {
+                    Text(
+                        text = CaptureTimer.formatDuration(customTimerSeconds),
+                        style = MonoBadgeStyle
+                    )
+                }
+            } else null
+        )
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            CAPTURE_TIMERS.forEach { timer ->
-                val isSelected = timer == selectedTimer
-                val chipLabel = if (timer == CaptureTimer.CUSTOM && isSelected) {
+        SlidingLiquidPillSelector(
+            options = CAPTURE_TIMERS,
+            selectedOption = selectedTimer,
+            labelProvider = { timer ->
+                if (timer == CaptureTimer.CUSTOM && selectedTimer == CaptureTimer.CUSTOM) {
                     CaptureTimer.formatDuration(customTimerSeconds)
                 } else {
                     timer.displayName
                 }
-                SettingsChoiceChip(
-                    item = timer,
-                    label = chipLabel,
-                    isSelected = isSelected,
-                    selectedColor = StuDOAmber,
-                    fontSize = 11.sp,
-                    onSelect = { chosen ->
-                        if (chosen == CaptureTimer.CUSTOM && isSelected) {
-                            showCustomTimerDialog = true
-                        } else {
-                            onSelectTimer(chosen)
-                        }
-                    },
-                    testTag = "settings_timer_option_${timer.name.lowercase()}"
-                )
-            }
-        }
+            },
+            onSelect = onSelectTimer,
+            onReselectSelected = { chosen ->
+                if (chosen == CaptureTimer.CUSTOM) {
+                    showCustomTimerDialog = true
+                }
+            },
+            useMonospace = true,
+            fontSize = 10.5.sp,
+            itemTagProvider = { "settings_timer_option_${it.name.lowercase()}" }
+        )
 
         AnimatedVisibility(
             visible = selectedTimer == CaptureTimer.CUSTOM,
@@ -2290,7 +1942,7 @@ fun CaptureTimerCard(
             exit = shrinkVertically(tween(150)) + fadeOut(tween(150))
         ) {
             Column {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 CustomTimerInlineAdjuster(
                     customSeconds = customTimerSeconds,
                     onCustomSecondsChanged = onSetCustomTimerSeconds,
@@ -2314,90 +1966,17 @@ fun CaptureTimerCard(
 }
 
 @Composable
-fun AspectRatioCard(
-    selectedRatio: CaptureAspectRatio,
-    onSelectAspectRatio: (CaptureAspectRatio) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SettingsCard(modifier = modifier) {
-        Text(
-            text = "Aspect Ratio",
-            style = CardTitleStyle
-        )
-        Text(
-            text = "Framing ratio for live viewfinder & output photos",
-            style = CardSubtitleStyle
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ASPECT_RATIO_OPTIONS.forEach { ratio ->
-                SettingsChoiceChip(
-                    item = ratio,
-                    label = ratio.displayName,
-                    isSelected = ratio == selectedRatio,
-                    selectedColor = StuDOFocusYellow,
-                    fontSize = 11.sp,
-                    onSelect = onSelectAspectRatio
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun <T> RowScope.SettingsChoiceChip(
-    item: T,
-    label: String,
-    isSelected: Boolean,
-    selectedColor: Color,
-    fontSize: TextUnit,
-    onSelect: (T) -> Unit,
-    cornerDp: Dp = 10.dp,
-    selectedBackground: Color = ChipSelectedBg,
-    unselectedBackground: Color = ChipUnselectedBg,
-    unselectedBorderColor: Color = ChipBorderUnselected,
-    testTag: String? = null
-) {
-    val baseModifier = Modifier
-        .weight(1f)
-        .settingsRoundedSurface(
-            cornerDp = cornerDp,
-            fillColor = if (isSelected) selectedBackground else unselectedBackground,
-            borderColor = if (isSelected) selectedColor else unselectedBorderColor,
-            borderWidthDp = if (isSelected) 1.5.dp else 0.5.dp
-        )
-        .clickable { onSelect(item) }
-        .padding(vertical = 8.dp)
-    Box(
-        modifier = if (testTag != null) baseModifier.testTag(testTag) else baseModifier,
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (isSelected) selectedColor else StuDOSilver,
-            fontSize = fontSize,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
 fun RecycleBinSettingsCard(
     binCount: Int,
     onOpenRecycleBin: () -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SettingsCard(modifier = modifier.testTag("settings_recycle_bin_card")) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenRecycleBin)
+                .liquidTactileClickable(onClick = onOpenRecycleBin)
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -2405,47 +1984,43 @@ fun RecycleBinSettingsCard(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.RestoreFromTrash,
-                    contentDescription = "StuDO Bin",
-                    tint = if (binCount > 0) StuDOAmber else StuDOSilver,
-                    modifier = Modifier.size(20.dp)
+                StuDOGlyphIcon(
+                    glyph = StuDOSettingGlyph.RECYCLE_BIN,
+                    tint = if (binCount > 0) ChampagneGold else StuDOSilver,
+                    size = 18.dp,
+                    contentDescription = "StuDO Bin"
                 )
-                Column {
-                    Text(
-                        text = "StuDO Bin",
-                        style = CardTitleStyle
-                    )
-                    val subtitleText = when (binCount) {
-                        0 -> "No deleted photos or videos"
-                        1 -> "1 item waiting in local recovery bin"
-                        else -> "$binCount items waiting in local recovery bin"
-                    }
-                    Text(
-                        text = subtitleText,
-                        style = CardSubtitleStyle
-                    )
-                }
+                Text(
+                    text = "StuDO Bin",
+                    style = CardTitleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                SettingsInfoIconButton(topic = SettingsInfoTopic.STUDO_BIN, onShowInfo = onShowInfo)
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Box(
                 modifier = Modifier
-                    .settingsRoundedSurface(
-                        cornerDp = 10.dp,
-                        fillColor = if (binCount > 0) BadgeBackgroundColor else ChipUnselectedBg,
-                        borderColor = if (binCount > 0) StuDOAmber else ChipBorderUnselected,
-                        borderWidthDp = 1.dp
+                    .liquidGlassChipSurface(
+                        shape = RoundedCornerShape(12.dp),
+                        cornerRadius = 12.dp,
+                        isActive = binCount > 0,
+                        accentColor = ChampagneGold
                     )
-                    .clickable(onClick = onOpenRecycleBin)
+                    .liquidTactileClickable(onClick = onOpenRecycleBin)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("settings_open_recycle_bin_button"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (binCount > 0) "Open ($binCount)" else "Open Bin",
-                    color = if (binCount > 0) StuDOAmber else StuDOSilver,
+                    color = if (binCount > 0) ChampagneGold else StuDOSilver,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -2455,43 +2030,364 @@ fun RecycleBinSettingsCard(
 }
 
 @Composable
+fun VolumeKeyCard(
+    volumeKeyAction: VolumeKeyAction,
+    onSelectVolumeKeyAction: (VolumeKeyAction) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SettingsCard(modifier = modifier) {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.VOLUME_BUTTONS,
+            title = "Volume Buttons Function",
+            topic = SettingsInfoTopic.VOLUME_BUTTONS,
+            onShowInfo = onShowInfo
+        )
+
+        SlidingLiquidPillSelector(
+            options = VOLUME_KEY_ACTIONS,
+            selectedOption = volumeKeyAction,
+            labelProvider = { action ->
+                when (action) {
+                    VolumeKeyAction.SHUTTER -> "Shutter"
+                    VolumeKeyAction.ZOOM -> "Zoom"
+                    VolumeKeyAction.SYSTEM -> "Volume"
+                }
+            },
+            onSelect = onSelectVolumeKeyAction,
+            useMonospace = false,
+            fontSize = 11.5.sp,
+            itemTagProvider = { "settings_volume_option_${it.name.lowercase()}" }
+        )
+    }
+}
+
+@Composable
+fun CapturePriorityCard(
+    selectedPriority: CapturePriority,
+    actualConfiguredSize: android.util.Size?,
+    onSelectPriority: (CapturePriority) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SettingsCard(modifier = modifier) {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
+            title = "Capture Priority",
+            topic = SettingsInfoTopic.CAPTURE_PRIORITY,
+            onShowInfo = onShowInfo
+        )
+
+        SlidingLiquidPillSelector(
+            options = CAPTURE_PRIORITIES,
+            selectedOption = selectedPriority,
+            labelProvider = { priority ->
+                when (priority) {
+                    CapturePriority.QUALITY -> "Maximize Quality"
+                    CapturePriority.LATENCY -> "Zero Shutter Lag"
+                }
+            },
+            onSelect = onSelectPriority,
+            useMonospace = false,
+            fontSize = 11.sp,
+            itemTagProvider = { "settings_priority_${it.name.lowercase()}" }
+        )
+
+        actualConfiguredSize?.let { actualRes ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsRoundedSurface(
+                        cornerDp = 10.dp,
+                        fillColor = Color.White.copy(alpha = 0.04f),
+                        borderColor = CardBorderBottomColor,
+                        borderWidthDp = 0.8.dp
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("settings_active_stream_readout")
+            ) {
+                Text(
+                    text = "Active Session Stream",
+                    style = CardCompactSubtitleStyle
+                )
+                Text(
+                    text = "${actualRes.width} × ${actualRes.height}",
+                    style = MonoBadgeStyle
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OemEnhancementCard(
+    activeAdapterName: String,
+    oemEnhancementMode: OemEnhancementMode,
+    onSelectMode: (OemEnhancementMode) -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SettingsCard(modifier = modifier) {
+        SettingsTitleWithInfoHeader(
+            glyph = StuDOSettingGlyph.PROCESSING_ENGINE,
+            title = "Camera Processing Engine",
+            topic = SettingsInfoTopic.PROCESSING_ENGINE,
+            onShowInfo = onShowInfo,
+            tint = ChampagneGold
+        )
+
+        Text(
+            text = "Active: $activeAdapterName",
+            color = ChampagneGold,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        SlidingLiquidPillSelector(
+            options = OEM_ENHANCEMENT_MODES,
+            selectedOption = oemEnhancementMode,
+            labelProvider = { it.displayName },
+            onSelect = onSelectMode,
+            useMonospace = false,
+            fontSize = 11.5.sp,
+            itemTagProvider = { "settings_oem_mode_${it.name.lowercase()}" }
+        )
+    }
+}
+
+@Composable
 fun AboutHardwareCard(
     onVersionTapped: () -> Unit,
+    onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SettingsCard(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onVersionTapped)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .liquidTactileClickable(onClick = onVersionTapped)
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 StuDOLogo(
-                    size = 42.dp,
+                    size = 38.dp,
                     isDarkTheme = true,
                     contentDescription = "StuDO Pro Camera Logo"
                 )
-                Column {
-                    Text(
-                        text = "STU•D•O Pro Camera",
-                        style = AboutTitleStyle
+                Text(
+                    text = "STU•D•O Pro Camera",
+                    style = AboutTitleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                SettingsInfoIconButton(topic = SettingsInfoTopic.ABOUT_HARDWARE, onShowInfo = onShowInfo)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .liquidGlassChipSurface(
+                        shape = RoundedCornerShape(10.dp),
+                        cornerRadius = 10.dp,
+                        isActive = true,
+                        accentColor = ChampagneGold
                     )
-                    Text(
-                        text = "Tap version 5× for Camera Diagnostics",
-                        style = CardSubtitleStyle
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "v2.0 Pro",
+                    style = AboutVersionStyle
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Floating Liquid Glass `(i)` info tooltip / bottom sheet explaining technical settings cleanly.
+ */
+@Composable
+fun SettingsInfoModalOverlay(
+    topic: SettingsInfoTopic,
+    settingsState: SettingsUiState,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
+    val dynamicDetail = remember(topic, settingsState) {
+        when (topic) {
+            SettingsInfoTopic.PHOTO_RESOLUTION -> {
+                val opt = settingsState.availableResolutionOptions.firstOrNull { it.resolution == settingsState.photoResolution }
+                val stream = settingsState.actualConfiguredResolution?.let { "${it.width} × ${it.height}" }
+                buildString {
+                    if (opt != null) append("Selected: ${opt.title} (${opt.dimensionsText})")
+                    if (stream != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append("Stream: $stream")
+                    }
+                }.ifEmpty { null }
+            }
+            SettingsInfoTopic.PROCESSING_ENGINE -> "Active Engine: ${settingsState.activeOemAdapterName}"
+            SettingsInfoTopic.CAPTURE_PRIORITY -> settingsState.actualConfiguredResolution?.let {
+                "Active Session Stream: ${it.width} × ${it.height}"
+            }
+            SettingsInfoTopic.WATERMARK -> if (settingsState.isPostCaptureWatermarkEditingEnabled) {
+                "Private cache limit: ${settingsState.watermarkCacheLimit.displayName} (${settingsState.privateOriginalStorageStats.originalCount} cached)"
+            } else {
+                "Current style: ${settingsState.watermarkConfig.style.displayName}"
+            }
+            else -> null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 20.dp)
+            .testTag("settings_info_sheet"),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp),
+                    cornerRadius = 24.dp,
+                    topColor = Color(0xFF202026).copy(alpha = 0.90f),
+                    bottomColor = GlassObsidianBottom.copy(alpha = 0.94f),
+                    borderWidth = 1.dp,
+                    coolHighlightAlpha = 0.30f,
+                    warmHighlightAlpha = 0.08f,
+                    activeGlowColor = ChampagneGold
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .liquidGlassChipSurface(
+                                shape = CircleShape,
+                                cornerRadius = 17.dp,
+                                isActive = true,
+                                accentColor = ChampagneGold
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        StuDOGlyphIcon(
+                            glyph = topic.glyph,
+                            tint = ChampagneGold,
+                            size = 18.dp
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = topic.title,
+                            color = StuDOWhite,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = topic.badge,
+                            color = ChampagneGold,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .liquidGlassChipSurface(
+                            shape = CircleShape,
+                            cornerRadius = 17.dp,
+                            isActive = false
+                        )
+                        .liquidTactileClickable {
+                            haptic.tick()
+                            onDismiss()
+                        }
+                        .testTag("settings_info_sheet_close"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close info",
+                        tint = StuDOWhite,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
+
             Text(
-                text = "v2.0 Pro",
-                style = AboutVersionStyle
+                text = topic.explanation,
+                color = StuDOSilver,
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
             )
+
+            if (!dynamicDetail.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .settingsRoundedSurface(
+                            cornerDp = 12.dp,
+                            fillColor = Color.White.copy(alpha = 0.06f),
+                            borderColor = ChampagneGold.copy(alpha = 0.28f),
+                            borderWidthDp = 0.8.dp
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = dynamicDetail,
+                        color = ChampagneGold,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
     }
 }

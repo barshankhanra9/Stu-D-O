@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOWhite
 import java.util.Locale
@@ -232,6 +233,7 @@ fun FocusReticle(
                         Text(
                             text = formattedEv,
                             color = StuDOWhite,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )

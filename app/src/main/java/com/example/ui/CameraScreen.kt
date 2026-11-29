@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -30,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +72,7 @@ import com.example.ui.components.CameraTopBar
 import com.example.ui.components.CameraViewfinder
 import com.example.ui.components.CountdownTimerOverlay
 import com.example.ui.components.FloatingLiveHistogramOverlay
+import com.example.ui.components.LocalStuDOHapticsEnabled
 import com.example.ui.components.NightControlsBar
 import com.example.ui.components.PermissionScreen
 import com.example.ui.components.PhotoPreviewDialog
@@ -80,6 +83,7 @@ import com.example.ui.components.RecycleBinDialog
 import com.example.ui.components.VideoSettingsPanel
 import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOWhite
 import com.example.viewmodel.CameraViewModel
@@ -87,6 +91,7 @@ import com.example.viewmodel.CameraViewModel
 @Composable
 private fun SettingsOverlayHost(
     viewModel: CameraViewModel,
+    backdropSnapshot: Bitmap?,
     onToggleVideoStabilization: () -> Unit,
     onToggleAudio: () -> Unit
 ) {
@@ -162,7 +167,8 @@ private fun SettingsOverlayHost(
         onSelectVolumeKeyAction = onSelectVolumeKeyAction,
         onSelectOemEnhancementMode = onSelectOemEnhancementMode,
         onOpenRecycleBin = onOpenRecycleBin,
-        onVersionTapped = onVersionTapped
+        onVersionTapped = onVersionTapped,
+        backdropSnapshot = backdropSnapshot
     )
 }
 
@@ -452,6 +458,7 @@ fun CameraScreen(
 
     val hasCameraPermission = if (hasSyncedInitialPermission) uiState.hasPermission else initialCameraPermission
 
+    CompositionLocalProvider(LocalStuDOHapticsEnabled provides uiState.isHapticFeedbackEnabled) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -490,8 +497,28 @@ fun CameraScreen(
                 { ratio: Float -> viewModel.onFullScreenAspectRatioChanged(ratio) }
             }
 
+            var viewfinderSnapshotProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
+            var settingsBackdropSnapshot by remember { mutableStateOf<Bitmap?>(null) }
+
+            LaunchedEffect(uiState.isSettingsOpen) {
+                if (!uiState.isSettingsOpen) {
+                    settingsBackdropSnapshot = null
+                }
+            }
+
             val onCycleFlash = remember(viewModel) { { viewModel.cycleFlashMode() } }
-            val onOpenSettings = remember(viewModel) { { viewModel.toggleSettings() } }
+            val onOpenSettings = remember(viewModel) {
+                {
+                    if (!viewModel.uiState.value.isSettingsOpen) {
+                        settingsBackdropSnapshot = try {
+                            viewfinderSnapshotProvider?.invoke()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    viewModel.toggleSettings()
+                }
+            }
             val onCycleAspectRatio = remember(viewModel) { { viewModel.cycleAspectRatio() } }
             val onCycleVideoAspectRatio = remember(viewModel) { { viewModel.cycleVideoAspectRatio() } }
             val onToggleQuickSettings = remember(viewModel) { { viewModel.toggleQuickSettings() } }
@@ -608,7 +635,8 @@ fun CameraScreen(
                 onPortraitOemExtensionChanged = onPortraitOemExtensionChanged,
                 nightPipelineManager = viewModel.nightPipelineManager,
                 onNightBindingChanged = onNightBindingChanged,
-                onExposureTelemetry = onExposureTelemetry
+                onExposureTelemetry = onExposureTelemetry,
+                onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider }
             )
 
             val isFullScreenModalOpen = uiState.isSettingsOpen ||
@@ -920,6 +948,7 @@ fun CameraScreen(
             // Full-Screen Categorized Settings Dialog (isolated state collection avoids camera recomposition churn)
             SettingsOverlayHost(
                 viewModel = viewModel,
+                backdropSnapshot = settingsBackdropSnapshot,
                 onToggleVideoStabilization = onToggleVideoStabilization,
                 onToggleAudio = onToggleAudio
             )
@@ -992,9 +1021,11 @@ fun CameraScreen(
                 Text(
                     text = data.visuals.message,
                     color = StuDOWhite,
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 13.sp
                 )
             }
         }
+    }
     }
 }

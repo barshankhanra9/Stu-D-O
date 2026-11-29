@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,16 +29,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CameraFilter
 import com.example.model.CameraFilterCategory
-import com.example.ui.theme.StuDOAmber
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SettingsCategoryHeaderStyle
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
@@ -51,7 +53,6 @@ fun CameraFilterSelector(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
     var selectedCategory by remember { mutableStateOf(CameraFilterCategory.ALL) }
 
     val visibleFilters = remember(selectedCategory) {
@@ -68,15 +69,15 @@ fun CameraFilterSelector(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
-                topColor = com.example.ui.theme.GlassObsidianTop.copy(alpha = 0.56f),
-                bottomColor = com.example.ui.theme.GlassObsidianBottom.copy(alpha = 0.72f),
-                borderWidth = 0.85.dp,
-                coolHighlightAlpha = 0.36f,
-                warmHighlightAlpha = 0.24f,
-                specularSheenAlpha = 0.14f
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.66f),
+                borderWidth = 1.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.06f,
+                specularSheenAlpha = 0.12f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb inside panel taps */ } }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("camera_filter_selector")
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -93,19 +94,17 @@ fun CameraFilterSelector(
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = "Filters",
-                        tint = StuDOAmber,
+                        tint = ChampagneGold,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "PRO FILM LUTS",
-                        color = StuDOWhite,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp
+                        style = SettingsCategoryHeaderStyle.copy(color = StuDOWhite)
                     )
                     Text(
                         text = "• ${selectedFilter.displayName.uppercase()}",
                         color = if (selectedFilter == CameraFilter.NATURAL) StuDOSilver else selectedFilter.tintColor,
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
@@ -124,8 +123,7 @@ fun CameraFilterSelector(
                                     cornerRadius = 10.dp,
                                     accentColor = StuDOSilver
                                 )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                .liquidTactileClickable(role = Role.Button) {
                                     onSelectFilter(CameraFilter.NATURAL)
                                 }
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
@@ -135,6 +133,7 @@ fun CameraFilterSelector(
                             Text(
                                 text = "RESET",
                                 color = StuDOSilver,
+                                fontFamily = PlusJakartaSansFontFamily,
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp
@@ -144,12 +143,12 @@ fun CameraFilterSelector(
 
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(24.dp)
                             .liquidGlassChipSurface(
                                 shape = CircleShape,
-                                cornerRadius = 11.dp
+                                cornerRadius = 12.dp
                             )
-                            .clickable(onClick = onClose),
+                            .liquidTactileClickable(role = Role.Button, onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -178,20 +177,20 @@ fun CameraFilterSelector(
                                 shape = RoundedCornerShape(10.dp),
                                 cornerRadius = 10.dp,
                                 isActive = isSelected,
-                                accentColor = StuDOAmber,
-                                activeFillAlpha = 0.18f
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            .liquidTactileClickable(role = Role.Tab) {
                                 selectedCategory = category
                             }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("filter_category_${category.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = category.title.uppercase(),
-                            color = if (isSelected) StuDOAmber else StuDOSilverMuted,
+                            color = if (isSelected) ChampagneGold else StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 9.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             letterSpacing = 0.7.sp,
@@ -222,10 +221,9 @@ fun CameraFilterSelector(
                                 cornerRadius = 14.dp,
                                 isActive = isSelected,
                                 accentColor = filter.tintColor,
-                                activeFillAlpha = 0.22f
+                                activeFillAlpha = 0.20f
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            .liquidTactileClickable(role = Role.RadioButton) {
                                 onSelectFilter(filter)
                             }
                             .padding(horizontal = 11.dp, vertical = 6.dp)
@@ -251,6 +249,7 @@ fun CameraFilterSelector(
                                 Text(
                                     text = filter.displayName,
                                     color = if (isSelected) StuDOWhite else StuDOSilver,
+                                    fontFamily = PlusJakartaSansFontFamily,
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -258,6 +257,7 @@ fun CameraFilterSelector(
                                 Text(
                                     text = filter.subtitle,
                                     color = if (isSelected) filter.tintColor else StuDOSilverMuted,
+                                    fontFamily = PlusJakartaSansFontFamily,
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Normal,
                                     maxLines = 1
@@ -270,3 +270,4 @@ fun CameraFilterSelector(
         }
     }
 }
+
