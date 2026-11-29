@@ -103,7 +103,11 @@ import com.example.night.NightPipelineManager
 import com.example.portrait.PortraitLiveBlurGLSurfaceView
 import com.example.portrait.PortraitPipelineManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -337,6 +341,7 @@ fun CameraViewfinder(
     proAssistFrameState: kotlinx.coroutines.flow.StateFlow<com.example.util.ProAssistOverlayFrame?>? = null,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {},
     onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
+    onHudBackdropBitmap: ((Bitmap?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -372,6 +377,7 @@ fun CameraViewfinder(
     val latestOnExposureTelemetry by rememberUpdatedState(onExposureTelemetry)
     val latestOnProAssistFrame by rememberUpdatedState(onProAssistFrame)
     val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
+    val latestOnHudBackdropBitmap by rememberUpdatedState(onHudBackdropBitmap)
 
     DisposableEffect(Unit) {
         val provider: () -> Bitmap? = {
@@ -441,6 +447,77 @@ fun CameraViewfinder(
     LaunchedEffect(isFramedBackdropWanted) {
         if (!isFramedBackdropWanted) {
             blurredBackdropBitmap = null
+        }
+    }
+
+    LaunchedEffect(blurredBackdropBitmap, shouldPausePreview, isLowRamDevice) {
+        val cb = latestOnHudBackdropBitmap ?: return@LaunchedEffect
+        val src = blurredBackdropBitmap
+        if (!shouldPausePreview && !isLowRamDevice && src != null && !src.isRecycled) {
+            val blurred = withContext(Dispatchers.Default) {
+                try {
+                    blurSnapshotBitmap(src, radius = 6)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (blurred != null) {
+                cb(blurred)
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.isStreaming, shouldPausePreview, isLowRamDevice, isFramedBackdropWanted, onHudBackdropBitmap != null) {
+        val cb = latestOnHudBackdropBitmap ?: return@LaunchedEffect
+        if (shouldPausePreview || !uiState.isStreaming || isLowRamDevice) {
+            cb(null)
+            return@LaunchedEffect
+        }
+        if (isFramedBackdropWanted) {
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            val raw = try {
+                val pv = previewViewInstance
+                var tv: android.view.TextureView? = null
+                if (pv != null) {
+                    for (i in 0 until pv.childCount) {
+                        val child = pv.getChildAt(i)
+                        if (child is android.view.TextureView) {
+                            tv = child
+                            break
+                        }
+                    }
+                }
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    tv.getBitmap(40, 54)
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (raw != null && !raw.isRecycled) {
+                val blurred = withContext(Dispatchers.Default) {
+                    try {
+                        blurSnapshotBitmap(raw, radius = 6)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        if (!raw.isRecycled) raw.recycle()
+                    }
+                }
+                if (blurred != null) {
+                    latestOnHudBackdropBitmap?.invoke(blurred)
+                }
+            }
+            delay(180L)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnHudBackdropBitmap?.invoke(null)
         }
     }
 

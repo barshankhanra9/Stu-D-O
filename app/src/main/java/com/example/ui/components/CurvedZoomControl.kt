@@ -65,14 +65,9 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CameraLensOption
 import com.example.model.HardwareLensType
 import com.example.ui.theme.ChampagneGold
-import com.example.ui.theme.GlassCoolBlueSpecular
-import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassWarmAmberSpecular
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.StuDOAmber
-import com.example.ui.theme.StuDOFocusYellow
-import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOWhite
+import com.example.ui.theme.StuDOSilver
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
@@ -325,7 +320,7 @@ fun CurvedZoomControl(
                         shape = RoundedCornerShape(24.dp),
                         cornerRadius = 24.dp,
                         coolHighlightAlpha = 0.28f,
-                        warmHighlightAlpha = 0.06f
+                        warmHighlightAlpha = 0.05f
                     )
                     .padding(
                         horizontal = if (isCompactPill) 4.dp else 5.dp,
@@ -585,24 +580,23 @@ private fun CurvedZoomArcCanvas(
             val startAngle = -90f - halfSpanDeg
             val sweepAngle = halfSpanDeg * 2f
 
-            // Transparent lines-only arc: chromatic hairline rim along outer and inner arc edges (no black/dark fill)
+            // Transparent lines-only arc: subtle Champagne/White hairline rim along outer and inner arc edges
             drawArc(
-                brush = Brush.linearGradient(
+                brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to GlassCoolBlueSpecular.copy(alpha = 0.48f * arcProgress),
-                        0.35f to Color.White.copy(alpha = 0.34f * arcProgress),
-                        0.68f to Color.White.copy(alpha = 0.18f * arcProgress),
-                        1.0f to GlassWarmAmberSpecular.copy(alpha = 0.36f * arcProgress)
+                        0.0f to Color.White.copy(alpha = 0.34f * arcProgress),
+                        0.55f to ChampagneGold.copy(alpha = 0.30f * arcProgress),
+                        1.0f to Color.White.copy(alpha = 0.08f * arcProgress)
                     ),
-                    start = Offset(0f, 0f),
-                    end = Offset(w, h)
+                    startY = rectOuter.top,
+                    endY = rectOuter.top + bandThickness
                 ),
                 startAngle = startAngle,
                 sweepAngle = sweepAngle,
                 useCenter = false,
                 topLeft = rectOuter.topLeft,
                 size = rectOuter.size,
-                style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round)
+                style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
             )
 
             drawArc(
@@ -651,7 +645,7 @@ private fun CurvedZoomArcCanvas(
                     val rOuterTick = arcRadius - 6.dp.toPx()
                     val rInnerTick = rOuterTick - 15.dp.toPx()
                     val isNearActive = abs(lmNorm - activeNorm) < 0.04f
-                    val tickColor = if (isNearActive) StuDOFocusYellow else StuDOAmber.copy(alpha = 0.85f)
+                    val tickColor = if (isNearActive) ChampagneGold else ChampagneGold.copy(alpha = 0.72f)
                     drawLine(
                         color = tickColor.copy(alpha = tickColor.alpha * arcProgress),
                         start = Offset(topArcCenter.x + rInnerTick * cosA, topArcCenter.y + rInnerTick * sinA),
@@ -666,7 +660,7 @@ private fun CurvedZoomArcCanvas(
             val needleOuter = arcRadius - 3.dp.toPx()
             val needleInner = arcRadius - 21.dp.toPx()
             drawLine(
-                color = StuDOFocusYellow.copy(alpha = 0.95f * arcProgress),
+                color = ChampagneGold.copy(alpha = 0.96f * arcProgress),
                 start = Offset(centerX, arcCenterY - needleOuter),
                 end = Offset(centerX, arcCenterY - needleInner),
                 strokeWidth = 2.2.dp.toPx(),
@@ -674,7 +668,7 @@ private fun CurvedZoomArcCanvas(
             )
         }
 
-        // Transparent Magnification Droplet / Lens showing active magnification
+        // Frosted Glass Magnification Droplet showing active magnification
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -683,13 +677,12 @@ private fun CurvedZoomArcCanvas(
                 .liquidGlassSurface(
                     shape = RoundedCornerShape(18.dp),
                     cornerRadius = 18.dp,
-                    topColor = Color.Transparent,
-                    bottomColor = Color.Transparent,
                     borderWidth = 1.dp,
-                    coolHighlightAlpha = 0.42f,
-                    warmHighlightAlpha = 0.12f,
-                    specularSheenAlpha = 0.0f,
-                    internalShadowAlpha = 0.0f
+                    coolHighlightAlpha = 0.32f,
+                    warmHighlightAlpha = 0.05f,
+                    specularSheenAlpha = 0.14f,
+                    internalShadowAlpha = 0.12f,
+                    activeGlowColor = ChampagneGold
                 )
                 .liquidTactileClickable { onCollapse() }
                 .padding(horizontal = 14.dp, vertical = 5.dp)

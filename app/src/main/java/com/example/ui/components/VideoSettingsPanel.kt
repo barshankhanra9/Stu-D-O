@@ -32,7 +32,6 @@ import com.example.model.VideoCodecOption
 import com.example.model.VideoFpsOption
 import com.example.model.VideoQualityOption
 import com.example.ui.theme.ChampagneGold
-import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.LiquidGlassSurfaceFill
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -69,10 +68,10 @@ fun VideoSettingsPanel(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
                 topColor = LiquidGlassSurfaceFill,
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.66f),
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.56f),
                 borderWidth = 1.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.06f,
+                warmHighlightAlpha = 0.05f,
                 specularSheenAlpha = 0.12f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb inside panel taps */ } }
@@ -240,7 +239,7 @@ fun VideoSettingsPanel(
                     labelProvider = { it.shortLabel },
                     onSelect = onSelectCodec,
                     useMonospace = true,
-                    accentColor = GlassCoolBlueSpecular,
+                    accentColor = ChampagneGold,
                     fontSize = 10.5.sp,
                     trackCornerRadius = 15.dp,
                     pillHeight = 28.dp,

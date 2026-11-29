@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,7 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -72,6 +75,8 @@ import com.example.ui.components.CameraTopBar
 import com.example.ui.components.CameraViewfinder
 import com.example.ui.components.CountdownTimerOverlay
 import com.example.ui.components.FloatingLiveHistogramOverlay
+import com.example.ui.components.LiveGlassBackdropHolder
+import com.example.ui.components.LocalLiveGlassBackdrop
 import com.example.ui.components.LocalStuDOHapticsEnabled
 import com.example.ui.components.NightControlsBar
 import com.example.ui.components.PermissionScreen
@@ -457,12 +462,23 @@ fun CameraScreen(
     }
 
     val hasCameraPermission = if (hasSyncedInitialPermission) uiState.hasPermission else initialCameraPermission
+    val liveGlassBackdropHolder = remember { LiveGlassBackdropHolder() }
+    DisposableEffect(Unit) {
+        onDispose { liveGlassBackdropHolder.imageBitmap = null }
+    }
 
-    CompositionLocalProvider(LocalStuDOHapticsEnabled provides uiState.isHapticFeedbackEnabled) {
+    CompositionLocalProvider(
+        LocalStuDOHapticsEnabled provides uiState.isHapticFeedbackEnabled,
+        LocalLiveGlassBackdrop provides liveGlassBackdropHolder
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(StuDOBlack)
+            .onSizeChanged { size ->
+                liveGlassBackdropHolder.rootWidthPx = size.width.toFloat()
+                liveGlassBackdropHolder.rootHeightPx = size.height.toFloat()
+            }
     ) {
         if (!hasCameraPermission) {
             PermissionScreen(
@@ -636,7 +652,10 @@ fun CameraScreen(
                 nightPipelineManager = viewModel.nightPipelineManager,
                 onNightBindingChanged = onNightBindingChanged,
                 onExposureTelemetry = onExposureTelemetry,
-                onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider }
+                onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider },
+                onHudBackdropBitmap = { bmp ->
+                    liveGlassBackdropHolder.imageBitmap = bmp?.asImageBitmap()
+                }
             )
 
             val isFullScreenModalOpen = uiState.isSettingsOpen ||
@@ -702,6 +721,16 @@ fun CameraScreen(
                 }
                 val onTriggerHaptic = remember(viewModel) { { viewModel.triggerHapticFeedback() } }
 
+                val onCyclePortraitAperture = remember(viewModel) {
+                    {
+                        val stops = listOf(1.0f, 0.854f, 0.715f, 0.570f, 0.432f, 0.284f)
+                        val cur = viewModel.uiState.value.portraitBlurIntensity
+                        val nearestIdx = stops.indices.minByOrNull { kotlin.math.abs(stops[it] - cur) } ?: 0
+                        val nextIdx = (nearestIdx + 1) % stops.size
+                        viewModel.setPortraitBlurIntensity(stops[nextIdx])
+                    }
+                }
+
                 // Top Control Bar (Brand, Aspect Ratio, Flash, Settings, Tools, Filter Pill)
                 CameraTopBar(
                     uiState = uiState,
@@ -711,6 +740,7 @@ fun CameraScreen(
                     onToggleQuickSettings = onToggleQuickSettings,
                     onToggleFilterSelector = onToggleFilterSelector,
                     onCycleRawMode = onCycleRawMode,
+                    onCyclePortraitAperture = onCyclePortraitAperture,
                     onCycleVideoQualityAndFps = onCycleVideoQualityAndFps,
                     onToggleVideoSettingsPanel = onToggleVideoSettingsPanel,
                     onCycleVideoAspectRatio = onCycleVideoAspectRatio,
@@ -807,7 +837,8 @@ fun CameraScreen(
                     exit = slideOutVertically { it } + fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 200.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 198.dp)
                 ) {
                     PortraitControlsBar(
                         uiState = uiState,
@@ -822,7 +853,8 @@ fun CameraScreen(
                     exit = slideOutVertically { it } + fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 200.dp, start = 10.dp, end = 10.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 198.dp, start = 10.dp, end = 10.dp)
                 ) {
                     ProControlsBar(
                         uiState = uiState,

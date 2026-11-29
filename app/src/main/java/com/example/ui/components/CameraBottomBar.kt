@@ -3,9 +3,15 @@ package com.example.ui.components
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -46,11 +52,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,12 +89,7 @@ import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.MediaItem
 import com.example.ui.theme.ChampagneGold
-import com.example.ui.theme.GlassCoolBlueSpecular
-import com.example.ui.theme.GlassNightCyanGlow
-import com.example.ui.theme.GlassNightMoonAccent
 import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
-import com.example.ui.theme.GlassWarmAmberSpecular
 import com.example.ui.theme.LiquidGlassSurfaceFill
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
@@ -95,6 +98,7 @@ import com.example.ui.theme.StuDORed
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -112,13 +116,24 @@ fun CameraBottomBar(
     modifier: Modifier = Modifier
 ) {
     val haptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
+    val coroutineScope = rememberCoroutineScope()
     var isPressed by remember { mutableStateOf(false) }
 
     val shutterScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isPressed) 0.94f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
         label = "shutter_press_scale"
     )
+    val shutterRingPulse = remember { Animatable(0f) }
+    LaunchedEffect(uiState.shutterFlashTrigger) {
+        if (uiState.shutterFlashTrigger > 0L) {
+            shutterRingPulse.snapTo(0f)
+            shutterRingPulse.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+            )
+        }
+    }
 
     Box(
         modifier = modifier
@@ -208,11 +223,11 @@ fun CameraBottomBar(
                             .liquidGlassSurface(
                                 shape = RoundedCornerShape(20.dp),
                                 cornerRadius = 20.dp,
-                                topColor = if (uiState.isRecordingPaused) ChampagneGold.copy(alpha = 0.24f) else LiquidGlassSurfaceFill,
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                topColor = LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                                 borderWidth = 1.dp,
                                 coolHighlightAlpha = if (uiState.isRecordingPaused) 0.48f else 0.28f,
-                                warmHighlightAlpha = 0.06f,
+                                warmHighlightAlpha = 0.05f,
                                 specularSheenAlpha = 0.14f,
                                 activeGlowColor = if (uiState.isRecordingPaused) ChampagneGold else null
                             )
@@ -241,10 +256,10 @@ fun CameraBottomBar(
                                 shape = RoundedCornerShape(20.dp),
                                 cornerRadius = 20.dp,
                                 topColor = LiquidGlassSurfaceFill,
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                                 borderWidth = 1.dp,
                                 coolHighlightAlpha = 0.28f,
-                                warmHighlightAlpha = 0.06f,
+                                warmHighlightAlpha = 0.05f,
                                 specularSheenAlpha = 0.14f
                             )
                             .liquidTactileClickable(enabled = galleryClickable) {
@@ -277,11 +292,16 @@ fun CameraBottomBar(
                             MediaThumbnailView(
                                 item = displayItem,
                                 modifier = Modifier
-                                    .size(50.dp)
+                                    .size(48.dp)
                                     .clip(RoundedCornerShape(15.dp))
                                     .border(
-                                        width = 0.6.dp,
-                                        color = Color.White.copy(alpha = 0.14f),
+                                        width = 0.9.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.28f),
+                                                Color.White.copy(alpha = 0.06f)
+                                            )
+                                        ),
                                         shape = RoundedCornerShape(15.dp)
                                     ),
                                 mediaRevision = uiState.galleryMediaRevision
@@ -346,6 +366,13 @@ fun CameraBottomBar(
                                 onTap = {
                                     if (!isCaptureLocked && !isShutterDisabled) {
                                         haptic.confirm()
+                                        coroutineScope.launch {
+                                            shutterRingPulse.snapTo(0f)
+                                            shutterRingPulse.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                            )
+                                        }
                                         onCaptureClick()
                                     }
                                 }
@@ -357,7 +384,8 @@ fun CameraBottomBar(
                     val ringAccent by animateColorAsState(
                         targetValue = when {
                             isRecording -> StuDORed
-                            isNightCapturing || isNightMode -> GlassNightMoonAccent
+                            isNightCapturing || isNightMode -> ChampagneGold
+                            uiState.cameraMode == CameraMode.PORTRAIT || uiState.cameraMode == CameraMode.PRO -> ChampagneGold
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.35f)
                             else -> Color.White
                         },
@@ -369,18 +397,46 @@ fun CameraBottomBar(
                         animationSpec = tween(durationMillis = 160),
                         label = "night_shutter_progress"
                     )
+                    val pulseProgress = shutterRingPulse.value
+                    val recordingBreath by rememberInfiniteTransition(label = "rec_shutter_breath").animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "rec_breath_progress"
+                    )
 
                     Canvas(modifier = Modifier.size(86.dp)) {
                         val radius = size.minDimension / 2f
                         val ringStroke = 5.2.dp.toPx()
                         val ringRadius = radius - ringStroke / 2f
 
-                        // Soft dark ambient contrast backing for bright-scene legibility
+                        // Concentric expanding glass ring pulse on shutter capture
+                        if (pulseProgress > 0.01f && pulseProgress < 0.99f) {
+                            val pulseAlpha = (1f - pulseProgress) * 0.55f
+                            val pulseColor = if (isVideoMode) StuDORed else ChampagneGold
+                            drawCircle(
+                                color = pulseColor.copy(alpha = pulseAlpha),
+                                radius = radius + pulseProgress * 12.dp.toPx(),
+                                style = Stroke(width = (1f - pulseProgress * 0.5f) * 2.4.dp.toPx())
+                            )
+                        } else if (isRecording) {
+                            val breathAlpha = (1f - recordingBreath) * 0.42f
+                            drawCircle(
+                                color = StuDORed.copy(alpha = breathAlpha),
+                                radius = radius + recordingBreath * 9.dp.toPx(),
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+
+                        // Soft dark ambient frosted glass backing for bright-scene legibility
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF121620).copy(alpha = 0.44f),
-                                    Color(0xFF080A0F).copy(alpha = 0.68f)
+                                    Color(0xFF1C1C20).copy(alpha = 0.52f),
+                                    Color(0xFF0E0E12).copy(alpha = 0.68f)
                                 )
                             ),
                             radius = radius
@@ -390,9 +446,9 @@ fun CameraBottomBar(
                         drawCircle(
                             brush = Brush.linearGradient(
                                 colorStops = arrayOf(
-                                    0.0f to ringAccent.copy(alpha = if (isRecording) 0.58f else 0.44f),
-                                    0.45f to Color.White.copy(alpha = 0.14f),
-                                    1.0f to ringAccent.copy(alpha = if (isRecording) 0.46f else 0.28f)
+                                    0.0f to ringAccent.copy(alpha = if (isRecording) 0.64f else 0.46f),
+                                    0.45f to Color.White.copy(alpha = 0.16f),
+                                    1.0f to ringAccent.copy(alpha = if (isRecording) 0.50f else 0.28f)
                                 ),
                                 start = Offset(0f, 0f),
                                 end = Offset(size.width, size.height)
@@ -401,20 +457,19 @@ fun CameraBottomBar(
                             style = Stroke(width = ringStroke)
                         )
 
-                        // Fine translucent outer optical lip (cool-blue upper-left -> warm amber lower-right)
+                        // 1dp top-to-bottom specular optical lip
                         drawCircle(
-                            brush = Brush.linearGradient(
+                            brush = Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to (if (isRecording) StuDORed else if (isNightMode) GlassNightCyanGlow else GlassCoolBlueSpecular).copy(alpha = 0.56f),
-                                    0.32f to Color.White.copy(alpha = 0.34f),
-                                    0.64f to Color.White.copy(alpha = 0.08f),
-                                    1.0f to (if (isNightMode) GlassNightMoonAccent else GlassWarmAmberSpecular).copy(alpha = 0.32f)
+                                    0.0f to (if (isRecording) StuDORed else ChampagneGold).copy(alpha = 0.52f),
+                                    0.38f to Color.White.copy(alpha = 0.28f),
+                                    1.0f to Color.White.copy(alpha = 0.05f)
                                 ),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height)
+                                startY = 0f,
+                                endY = size.height
                             ),
-                            radius = radius - 0.45.dp.toPx(),
-                            style = Stroke(width = 0.85.dp.toPx())
+                            radius = radius - 0.5.dp.toPx(),
+                            style = Stroke(width = 1.dp.toPx())
                         )
 
                         // Subtle recessed dark separation ring between outer glass housing and inner trigger
@@ -429,26 +484,26 @@ fun CameraBottomBar(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
                                     Color.White.copy(alpha = 0.28f),
-                                    Color.White.copy(alpha = 0.06f)
+                                    Color.White.copy(alpha = 0.05f)
                                 )
                             ),
                             radius = radius - ringStroke,
                             style = Stroke(width = 0.7.dp.toPx())
                         )
 
-                        // Glowing Liquid Glass progress arc during Night Mode capture & stacking
+                        // Glowing Liquid Glass Champagne Gold progress arc during Night Mode capture & stacking
                         if (isNightCapturing) {
                             val arcTopLeft = Offset(ringStroke / 2f, ringStroke / 2f)
                             val arcSize = Size(size.width - ringStroke, size.height - ringStroke)
                             val sweep = (360f * animatedNightProgress.coerceAtLeast(0.06f)).coerceIn(22f, 360f)
 
-                            // Soft outer cyan-indigo bloom
+                            // Soft outer Champagne Gold bloom
                             drawArc(
                                 brush = Brush.sweepGradient(
                                     colors = listOf(
-                                        GlassNightMoonAccent.copy(alpha = 0.32f),
-                                        GlassNightCyanGlow.copy(alpha = 0.44f),
-                                        GlassNightMoonAccent.copy(alpha = 0.32f)
+                                        ChampagneGold.copy(alpha = 0.34f),
+                                        StuDOAmber.copy(alpha = 0.46f),
+                                        ChampagneGold.copy(alpha = 0.34f)
                                     )
                                 ),
                                 startAngle = -90f,
@@ -463,10 +518,10 @@ fun CameraBottomBar(
                             drawArc(
                                 brush = Brush.sweepGradient(
                                     colors = listOf(
-                                        GlassNightMoonAccent,
-                                        GlassNightCyanGlow,
+                                        ChampagneGold,
+                                        StuDOAmber,
                                         StuDOWhite,
-                                        GlassNightMoonAccent
+                                        ChampagneGold
                                     )
                                 ),
                                 startAngle = -90f,
@@ -501,10 +556,10 @@ fun CameraBottomBar(
                     val triggerTopColor by animateColorAsState(
                         targetValue = when {
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.35f)
-                            isVideoMode -> Color(0xFFFF5555)
-                            isNightCapturing -> Color(0xFFC7D2FE)
+                            isVideoMode -> Color(0xFFEA4C42)
+                            isNightCapturing -> Color(0xFFF6DE9C)
                             uiState.isCapturing -> StuDOSilverMuted
-                            isNightMode -> Color(0xFFEEF2FF)
+                            isNightMode -> Color(0xFFFFF8E8)
                             else -> Color(0xFFFFFFFF)
                         },
                         label = "trigger_top_color"
@@ -512,10 +567,10 @@ fun CameraBottomBar(
                     val triggerBottomColor by animateColorAsState(
                         targetValue = when {
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.28f)
-                            isVideoMode -> Color(0xFFD92626)
-                            isNightCapturing -> Color(0xFF818CF8)
+                            isVideoMode -> StuDORed
+                            isNightCapturing -> ChampagneGold
                             uiState.isCapturing -> StuDOSilverMuted.copy(alpha = 0.85f)
-                            isNightMode -> Color(0xFFC7D2FE)
+                            isNightMode -> Color(0xFFE7D39C)
                             else -> Color(0xFFD0D3DC)
                         },
                         label = "trigger_bottom_color"
@@ -556,7 +611,7 @@ fun CameraBottomBar(
                                 Icon(
                                     imageVector = Icons.Default.NightsStay,
                                     contentDescription = null,
-                                    tint = Color(0xFF0F172A),
+                                    tint = Color(0xFF1A1406),
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
@@ -571,7 +626,7 @@ fun CameraBottomBar(
                                 Icon(
                                     imageVector = Icons.Default.NightsStay,
                                     contentDescription = null,
-                                    tint = Color(0xFF1E1B4B).copy(alpha = 0.85f),
+                                    tint = Color(0xFF281F08).copy(alpha = 0.86f),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
@@ -588,10 +643,10 @@ fun CameraBottomBar(
                                 shape = CircleShape,
                                 cornerRadius = 28.dp,
                                 topColor = if (!uiState.isAudioEnabled) StuDORed.copy(alpha = 0.26f) else LiquidGlassSurfaceFill,
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                                 borderWidth = 1.dp,
                                 coolHighlightAlpha = if (!uiState.isAudioEnabled) 0.48f else 0.28f,
-                                warmHighlightAlpha = 0.06f,
+                                warmHighlightAlpha = 0.05f,
                                 specularSheenAlpha = 0.14f,
                                 activeGlowColor = if (!uiState.isAudioEnabled) StuDORed else null
                             )
@@ -622,10 +677,10 @@ fun CameraBottomBar(
                                 shape = CircleShape,
                                 cornerRadius = 28.dp,
                                 topColor = LiquidGlassSurfaceFill,
-                                bottomColor = GlassObsidianBottom.copy(alpha = 0.72f),
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                                 borderWidth = 1.dp,
                                 coolHighlightAlpha = 0.28f,
-                                warmHighlightAlpha = 0.06f,
+                                warmHighlightAlpha = 0.05f,
                                 specularSheenAlpha = 0.14f
                             )
                             .liquidTactileClickable(
@@ -674,14 +729,14 @@ private fun ElasticModeSelector(
     val targetWidth = targetBounds?.second ?: 0f
     val targetEnd = targetStart + targetWidth
 
-    // Asymmetric damped spring around 380f stiffness: leading edge leads ahead while trailing edge follows,
-    // producing an authentic liquid-mercury stretch during mode transitions.
+    // Damped spring physics (dampingRatio = 0.72f, stiffness = 380f) so the active pill glides
+    // and subtly stretches like liquid mercury when switching modes.
     val movingRight = lastTapDirection >= 0f
     val animatedStart by animateFloatAsState(
         targetValue = targetStart,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 320f else 440f
+            stiffness = if (movingRight) 280f else 380f
         ),
         label = "elastic_mode_start"
     )
@@ -689,40 +744,13 @@ private fun ElasticModeSelector(
         targetValue = targetEnd,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 440f else 320f
+            stiffness = if (movingRight) 380f else 280f
         ),
         label = "elastic_mode_end"
     )
 
-    val isPro = selectedMode == CameraMode.PRO
-    val isPortrait = selectedMode == CameraMode.PORTRAIT
-    val isNight = selectedMode == CameraMode.NIGHT
-    val activeModeGlow = when {
-        isPro -> ChampagneGold
-        isPortrait -> GlassCoolBlueSpecular
-        isNight -> GlassNightMoonAccent
-        else -> null
-    }
-    val beadTintTop by animateColorAsState(
-        targetValue = when {
-            isPro -> ChampagneGold.copy(alpha = 0.22f)
-            isPortrait -> GlassCoolBlueSpecular.copy(alpha = 0.26f)
-            isNight -> GlassNightMoonAccent.copy(alpha = 0.26f)
-            else -> Color(0xFF28282E).copy(alpha = 0.78f)
-        },
-        animationSpec = tween(200),
-        label = "mode_bead_top"
-    )
-    val beadTintBottom by animateColorAsState(
-        targetValue = when {
-            isPro -> Color(0xFF3A2206).copy(alpha = 0.72f)
-            isPortrait -> Color(0xFF102438).copy(alpha = 0.78f)
-            isNight -> Color(0xFF141836).copy(alpha = 0.80f)
-            else -> LiquidGlassSurfaceFill
-        },
-        animationSpec = tween(200),
-        label = "mode_bead_bottom"
-    )
+    // Unified Champagne Gold highlight across PHOTO, PORTRAIT, NIGHT, PRO, and idle VIDEO
+    val activeAccent = ChampagneGold
 
     Box(
         modifier = modifier
@@ -730,11 +758,11 @@ private fun ElasticModeSelector(
                 shape = RoundedCornerShape(22.dp),
                 cornerRadius = 22.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.06f
+                warmHighlightAlpha = 0.05f
             )
             .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
-        // Elastic droplet + faint luminous trail layer
+        // Elastic droplet + faint luminous liquid-mercury trail layer
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -744,20 +772,15 @@ private fun ElasticModeSelector(
                     val width = (right - left).coerceAtLeast(0f)
                     if (width <= 1f || targetWidth <= 1f) return@drawBehind
 
-                    // Faint luminous trail while stretched
+                    // Faint luminous Champagne trail while stretched
                     val stretchRatio = ((width - targetWidth) / targetWidth).coerceIn(0f, 1f)
                     if (stretchRatio > 0.04f) {
-                        val trailColor = when {
-                            isPro -> ChampagneGold
-                            isNight -> GlassNightMoonAccent
-                            else -> GlassCoolBlueSpecular
-                        }
                         val trailBrush = if (movingRight) {
                             Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    trailColor.copy(alpha = 0.20f * stretchRatio),
-                                    trailColor.copy(alpha = 0.30f * stretchRatio)
+                                    activeAccent.copy(alpha = 0.16f * stretchRatio),
+                                    activeAccent.copy(alpha = 0.26f * stretchRatio)
                                 ),
                                 startX = left,
                                 endX = right
@@ -765,8 +788,8 @@ private fun ElasticModeSelector(
                         } else {
                             Brush.horizontalGradient(
                                 colors = listOf(
-                                    trailColor.copy(alpha = 0.30f * stretchRatio),
-                                    trailColor.copy(alpha = 0.20f * stretchRatio),
+                                    activeAccent.copy(alpha = 0.26f * stretchRatio),
+                                    activeAccent.copy(alpha = 0.16f * stretchRatio),
                                     Color.Transparent
                                 ),
                                 startX = left,
@@ -794,14 +817,15 @@ private fun ElasticModeSelector(
                         .liquidGlassSurface(
                             shape = RoundedCornerShape(18.dp),
                             cornerRadius = 18.dp,
-                            topColor = beadTintTop,
-                            bottomColor = beadTintBottom,
+                            topColor = LiquidGlassSurfaceFill,
+                            bottomColor = GlassObsidianBottom.copy(alpha = 0.56f),
                             borderWidth = 1.dp,
-                            coolHighlightAlpha = 0.34f,
-                            warmHighlightAlpha = 0.10f,
+                            coolHighlightAlpha = 0.36f,
+                            warmHighlightAlpha = 0.08f,
                             specularSheenAlpha = 0.18f,
-                            internalShadowAlpha = 0.22f,
-                            activeGlowColor = activeModeGlow
+                            internalShadowAlpha = 0.16f,
+                            activeGlowColor = activeAccent,
+                            enableLiveBackdropBlur = false
                         )
                 )
             }
@@ -821,20 +845,14 @@ private fun ElasticModeSelector(
                     CameraMode.VIDEO -> "mode_video_button"
                 }
                 val textColor by animateColorAsState(
-                    targetValue = when {
-                        isSelected && mode == CameraMode.PRO -> ChampagneGold
-                        isSelected && mode == CameraMode.PORTRAIT -> GlassCoolBlueSpecular
-                        isSelected && mode == CameraMode.NIGHT -> GlassNightMoonAccent
-                        isSelected -> StuDOWhite.copy(alpha = 0.98f)
-                        else -> StuDOSilverMuted.copy(alpha = 0.78f)
-                    },
+                    targetValue = if (isSelected) ChampagneGold else StuDOSilverMuted.copy(alpha = 0.80f),
                     animationSpec = tween(160),
                     label = "mode_text_color_${mode.name}"
                 )
                 val interactionSource = remember { MutableInteractionSource() }
                 val isTabPressed by interactionSource.collectIsPressedAsState()
                 val tabScale by animateFloatAsState(
-                    targetValue = if (isTabPressed && enabled) 0.96f else 1.0f,
+                    targetValue = if (isTabPressed && enabled) 0.94f else 1.0f,
                     animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
                     label = "mode_tab_scale_${mode.name}"
                 )

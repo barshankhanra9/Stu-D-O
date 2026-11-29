@@ -834,5 +834,156 @@ class LiquidGlassUiTest {
         composeTestRule.onNodeWithText("UHR 50MP").assertDoesNotExist()
         composeTestRule.onNodeWithText("File Format").assertDoesNotExist()
     }
+
+    @Test
+    fun `pro mode top-left status badge cycles JPEG to RAW to JPEG+RAW and portrait badge cycles aperture`() {
+        var state by mutableStateOf(
+            CameraUiState(
+                cameraMode = CameraMode.PRO,
+                isRawSupportedOnCurrentLens = true,
+                rawCaptureMode = RawCaptureMode.OFF,
+                portraitBlurIntensity = 1.0f
+            )
+        )
+        var apertureCycles = 0
+
+        composeTestRule.setContent {
+            CameraTopBar(
+                uiState = state,
+                onCycleFlash = {},
+                onOpenSettings = {},
+                onCycleAspectRatio = {},
+                onToggleQuickSettings = {},
+                onToggleFilterSelector = {},
+                onCycleRawMode = {
+                    val next = when (state.rawCaptureMode) {
+                        RawCaptureMode.OFF -> RawCaptureMode.DNG_ONLY
+                        RawCaptureMode.DNG_ONLY -> RawCaptureMode.JPEG_AND_DNG
+                        RawCaptureMode.JPEG_AND_DNG -> RawCaptureMode.OFF
+                    }
+                    state = state.copy(rawCaptureMode = next)
+                },
+                onCyclePortraitAperture = {
+                    apertureCycles++
+                    state = state.copy(portraitBlurIntensity = 0.854f)
+                }
+            )
+        }
+
+        // PRO mode starts at JPEG, cycles -> RAW -> JPEG+RAW -> JPEG
+        composeTestRule.onNodeWithTag("raw_format_toggle_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("JPEG").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("raw_format_toggle_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(RawCaptureMode.DNG_ONLY, state.rawCaptureMode)
+        composeTestRule.onNodeWithText("RAW").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("raw_format_toggle_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(RawCaptureMode.JPEG_AND_DNG, state.rawCaptureMode)
+        composeTestRule.onNodeWithText("JPEG+RAW").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("raw_format_toggle_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(RawCaptureMode.OFF, state.rawCaptureMode)
+        composeTestRule.onNodeWithText("JPEG").assertIsDisplayed()
+
+        // PORTRAIT top aperture badge cycles on tap
+        state = state.copy(cameraMode = CameraMode.PORTRAIT)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("top_portrait_aperture_badge").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, apertureCycles)
+        composeTestRule.onNodeWithText("f/2.0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `pro mode unified control bar expands precision rotary dials across metrics and portrait scale responds to touch`() {
+        var state by mutableStateOf(
+            CameraUiState(
+                cameraMode = CameraMode.PRO,
+                proCapabilities = com.example.model.ProCameraCapabilities(
+                    isManualFocusSupported = true,
+                    maxFocusDistance = 10f
+                ),
+                portraitBlurIntensity = 0.570f,
+                portraitSubjectModelStatus = com.example.model.PortraitSubjectModelStatus.READY
+            )
+        )
+
+        composeTestRule.setContent {
+            Column(modifier = Modifier.fillMaxSize()) {
+                com.example.ui.components.ProControlsBar(
+                    uiState = state,
+                    onTabSelected = { state = state.copy(activeProTab = it) },
+                    onIsoChanged = { iso ->
+                        state = state.copy(proSettings = state.proSettings.copy(iso = iso))
+                    },
+                    onShutterChanged = { s ->
+                        state = state.copy(proSettings = state.proSettings.copy(shutterSpeedNanos = s))
+                    },
+                    onEvChanged = { ev ->
+                        state = state.copy(proSettings = state.proSettings.copy(evCompensation = ev))
+                    },
+                    onFocusChanged = { dist, mf ->
+                        state = state.copy(
+                            proSettings = state.proSettings.copy(
+                                focusDistance = dist,
+                                isManualFocus = mf
+                            )
+                        )
+                    },
+                    onWhiteBalanceChanged = { wb ->
+                        state = state.copy(proSettings = state.proSettings.copy(whiteBalance = wb))
+                    },
+                    onResetAll = {
+                        state = state.copy(proSettings = com.example.model.ProCameraSettings())
+                    }
+                )
+                com.example.ui.components.PortraitControlsBar(
+                    uiState = state,
+                    onBlurIntensityChanged = { state = state.copy(portraitBlurIntensity = it) }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("pro_unified_control_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pro_tab_iso").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_rotary_dial_iso").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("pro_tab_shutter").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_rotary_dial_shutter").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("pro_tab_ev").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_rotary_dial_ev").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("pro_tab_wb").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_rotary_dial_wb").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("pro_tab_focus").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_focus_mf_pill").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_rotary_dial_focus").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pro_tab_reset").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(state.proSettings.isAuto)
+
+        // Portrait tick-marked aperture scale updates on drag
+        val beforeBlur = state.portraitBlurIntensity
+        composeTestRule.onNodeWithTag("portrait_blur_slider").performTouchInput {
+            down(0, center)
+            moveBy(0, Offset(-80f, 0f))
+            up(0)
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(state.portraitBlurIntensity > beforeBlur)
+    }
 }
+
 

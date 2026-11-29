@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,12 +43,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -59,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,214 +92,286 @@ import kotlin.math.roundToInt
 val LocalStuDOHapticsEnabled = compositionLocalOf { true }
 
 /**
- * Lightweight, GPU-friendly Liquid Glass surface modifier (iOS 26 / visionOS aesthetic).
- * Renders semi-transparent dark frosted glass (`rgba(28, 28, 32, 0.58)`), rounded corners (`20dp-24dp`),
- * soft internal shadow, optional Champagne Gold inner radial glow, and a 1dp specular top-to-bottom
- * linear gradient border (`rgba(255, 255, 255, 0.28)` -> `rgba(255, 255, 255, 0.06)`).
+ * Holds a tiny pre-blurred live camera backdrop frame for real-time frosted glass HUD surfaces.
+ * Reading these Compose state fields inside `drawBehind` invalidates only the draw phase of compact
+ * HUD elements (zero recompositions, zero blur on the center viewfinder).
+ */
+@Stable
+class LiveGlassBackdropHolder {
+    var imageBitmap: ImageBitmap? by mutableStateOf(null)
+    var rootWidthPx: Float by mutableFloatStateOf(0f)
+    var rootHeightPx: Float by mutableFloatStateOf(0f)
+}
+
+val LocalLiveGlassBackdrop = compositionLocalOf<LiveGlassBackdropHolder?> { null }
+
+private fun DrawScope.drawLiveGlassBackdrop(
+    backdropHolder: LiveGlassBackdropHolder?,
+    offsetInRoot: Offset
+) {
+    val img = backdropHolder?.imageBitmap ?: return
+    val rootW = backdropHolder.rootWidthPx.takeIf { it > 1f } ?: return
+    val rootH = backdropHolder.rootHeightPx.takeIf { it > 1f } ?: return
+    val imgW = img.width.toFloat().coerceAtLeast(1f)
+    val imgH = img.height.toFloat().coerceAtLeast(1f)
+    val scale = maxOf(rootW / imgW, rootH / imgH)
+    val drawnW = (imgW * scale).roundToInt().coerceAtLeast(1)
+    val drawnH = (imgH * scale).roundToInt().coerceAtLeast(1)
+    val dstX = ((rootW - drawnW) * 0.5f - offsetInRoot.x).roundToInt()
+    val dstY = ((rootH - drawnH) * 0.5f - offsetInRoot.y).roundToInt()
+    drawImage(
+        image = img,
+        dstOffset = IntOffset(dstX, dstY),
+        dstSize = IntSize(drawnW, drawnH),
+        alpha = 0.88f,
+        filterQuality = FilterQuality.High
+    )
+}
+
+/**
+ * Lightweight, GPU-friendly Liquid Glass surface modifier (flagship Apple Liquid Glass aesthetic).
+ * Renders real-time blurred live camera backdrop strictly clipped behind the compact HUD element,
+ * semi-transparent dark glass (`rgba(28, 28, 32, 0.52)`), optional Champagne Gold inner radial glow
+ * (`rgba(226, 177, 68, 0.20)`), and a 1dp top-to-bottom specular gradient border
+ * (`rgba(255, 255, 255, 0.28)` -> `rgba(255, 255, 255, 0.05)`).
  */
 fun Modifier.liquidGlassSurface(
     shape: Shape = RoundedCornerShape(22.dp),
     cornerRadius: Dp = 22.dp,
     topColor: Color = LiquidGlassSurfaceFill,
-    bottomColor: Color = GlassObsidianBottom.copy(alpha = 0.64f),
+    bottomColor: Color = GlassObsidianBottom.copy(alpha = 0.54f),
     borderWidth: Dp = 1.dp,
     coolHighlightAlpha: Float = 0.28f,
-    warmHighlightAlpha: Float = 0.06f,
+    warmHighlightAlpha: Float = 0.05f,
     specularSheenAlpha: Float = 0.12f,
-    internalShadowAlpha: Float = 0.20f,
+    internalShadowAlpha: Float = 0.18f,
     activeGlowColor: Color? = null,
-    borderBoost: Float = 0f
-): Modifier = this
-    .clip(shape)
-    .drawWithCache {
-        val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
-        val cr = CornerRadius(radiusPx, radiusPx)
-        val strokePx = borderWidth.toPx()
-        val insetStrokePx = (strokePx * 0.72f).coerceAtLeast(0.6.dp.toPx().coerceAtLeast(0.6f))
+    borderBoost: Float = 0f,
+    enableLiveBackdropBlur: Boolean = true
+): Modifier = composed {
+    val backdropHolder = if (enableLiveBackdropBlur) LocalLiveGlassBackdrop.current else null
+    var offsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
-        val bodyBrush = Brush.verticalGradient(
-            colors = listOf(topColor, bottomColor),
-            startY = 0f,
-            endY = size.height
-        )
+    this
+        .clip(shape)
+        .onGloballyPositioned { coords ->
+            if (backdropHolder != null) {
+                val pos = coords.positionInRoot()
+                if (pos != offsetInRoot) {
+                    offsetInRoot = pos
+                }
+            }
+        }
+        .drawWithCache {
+            val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
+            val cr = CornerRadius(radiusPx, radiusPx)
+            val strokePx = borderWidth.toPx()
+            val insetStrokePx = (strokePx * 0.72f).coerceAtLeast(0.6.dp.toPx().coerceAtLeast(0.6f))
 
-        val glowBrush = activeGlowColor?.let { glow ->
-            Brush.radialGradient(
+            val bodyBrush = Brush.verticalGradient(
+                colors = listOf(topColor, bottomColor),
+                startY = 0f,
+                endY = size.height
+            )
+
+            val glowBrush = activeGlowColor?.let { glow ->
+                Brush.radialGradient(
+                    colors = listOf(
+                        glow.copy(alpha = 0.20f),
+                        glow.copy(alpha = 0.07f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = maxOf(size.width, size.height) * 0.70f
+                )
+            }
+
+            // Subtle optical refraction sheen from upper-left
+            val sheenBrush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = specularSheenAlpha),
+                    0.35f to Color.White.copy(alpha = specularSheenAlpha * 0.25f),
+                    0.70f to Color.Transparent,
+                    1.0f to GlassWarmAmberSpecular.copy(alpha = specularSheenAlpha * 0.16f)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height)
+            )
+
+            val internalDepthBrush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Transparent,
+                    0.55f to Color.Transparent,
+                    1.0f to Color.Black.copy(alpha = internalShadowAlpha)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+
+            // 1dp top-to-bottom specular linear gradient border (0.28 -> 0.05)
+            val topBorderAlpha = (coolHighlightAlpha + borderBoost).coerceIn(0f, 0.72f)
+            val bottomBorderAlpha = (warmHighlightAlpha + borderBoost * 0.45f).coerceIn(0f, 0.42f)
+            val specularBorderBrush = if (activeGlowColor != null) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to activeGlowColor.copy(alpha = (0.58f + borderBoost).coerceIn(0f, 0.88f)),
+                        0.45f to Color.White.copy(alpha = 0.24f),
+                        1.0f to activeGlowColor.copy(alpha = 0.18f)
+                    ),
+                    startY = 0f,
+                    endY = size.height
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = topBorderAlpha),
+                        0.50f to Color.White.copy(alpha = (topBorderAlpha + bottomBorderAlpha) * 0.42f),
+                        1.0f to Color.White.copy(alpha = bottomBorderAlpha)
+                    ),
+                    startY = 0f,
+                    endY = size.height
+                )
+            }
+
+            val innerTopRimBrush = Brush.verticalGradient(
                 colors = listOf(
-                    glow.copy(alpha = 0.20f),
-                    glow.copy(alpha = 0.06f),
+                    Color.White.copy(alpha = specularSheenAlpha * 0.72f),
                     Color.Transparent
                 ),
-                center = Offset(size.width * 0.5f, size.height * 0.5f),
-                radius = maxOf(size.width, size.height) * 0.68f
-            )
-        }
-
-        // Subtle optical refraction sheen from upper-left
-        val sheenBrush = Brush.linearGradient(
-            colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = specularSheenAlpha),
-                0.35f to Color.White.copy(alpha = specularSheenAlpha * 0.25f),
-                0.70f to Color.Transparent,
-                1.0f to GlassWarmAmberSpecular.copy(alpha = specularSheenAlpha * 0.18f)
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(size.width, size.height)
-        )
-
-        val internalDepthBrush = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.Transparent,
-                0.55f to Color.Transparent,
-                1.0f to Color.Black.copy(alpha = internalShadowAlpha)
-            ),
-            startY = 0f,
-            endY = size.height
-        )
-
-        // 1dp top-to-bottom specular linear gradient border (0.28 -> 0.06)
-        val topBorderAlpha = (coolHighlightAlpha + borderBoost).coerceIn(0f, 0.72f)
-        val bottomBorderAlpha = (warmHighlightAlpha + borderBoost * 0.45f).coerceIn(0f, 0.42f)
-        val specularBorderBrush = if (activeGlowColor != null) {
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to activeGlowColor.copy(alpha = (0.56f + borderBoost).coerceIn(0f, 0.85f)),
-                    0.45f to Color.White.copy(alpha = 0.24f),
-                    1.0f to activeGlowColor.copy(alpha = 0.20f)
-                ),
                 startY = 0f,
-                endY = size.height
+                endY = size.height * 0.34f
             )
-        } else {
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color.White.copy(alpha = topBorderAlpha),
-                    0.50f to Color.White.copy(alpha = (topBorderAlpha + bottomBorderAlpha) * 0.42f),
-                    1.0f to Color.White.copy(alpha = bottomBorderAlpha)
-                ),
-                startY = 0f,
-                endY = size.height
-            )
-        }
 
-        val innerTopRimBrush = Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = specularSheenAlpha * 0.75f),
-                Color.Transparent
-            ),
-            startY = 0f,
-            endY = size.height * 0.34f
-        )
+            onDrawBehind {
+                if (enableLiveBackdropBlur) {
+                    drawLiveGlassBackdrop(backdropHolder, offsetInRoot)
+                }
+                drawRoundRect(brush = bodyBrush, cornerRadius = cr)
+                if (glowBrush != null) {
+                    drawRoundRect(brush = glowBrush, cornerRadius = cr)
+                }
+                drawRoundRect(brush = sheenBrush, cornerRadius = cr)
+                drawRoundRect(brush = internalDepthBrush, cornerRadius = cr)
 
-        onDrawBehind {
-            drawRoundRect(brush = bodyBrush, cornerRadius = cr)
-            if (glowBrush != null) {
-                drawRoundRect(brush = glowBrush, cornerRadius = cr)
+                drawRoundRect(
+                    brush = innerTopRimBrush,
+                    topLeft = Offset(strokePx, strokePx),
+                    size = Size(
+                        (size.width - strokePx * 2f).coerceAtLeast(0f),
+                        (size.height - strokePx * 2f).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(
+                        (radiusPx - strokePx).coerceAtLeast(0f),
+                        (radiusPx - strokePx).coerceAtLeast(0f)
+                    ),
+                    style = Stroke(width = insetStrokePx)
+                )
+
+                drawRoundRect(
+                    brush = specularBorderBrush,
+                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                    size = Size(
+                        (size.width - strokePx).coerceAtLeast(0f),
+                        (size.height - strokePx).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
             }
-            drawRoundRect(brush = sheenBrush, cornerRadius = cr)
-            drawRoundRect(brush = internalDepthBrush, cornerRadius = cr)
-
-            drawRoundRect(
-                brush = innerTopRimBrush,
-                topLeft = Offset(strokePx, strokePx),
-                size = Size(
-                    (size.width - strokePx * 2f).coerceAtLeast(0f),
-                    (size.height - strokePx * 2f).coerceAtLeast(0f)
-                ),
-                cornerRadius = CornerRadius(
-                    (radiusPx - strokePx).coerceAtLeast(0f),
-                    (radiusPx - strokePx).coerceAtLeast(0f)
-                ),
-                style = Stroke(width = insetStrokePx)
-            )
-
-            drawRoundRect(
-                brush = specularBorderBrush,
-                topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                size = Size(
-                    (size.width - strokePx).coerceAtLeast(0f),
-                    (size.height - strokePx).coerceAtLeast(0f)
-                ),
-                cornerRadius = cr,
-                style = Stroke(width = strokePx)
-            )
         }
-    }
+}
 
 /**
- * Recessed carved optical glass channel with realistic inner shadow so active glass pills
- * appear elevated inside a dark translucent track.
+ * Recessed carved optical glass channel with real-time blurred backdrop and realistic inner shadow
+ * so active glass pills appear elevated inside a dark translucent track (`rgba(28, 28, 32, 0.52)`).
  */
 fun Modifier.liquidGlassRecessedTrack(
     shape: Shape = RoundedCornerShape(22.dp),
     cornerRadius: Dp = 22.dp,
     coolHighlightAlpha: Float = 0.28f,
-    warmHighlightAlpha: Float = 0.06f
-): Modifier = this
-    .clip(shape)
-    .drawWithCache {
-        val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
-        val cr = CornerRadius(radiusPx, radiusPx)
-        val strokePx = 1.dp.toPx()
-        val innerShadowPx = 2.dp.toPx()
+    warmHighlightAlpha: Float = 0.05f,
+    enableLiveBackdropBlur: Boolean = true
+): Modifier = composed {
+    val backdropHolder = if (enableLiveBackdropBlur) LocalLiveGlassBackdrop.current else null
+    var offsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
-        val trackFill = Brush.verticalGradient(
-            colors = listOf(
-                GlassChannelDark.copy(alpha = 0.72f),
-                LiquidGlassSurfaceFill
-            ),
-            startY = 0f,
-            endY = size.height
-        )
-
-        val recessedTopShadow = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.Black.copy(alpha = 0.36f),
-                0.45f to Color.Black.copy(alpha = 0.12f),
-                1.0f to Color.White.copy(alpha = 0.04f)
-            ),
-            startY = 0f,
-            endY = size.height
-        )
-
-        val specularRim = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = coolHighlightAlpha),
-                0.55f to Color.White.copy(alpha = 0.12f),
-                1.0f to Color.White.copy(alpha = warmHighlightAlpha)
-            ),
-            startY = 0f,
-            endY = size.height
-        )
-
-        onDrawBehind {
-            drawRoundRect(brush = trackFill, cornerRadius = cr)
-            drawRoundRect(brush = recessedTopShadow, cornerRadius = cr)
-            drawRoundRect(
-                color = Color.Black.copy(alpha = 0.26f),
-                topLeft = Offset(innerShadowPx * 0.5f, innerShadowPx * 0.5f),
-                size = Size(
-                    (size.width - innerShadowPx).coerceAtLeast(0f),
-                    (size.height - innerShadowPx).coerceAtLeast(0f)
-                ),
-                cornerRadius = CornerRadius(
-                    (radiusPx - innerShadowPx * 0.5f).coerceAtLeast(0f),
-                    (radiusPx - innerShadowPx * 0.5f).coerceAtLeast(0f)
-                ),
-                style = Stroke(width = innerShadowPx)
-            )
-            drawRoundRect(
-                brush = specularRim,
-                topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                size = Size(
-                    (size.width - strokePx).coerceAtLeast(0f),
-                    (size.height - strokePx).coerceAtLeast(0f)
-                ),
-                cornerRadius = cr,
-                style = Stroke(width = strokePx)
-            )
+    this
+        .clip(shape)
+        .onGloballyPositioned { coords ->
+            if (backdropHolder != null) {
+                val pos = coords.positionInRoot()
+                if (pos != offsetInRoot) {
+                    offsetInRoot = pos
+                }
+            }
         }
-    }
+        .drawWithCache {
+            val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
+            val cr = CornerRadius(radiusPx, radiusPx)
+            val strokePx = 1.dp.toPx()
+            val innerShadowPx = 2.dp.toPx()
+
+            val trackFill = Brush.verticalGradient(
+                colors = listOf(
+                    LiquidGlassSurfaceFill,
+                    GlassObsidianBottom.copy(alpha = 0.56f)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+
+            val recessedTopShadow = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Black.copy(alpha = 0.28f),
+                    0.45f to Color.Black.copy(alpha = 0.10f),
+                    1.0f to Color.White.copy(alpha = 0.03f)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+
+            val specularRim = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = coolHighlightAlpha),
+                    0.55f to Color.White.copy(alpha = 0.12f),
+                    1.0f to Color.White.copy(alpha = warmHighlightAlpha)
+                ),
+                startY = 0f,
+                endY = size.height
+            )
+
+            onDrawBehind {
+                if (enableLiveBackdropBlur) {
+                    drawLiveGlassBackdrop(backdropHolder, offsetInRoot)
+                }
+                drawRoundRect(brush = trackFill, cornerRadius = cr)
+                drawRoundRect(brush = recessedTopShadow, cornerRadius = cr)
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.22f),
+                    topLeft = Offset(innerShadowPx * 0.5f, innerShadowPx * 0.5f),
+                    size = Size(
+                        (size.width - innerShadowPx).coerceAtLeast(0f),
+                        (size.height - innerShadowPx).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius(
+                        (radiusPx - innerShadowPx * 0.5f).coerceAtLeast(0f),
+                        (radiusPx - innerShadowPx * 0.5f).coerceAtLeast(0f)
+                    ),
+                    style = Stroke(width = innerShadowPx)
+                )
+                drawRoundRect(
+                    brush = specularRim,
+                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                    size = Size(
+                        (size.width - strokePx).coerceAtLeast(0f),
+                        (size.height - strokePx).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
+            }
+        }
+}
 
 /**
  * Consistent lightweight inner glass chip modifier for control pills inside capsules and drawers.
@@ -306,8 +384,8 @@ fun Modifier.liquidGlassChipSurface(
     isActive: Boolean = false,
     isEnabled: Boolean = true,
     accentColor: Color = ChampagneGold,
-    inactiveTopAlpha: Float = 0.58f,
-    inactiveBottomAlpha: Float = 0.64f,
+    inactiveTopAlpha: Float = 0.52f,
+    inactiveBottomAlpha: Float = 0.56f,
     activeFillAlpha: Float = 0.20f,
     borderBoost: Float = 0f
 ): Modifier = this
@@ -330,7 +408,7 @@ fun Modifier.liquidGlassChipSurface(
             Brush.verticalGradient(
                 colors = listOf(
                     LiquidGlassSurfaceFill,
-                    GlassObsidianBottom.copy(alpha = 0.68f)
+                    GlassObsidianBottom.copy(alpha = 0.58f)
                 ),
                 startY = 0f,
                 endY = size.height
@@ -397,7 +475,7 @@ fun Modifier.liquidGlassChipSurface(
             Brush.verticalGradient(
                 colorStops = arrayOf(
                     0.0f to LiquidGlassBorderTop.copy(alpha = (0.28f + borderBoost).coerceIn(0f, 0.70f)),
-                    1.0f to LiquidGlassBorderBottom.copy(alpha = (0.06f + borderBoost * 0.4f).coerceIn(0f, 0.38f))
+                    1.0f to LiquidGlassBorderBottom.copy(alpha = (0.05f + borderBoost * 0.4f).coerceIn(0f, 0.38f))
                 ),
                 startY = 0f,
                 endY = size.height
@@ -424,11 +502,12 @@ fun Modifier.liquidGlassChipSurface(
     }
 
 /**
- * Tactile spring scale-down (`0.96f`) + subtle border brightness boost + `CLOCK_TICK` haptic on click.
+ * Tactile spring scale-down (`0.94f`) + subtle border brightness boost + `CLOCK_TICK` haptic on click.
  */
 fun Modifier.liquidTactileClickable(
     enabled: Boolean = true,
     role: Role? = null,
+    pressScale: Float = 0.94f,
     onClick: () -> Unit
 ): Modifier = composed {
     val hapticsEnabled = LocalStuDOHapticsEnabled.current
@@ -436,7 +515,7 @@ fun Modifier.liquidTactileClickable(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.96f else 1.0f,
+        targetValue = if (isPressed && enabled) pressScale else 1.0f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
         label = "liquid_tactile_scale"
     )
@@ -514,13 +593,13 @@ fun <T> SlidingLiquidPillSelector(
     val targetWidth = targetBounds?.second ?: 0f
     val targetEnd = targetStart + targetWidth
 
-    // Asymmetric damped spring around 380f stiffness produces liquid-mercury horizontal stretch mid-flight
+    // Damped spring physics (dampingRatio = 0.72f, stiffness = 380f) with subtle liquid-mercury stretch
     val movingRight = lastDirection >= 0f
     val animatedStart by animateFloatAsState(
         targetValue = targetStart,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 320f else 440f
+            stiffness = if (movingRight) 300f else 380f
         ),
         label = "sliding_pill_start"
     )
@@ -528,7 +607,7 @@ fun <T> SlidingLiquidPillSelector(
         targetValue = targetEnd,
         animationSpec = spring(
             dampingRatio = 0.72f,
-            stiffness = if (movingRight) 440f else 320f
+            stiffness = if (movingRight) 380f else 300f
         ),
         label = "sliding_pill_end"
     )
@@ -544,7 +623,7 @@ fun <T> SlidingLiquidPillSelector(
                 shape = trackShape,
                 cornerRadius = trackCornerRadius,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.06f
+                warmHighlightAlpha = 0.05f
             )
             .padding(4.dp)
     ) {
@@ -589,14 +668,15 @@ fun <T> SlidingLiquidPillSelector(
                         .liquidGlassSurface(
                             shape = pillShape,
                             cornerRadius = pillCorner,
-                            topColor = Color(0xFF28282E).copy(alpha = 0.78f),
-                            bottomColor = LiquidGlassSurfaceFill,
+                            topColor = LiquidGlassSurfaceFill,
+                            bottomColor = GlassObsidianBottom.copy(alpha = 0.56f),
                             borderWidth = 1.dp,
-                            coolHighlightAlpha = 0.40f,
-                            warmHighlightAlpha = 0.12f,
+                            coolHighlightAlpha = 0.36f,
+                            warmHighlightAlpha = 0.08f,
                             specularSheenAlpha = 0.18f,
-                            internalShadowAlpha = 0.18f,
-                            activeGlowColor = accentColor
+                            internalShadowAlpha = 0.16f,
+                            activeGlowColor = accentColor,
+                            enableLiveBackdropBlur = false
                         )
                 )
             }
@@ -756,12 +836,12 @@ fun blurSnapshotBitmap(source: Bitmap, radius: Int = 14): Bitmap {
  * Computes recording tint colors smoothly for the left brand/timer capsule.
  */
 object LiquidGlassTints {
-    val recordingTop = Color(0xFF6B1419).copy(alpha = 0.76f)
-    val recordingBottom = Color(0xFF28080A).copy(alpha = 0.84f)
-    val recordingBorderCool = StuDORed.copy(alpha = 0.65f)
+    val recordingTop = Color(0xFF521310).copy(alpha = 0.68f)
+    val recordingBottom = Color(0xFF240807).copy(alpha = 0.76f)
+    val recordingBorderCool = StuDORed.copy(alpha = 0.72f)
 
-    val pausedTop = Color(0xFF5A3B0E).copy(alpha = 0.74f)
-    val pausedBottom = Color(0xFF231605).copy(alpha = 0.82f)
+    val pausedTop = Color(0xFF5A3B0E).copy(alpha = 0.68f)
+    val pausedBottom = Color(0xFF231605).copy(alpha = 0.76f)
     val pausedBorderCool = StuDOAmber.copy(alpha = 0.65f)
 }
 

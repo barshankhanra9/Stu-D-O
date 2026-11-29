@@ -39,11 +39,10 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.CameraUiState
 import com.example.model.NightExposureMode
-import com.example.ui.theme.GlassNightCyanGlow
-import com.example.ui.theme.GlassNightMoonAccent
-import com.example.ui.theme.GlassNightTintBottom
-import com.example.ui.theme.GlassNightTintTop
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
@@ -74,11 +73,11 @@ fun NightControlsBar(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(24.dp),
                 cornerRadius = 24.dp,
-                topColor = GlassNightTintTop.copy(alpha = 0.62f),
-                bottomColor = GlassNightTintBottom.copy(alpha = 0.76f),
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                 borderWidth = 1.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.06f,
+                warmHighlightAlpha = 0.05f,
                 specularSheenAlpha = 0.14f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb taps cleanly */ } }
@@ -96,7 +95,7 @@ fun NightControlsBar(
             Icon(
                 imageVector = Icons.Default.NightsStay,
                 contentDescription = stringResource(R.string.night_mode_title),
-                tint = GlassNightMoonAccent,
+                tint = ChampagneGold,
                 modifier = Modifier.size(16.dp)
             )
             Text(
@@ -116,7 +115,7 @@ fun NightControlsBar(
                         shape = RoundedCornerShape(8.dp),
                         cornerRadius = 8.dp,
                         isActive = uiState.isNightExtensionSupported,
-                        accentColor = GlassNightCyanGlow,
+                        accentColor = ChampagneGold,
                         activeFillAlpha = 0.20f
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -124,7 +123,7 @@ fun NightControlsBar(
             ) {
                 Text(
                     text = engineLabel,
-                    color = if (uiState.isNightExtensionSupported) GlassNightCyanGlow else GlassNightMoonAccent,
+                    color = ChampagneGold,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -141,7 +140,8 @@ fun NightControlsBar(
                     shape = RoundedCornerShape(18.dp),
                     cornerRadius = 18.dp,
                     coolHighlightAlpha = 0.28f,
-                    warmHighlightAlpha = 0.06f
+                    warmHighlightAlpha = 0.05f,
+                    enableLiveBackdropBlur = false
                 )
                 .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -163,7 +163,7 @@ fun NightControlsBar(
                 }
                 val textColor by animateColorAsState(
                     targetValue = when {
-                        isSelected -> StuDOWhite
+                        isSelected -> ChampagneGold
                         controlsEnabled -> StuDOSilverMuted
                         else -> StuDOSilverMuted.copy(alpha = 0.45f)
                     },
@@ -179,8 +179,8 @@ fun NightControlsBar(
                             cornerRadius = 15.dp,
                             isActive = isSelected,
                             isEnabled = controlsEnabled,
-                            accentColor = GlassNightMoonAccent,
-                            activeFillAlpha = 0.34f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
                         .liquidTactileClickable(
                             enabled = controlsEnabled,
@@ -239,12 +239,13 @@ fun NightHoldSteadyPill(
             .liquidGlassSurface(
                 shape = RoundedCornerShape(20.dp),
                 cornerRadius = 20.dp,
-                topColor = GlassNightTintTop.copy(alpha = 0.72f),
-                bottomColor = GlassNightTintBottom.copy(alpha = 0.86f),
+                topColor = LiquidGlassSurfaceFill,
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.56f),
                 borderWidth = 1.dp,
                 coolHighlightAlpha = 0.28f,
-                warmHighlightAlpha = 0.06f,
-                specularSheenAlpha = 0.16f
+                warmHighlightAlpha = 0.05f,
+                specularSheenAlpha = 0.16f,
+                activeGlowColor = ChampagneGold
             )
             .padding(horizontal = 14.dp, vertical = 7.dp)
             .semantics { contentDescription = label }
@@ -256,12 +257,12 @@ fun NightHoldSteadyPill(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(GlassNightCyanGlow.copy(alpha = glowAlpha))
+                .background(ChampagneGold.copy(alpha = glowAlpha))
         )
         Icon(
             imageVector = Icons.Default.NightsStay,
             contentDescription = null,
-            tint = GlassNightMoonAccent.copy(alpha = 0.92f),
+            tint = ChampagneGold.copy(alpha = 0.94f),
             modifier = Modifier.size(14.dp)
         )
         Text(

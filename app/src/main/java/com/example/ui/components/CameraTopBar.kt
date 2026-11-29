@@ -82,7 +82,6 @@ import com.example.model.RawCaptureMode
 import com.example.model.ScreenFlashMode
 import com.example.model.VideoQualityOption
 import com.example.ui.theme.ChampagneGold
-import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -105,6 +104,7 @@ fun CameraTopBar(
     onToggleQuickSettings: () -> Unit,
     onToggleFilterSelector: () -> Unit,
     onCycleRawMode: () -> Unit = {},
+    onCyclePortraitAperture: (() -> Unit)? = null,
     onCycleVideoQualityAndFps: (() -> Unit)? = null,
     onToggleVideoSettingsPanel: (() -> Unit)? = null,
     onCycleVideoAspectRatio: (() -> Unit)? = null,
@@ -150,7 +150,7 @@ fun CameraTopBar(
         targetValue = when {
             uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedBottom
             uiState.isRecordingVideo -> LiquidGlassTints.recordingBottom
-            else -> GlassObsidianBottom.copy(alpha = 0.64f)
+            else -> GlassObsidianBottom.copy(alpha = 0.54f)
         },
         animationSpec = tween(durationMillis = 240),
         label = "left_capsule_bottom_tint"
@@ -180,17 +180,17 @@ fun CameraTopBar(
                     bottomColor = leftBottomTint,
                     borderWidth = 1.dp,
                     coolHighlightAlpha = if (uiState.isRecordingVideo) 0.44f else 0.28f,
-                    warmHighlightAlpha = 0.06f,
+                    warmHighlightAlpha = 0.05f,
                     specularSheenAlpha = 0.12f
                 )
                 .drawWithCache {
-                    val cr = CornerRadius(24.dp.toPx(), 24.dp.toPx())
+                    val cr = CornerRadius(22.dp.toPx(), 22.dp.toPx())
                     // Subtle diagonal internal glass reflection sweep
                     val internalGlint = Brush.linearGradient(
                         colorStops = arrayOf(
                             0.0f to Color.Transparent,
                             0.22f to Color.White.copy(alpha = 0.06f),
-                            0.36f to GlassCoolBlueSpecular.copy(alpha = 0.04f),
+                            0.36f to ChampagneGold.copy(alpha = 0.04f),
                             0.55f to Color.Transparent
                         ),
                         start = Offset(0f, 0f),
@@ -269,18 +269,27 @@ fun CameraTopBar(
                                 shape = RoundedCornerShape(8.dp),
                                 cornerRadius = 8.dp,
                                 isActive = true,
-                                accentColor = GlassCoolBlueSpecular,
+                                accentColor = ChampagneGold,
                                 activeFillAlpha = 0.20f
                             )
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .let { mod ->
+                                if (onCyclePortraitAperture != null) {
+                                    mod.liquidTactileClickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
+                                        onCyclePortraitAperture()
+                                    }
+                                } else {
+                                    mod
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                             .semantics { contentDescription = apertureCd }
                             .testTag("top_portrait_aperture_badge")
                     ) {
                         Text(
                             text = fStopText,
-                            color = GlassCoolBlueSpecular,
+                            color = ChampagneGold,
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -317,17 +326,17 @@ fun CameraTopBar(
                 }
 
                 // In PRO mode or when RAW is active (excluding Portrait & Night modes, which only capture JPEG),
-                // show interactive RAW / JPEG format selector
+                // show interactive JPEG -> RAW -> JPEG+RAW format selector
                 val isPro = uiState.cameraMode == CameraMode.PRO
                 if (!isPortraitOrNight && (isPro || uiState.rawCaptureMode != RawCaptureMode.OFF)) {
                     val rawLabel = when (uiState.rawCaptureMode) {
                         RawCaptureMode.OFF -> "JPEG"
                         RawCaptureMode.DNG_ONLY -> "RAW"
-                        RawCaptureMode.JPEG_AND_DNG -> "RAW+"
+                        RawCaptureMode.JPEG_AND_DNG -> if (isPro) "JPEG+RAW" else "RAW+"
                     }
                     val rawColor = when (uiState.rawCaptureMode) {
-                        RawCaptureMode.OFF -> StuDOWhite
-                        RawCaptureMode.DNG_ONLY -> GlassCoolBlueSpecular
+                        RawCaptureMode.OFF -> StuDOWhite.copy(alpha = 0.90f)
+                        RawCaptureMode.DNG_ONLY -> ChampagneGold
                         RawCaptureMode.JPEG_AND_DNG -> ChampagneGold
                     }
                     val isRawActive = uiState.rawCaptureMode != RawCaptureMode.OFF
@@ -339,7 +348,7 @@ fun CameraTopBar(
                                 cornerRadius = 8.dp,
                                 isActive = isRawActive,
                                 isEnabled = !uiState.isRecordingVideo && !uiState.isCapturing,
-                                accentColor = rawColor,
+                                accentColor = ChampagneGold,
                                 activeFillAlpha = 0.20f
                             )
                             .liquidTactileClickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
@@ -354,7 +363,9 @@ fun CameraTopBar(
                             color = rawColor,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -416,10 +427,10 @@ fun CameraTopBar(
                     shape = RoundedCornerShape(22.dp),
                     cornerRadius = 22.dp,
                     topColor = LiquidGlassSurfaceFill,
-                    bottomColor = GlassObsidianBottom.copy(alpha = 0.64f),
+                    bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
                     borderWidth = 1.dp,
                     coolHighlightAlpha = 0.28f,
-                    warmHighlightAlpha = 0.06f,
+                    warmHighlightAlpha = 0.05f,
                     specularSheenAlpha = 0.12f
                 )
                 .padding(horizontal = 7.dp, vertical = 5.dp)
@@ -1027,8 +1038,8 @@ private fun CameraSourceSelectorDialog(
                             shape = RoundedCornerShape(18.dp),
                             cornerRadius = 18.dp,
                             isActive = true,
-                            accentColor = GlassCoolBlueSpecular,
-                            activeFillAlpha = 0.14f
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
                         )
                         .liquidTactileClickable {
                             onDismiss()
@@ -1043,13 +1054,13 @@ private fun CameraSourceSelectorDialog(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(GlassCoolBlueSpecular.copy(alpha = 0.18f)),
+                            .background(ChampagneGold.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.FolderOpen,
                             contentDescription = "Files",
-                            tint = GlassCoolBlueSpecular,
+                            tint = ChampagneGold,
                             modifier = Modifier.size(20.dp)
                         )
                     }

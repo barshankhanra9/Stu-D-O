@@ -20,27 +20,27 @@ val StuDOGreyDark = Color(0xFF3F3F46)
 // Optical Champagne Gold Accent & Glow
 val ChampagneGold = Color(0xFFE2B144) // Refined optical Champagne Gold active accent
 val ChampagneGoldGlow = Color(0x33E2B144) // rgba(226, 177, 68, 0.20) soft radial inner glow
-val LiquidGlassSurfaceFill = Color(0x941C1C20) // rgba(28, 28, 32, 0.58) dark frosted glass
+val LiquidGlassSurfaceFill = Color(0x851C1C20) // rgba(28, 28, 32, 0.52) dark frosted glass
 val LiquidGlassBorderTop = Color.White.copy(alpha = 0.28f)
-val LiquidGlassBorderBottom = Color.White.copy(alpha = 0.06f)
+val LiquidGlassBorderBottom = Color.White.copy(alpha = 0.05f)
 
 // Hardware & Camera Indicators
 val StuDOAmber = ChampagneGold // Active flash / timer / Champagne Gold accent
 val StuDOFocusYellow = ChampagneGold // Precision focus reticle / active selection
-val StuDORed = Color(0xFFEF4444) // Capture / record indicator
+val StuDORed = Color(0xFFE03C31) // Crisp red strictly for active Video recording
 val StuDOGreen = Color(0xFF10B981) // Level indicator
 
 // Liquid Glass Surface & Optical Reflection Tokens
 val GlassObsidianTop = Color(0xFF1C1C20)
-val GlassObsidianBottom = Color(0xFF0E0F14)
-val GlassChannelDark = Color(0xFF06070B)
+val GlassObsidianBottom = Color(0xFF121216)
+val GlassChannelDark = Color(0xFF0A0A0E)
 val GlassCoolBlueSpecular = Color(0xFF9AD2FF) // Soft cool-blue upper-left optical reflection
 val GlassWarmAmberSpecular = Color(0xFFEBD089) // Restrained Champagne highlight
 val GlassRecordingTintTop = Color(0xFF5A161A)
 val GlassRecordingTintBottom = Color(0xFF23090B)
 val GlassPausedTintTop = Color(0xFF4D3410)
 val GlassPausedTintBottom = Color(0xFF1E1407)
-val GlassNightMoonAccent = Color(0xFFA5B4FC) // Moonlit indigo-blue accent for Night Mode
-val GlassNightCyanGlow = Color(0xFF7DD3FC) // Luminous cyan-blue ring highlight during capture
-val GlassNightTintTop = Color(0xFF181E3E)
-val GlassNightTintBottom = Color(0xFF090C1C)
+val GlassNightMoonAccent = ChampagneGold // Unified Champagne Gold accent
+val GlassNightCyanGlow = ChampagneGold // Unified Champagne Gold highlight
+val GlassNightTintTop = Color(0xFF1C1C20)
+val GlassNightTintBottom = Color(0xFF121216)
