@@ -241,16 +241,77 @@ class LiquidGlassUiTest {
         composeTestRule.onNodeWithTag("curved_zoom_arc").assertDoesNotExist()
         composeTestRule.onNodeWithTag("zoom_chips_strip").assertIsDisplayed()
 
-        // Drag across compact strip -> updates zoom dynamically
+        // Drag left across compact strip -> zooms in toward higher numbers; auto-collapses 1.8s after release
         val strip = composeTestRule.onNodeWithTag("zoom_chips_strip")
         strip.performTouchInput {
             down(0, center)
-            moveBy(0, Offset(40f, 0f))
-            moveBy(0, Offset(80f, 0f))
+            moveBy(0, Offset(-50f, 0f))
+            moveBy(0, Offset(-90f, 0f))
             up(0)
         }
         composeTestRule.waitForIdle()
-        assertTrue(zoom > 1.0f)
+        assertTrue("Expected zoom > 1.0f when dragging left, got $zoom", zoom > 1.0f)
+        // Remains visible immediately after touch release, then auto-collapses after 1.8s
+        composeTestRule.onNodeWithTag("curved_zoom_arc").assertIsDisplayed()
+        composeTestRule.mainClock.advanceTimeBy(1900L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("curved_zoom_arc").assertDoesNotExist()
+    }
+
+    @Test
+    fun `curved zoom dial supports logarithmic left-right drag, magnetic detents, and 1_8s release auto-collapse`() {
+        var zoom by mutableFloatStateOf(1.0f)
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.fillMaxSize()) {
+                CurvedZoomControl(
+                    zoomRatio = zoom,
+                    minZoomRatio = 0.5f,
+                    maxZoomRatio = 8.0f,
+                    hapticsEnabled = true,
+                    onZoomChange = { zoom = it },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                )
+            }
+        }
+
+        // Open arc by tapping readout, then drag left to zoom in and drag right to zoom out
+        composeTestRule.onNodeWithTag("zoom_live_readout").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("curved_zoom_arc").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("curved_zoom_arc").performTouchInput {
+            down(0, center)
+            moveBy(0, Offset(-140f, 0f))
+            up(0)
+        }
+        composeTestRule.waitForIdle()
+        val zoomedInValue = zoom
+        assertTrue("Expected zoom > 1.2f after dragging left, got $zoomedInValue", zoomedInValue > 1.2f)
+
+        // Drag right before 1.8s expires -> zooms back out toward lower numbers
+        composeTestRule.onNodeWithTag("curved_zoom_arc").performTouchInput {
+            down(0, center)
+            moveBy(0, Offset(180f, 0f))
+            up(0)
+        }
+        composeTestRule.waitForIdle()
+        assertTrue("Expected zoom < $zoomedInValue after dragging right, got $zoom", zoom < zoomedInValue)
+
+        // Wait 1.8s after touch release -> curved dial smoothly auto-collapses
+        composeTestRule.mainClock.advanceTimeBy(1900L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("curved_zoom_arc").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("zoom_chips_strip").assertIsDisplayed()
+
+        // Verify magnetic detent snaps onto 2.0x within detent window and releases outside it
+        val snappedToTwo = com.example.ui.components.applyMagneticZoomDetent(2.02f, 0.5f, 8.0f)
+        assertEquals(2.0f, snappedToTwo.zoom, 0.0001f)
+        assertEquals(2.0f, snappedToTwo.snappedStop)
+
+        val outsideDetent = com.example.ui.components.applyMagneticZoomDetent(2.35f, 0.5f, 8.0f)
+        assertEquals(2.35f, outsideDetent.zoom, 0.001f)
+        assertEquals(null, outsideDetent.snappedStop)
     }
 
     @Test
@@ -704,15 +765,15 @@ class LiquidGlassUiTest {
         composeTestRule.onNodeWithTag("zoom_presets_row").assertDoesNotExist()
         composeTestRule.onNodeWithTag("zoom_live_readout").assertIsDisplayed()
 
-        // Dragging compact pill adjusts zoom via curved zoom
+        // Dragging compact pill left zooms in via curved zoom
         composeTestRule.onNodeWithTag("zoom_chips_strip").performTouchInput {
             down(0, center)
-            moveBy(0, Offset(60f, 0f))
-            moveBy(0, Offset(60f, 0f))
+            moveBy(0, Offset(-60f, 0f))
+            moveBy(0, Offset(-60f, 0f))
             up(0)
         }
         composeTestRule.waitForIdle()
-        assertTrue("Expected zoom > 1.0f after dragging compact pill, got ${state.zoomRatio}", state.zoomRatio > 1.0f)
+        assertTrue("Expected zoom > 1.0f after dragging compact pill left, got ${state.zoomRatio}", state.zoomRatio > 1.0f)
         composeTestRule.onNodeWithTag("zoom_presets_row").assertDoesNotExist()
 
         // Switch to Pro mode -> stays collapsed into single compact pill

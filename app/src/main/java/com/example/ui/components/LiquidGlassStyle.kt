@@ -105,7 +105,7 @@ class LiveGlassBackdropHolder {
 
 val LocalLiveGlassBackdrop = compositionLocalOf<LiveGlassBackdropHolder?> { null }
 
-private fun DrawScope.drawLiveGlassBackdrop(
+internal fun DrawScope.drawLiveGlassBackdrop(
     backdropHolder: LiveGlassBackdropHolder?,
     offsetInRoot: Offset
 ) {
@@ -868,6 +868,24 @@ class StuDOHapticPerformer(
         } catch (_: Throwable) {
             try {
                 composeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun contextClick() {
+        if (!enabled) return
+        try {
+            val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            if (!view.performHapticFeedback(constant)) {
+                composeHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        } catch (_: Throwable) {
+            try {
+                composeHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
             } catch (_: Throwable) {}
         }
     }

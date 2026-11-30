@@ -25,6 +25,7 @@ import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -34,7 +35,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,12 +70,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -137,6 +140,54 @@ private data class CameraBindingRequest(
     val core: CameraCoreBindingConfig,
     val isAnalysisNeeded: Boolean
 )
+
+private data class ViewfinderEdgeColors(
+    val top: Color = Color.Black,
+    val bottom: Color = Color.Black,
+    val left: Color = Color.Black,
+    val right: Color = Color.Black
+)
+
+private fun sampleViewfinderEdgeColors(bmp: Bitmap): ViewfinderEdgeColors {
+    if (bmp.isRecycled) return ViewfinderEdgeColors()
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return ViewfinderEdgeColors()
+    val pixels = IntArray(w * h)
+    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+
+    fun avgRegion(xStart: Int, xEnd: Int, yStart: Int, yEnd: Int): Color {
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        var count = 0L
+        for (y in yStart until yEnd) {
+            val row = y * w
+            for (x in xStart until xEnd) {
+                val px = pixels[row + x]
+                rSum += (px ushr 16) and 0xFF
+                gSum += (px ushr 8) and 0xFF
+                bSum += px and 0xFF
+                count++
+            }
+        }
+        if (count == 0L) return Color.Black
+        return Color(
+            red = (rSum / count).toInt().coerceIn(0, 255),
+            green = (gSum / count).toInt().coerceIn(0, 255),
+            blue = (bSum / count).toInt().coerceIn(0, 255)
+        )
+    }
+
+    val bandY = minOf(4, h)
+    val bandX = minOf(4, w)
+    return ViewfinderEdgeColors(
+        top = avgRegion(0, w, 0, bandY),
+        bottom = avgRegion(0, w, (h - bandY).coerceAtLeast(0), h),
+        left = avgRegion(0, bandX, 0, h),
+        right = avgRegion((w - bandX).coerceAtLeast(0), w, 0, h)
+    )
+}
 
 private class ViewfinderSessionHolder {
     var cameraProvider: ProcessCameraProvider? = null
@@ -422,6 +473,7 @@ fun CameraViewfinder(
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
     }
     var blurredBackdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var edgeColors by remember { mutableStateOf(ViewfinderEdgeColors()) }
     val isFramedBackdropWanted = !isVideoMode &&
         uiState.aspectRatio != CaptureAspectRatio.RATIO_FULL &&
         !shouldPausePreview &&
@@ -451,18 +503,25 @@ fun CameraViewfinder(
     }
 
     LaunchedEffect(blurredBackdropBitmap, shouldPausePreview, isLowRamDevice) {
-        val cb = latestOnHudBackdropBitmap ?: return@LaunchedEffect
+        val cb = latestOnHudBackdropBitmap
         val src = blurredBackdropBitmap
         if (!shouldPausePreview && !isLowRamDevice && src != null && !src.isRecycled) {
-            val blurred = withContext(Dispatchers.Default) {
-                try {
+            val (blurred, sampledEdges) = withContext(Dispatchers.Default) {
+                val b = try {
                     blurSnapshotBitmap(src, radius = 6)
                 } catch (_: Throwable) {
                     null
                 }
+                val edges = try {
+                    sampleViewfinderEdgeColors(src)
+                } catch (_: Throwable) {
+                    ViewfinderEdgeColors()
+                }
+                b to edges
             }
+            edgeColors = sampledEdges
             if (blurred != null) {
-                cb(blurred)
+                cb?.invoke(blurred)
             }
         }
     }
@@ -498,15 +557,22 @@ fun CameraViewfinder(
                 null
             }
             if (raw != null && !raw.isRecycled) {
-                val blurred = withContext(Dispatchers.Default) {
-                    try {
+                val (blurred, sampledEdges) = withContext(Dispatchers.Default) {
+                    val b = try {
                         blurSnapshotBitmap(raw, radius = 6)
                     } catch (_: Throwable) {
                         null
+                    }
+                    val edges = try {
+                        sampleViewfinderEdgeColors(raw)
+                    } catch (_: Throwable) {
+                        ViewfinderEdgeColors()
                     } finally {
                         if (!raw.isRecycled) raw.recycle()
                     }
+                    b to edges
                 }
+                edgeColors = sampledEdges
                 if (blurred != null) {
                     latestOnHudBackdropBitmap?.invoke(blurred)
                 }
@@ -622,28 +688,110 @@ fun CameraViewfinder(
 
     val activeAspectRatio = if (isVideoMode) uiState.videoAspectRatio else uiState.aspectRatio
 
+    var previousAspectRatio by remember { mutableStateOf<CaptureAspectRatio?>(null) }
+    val aspectBlurProgress = remember { Animatable(0f) }
+    var aspectCrossfadeBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(activeAspectRatio) {
+        val prev = previousAspectRatio
+        previousAspectRatio = activeAspectRatio
+        if (prev != null && prev != activeAspectRatio) {
+            val snap = try {
+                val pv = previewViewInstance
+                var tv: android.view.TextureView? = null
+                if (pv != null) {
+                    for (i in 0 until pv.childCount) {
+                        val child = pv.getChildAt(i)
+                        if (child is android.view.TextureView) {
+                            tv = child
+                            break
+                        }
+                    }
+                }
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    val raw = tv.getBitmap(
+                        (tv.width / 6).coerceIn(64, 200),
+                        (tv.height / 6).coerceIn(64, 280)
+                    )
+                    if (raw != null && !raw.isRecycled) {
+                        withContext(Dispatchers.Default) {
+                            try {
+                                blurSnapshotBitmap(raw, radius = 8)
+                            } finally {
+                                if (!raw.isRecycled) raw.recycle()
+                            }
+                        }
+                    } else null
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+            aspectCrossfadeBitmap = snap
+            aspectBlurProgress.snapTo(1f)
+            aspectBlurProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            )
+            aspectCrossfadeBitmap = null
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
         val density = LocalDensity.current
+        val view = LocalView.current
         val isFullScreen = activeAspectRatio == CaptureAspectRatio.RATIO_FULL
         val isRoundedFrame = activeAspectRatio == CaptureAspectRatio.RATIO_4_3 ||
             activeAspectRatio == CaptureAspectRatio.RATIO_1_1 ||
             activeAspectRatio == CaptureAspectRatio.RATIO_16_9
 
-        // Softly blurred downscaled live preview extension + cached atmospheric obsidian scrim behind framed previews (4:3, 1:1, 16:9)
-        if (!isFullScreen) {
-            val activeFilterTint = if (uiState.selectedFilter != CameraFilter.NATURAL) {
-                uiState.selectedFilter.tintColor
-            } else {
-                GlassCoolBlueSpecular
+        var screenEdgeCornerRadiusDp by remember { mutableStateOf(0.dp) }
+        LaunchedEffect(view, density) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    val insets = view.rootWindowInsets
+                    val tl = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+                    val tr = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+                    val maxPx = maxOf(tl, tr)
+                    if (maxPx > 0) {
+                        screenEdgeCornerRadiusDp = with(density) { maxPx.toDp() }
+                    }
+                } catch (_: Throwable) {}
             }
+        }
+
+        val animatedTopEdgeColor by animateColorAsState(
+            targetValue = if (!isFullScreen) edgeColors.top else Color.Black,
+            animationSpec = tween(durationMillis = 360),
+            label = "viewfinder_top_edge_bleed"
+        )
+        val animatedBottomEdgeColor by animateColorAsState(
+            targetValue = if (!isFullScreen) edgeColors.bottom else Color.Black,
+            animationSpec = tween(durationMillis = 360),
+            label = "viewfinder_bottom_edge_bleed"
+        )
+        val animatedLeftEdgeColor by animateColorAsState(
+            targetValue = if (!isFullScreen) edgeColors.left else Color.Black,
+            animationSpec = tween(durationMillis = 360),
+            label = "viewfinder_left_edge_bleed"
+        )
+        val animatedRightEdgeColor by animateColorAsState(
+            targetValue = if (!isFullScreen) edgeColors.right else Color.Black,
+            animationSpec = tween(durationMillis = 360),
+            label = "viewfinder_right_edge_bleed"
+        )
+
+        // Adaptive Dark Chassis & Lower Deck:
+        // Pure OLED black (#000000) outer chassis with an ultra-subtle 10% ambient color bleed
+        // sampled from the live viewfinder edges so the black bars feel organically connected to the scene.
+        if (!isFullScreen) {
             val backdropBlurEffect = remember {
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     try {
-                        RenderEffect.createBlurEffect(26f, 26f, android.graphics.Shader.TileMode.CLAMP)
+                        RenderEffect.createBlurEffect(32f, 32f, android.graphics.Shader.TileMode.CLAMP)
                             .asComposeRenderEffect()
                     } catch (_: Throwable) {
                         null
@@ -660,7 +808,7 @@ fun CameraViewfinder(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.36f)
+                        .alpha(0.10f)
                         .then(
                             if (backdropBlurEffect != null) {
                                 Modifier.graphicsLayer { renderEffect = backdropBlurEffect }
@@ -677,60 +825,58 @@ fun CameraViewfinder(
                     .drawWithCache {
                         val w = size.width
                         val h = size.height
-                        val center = Offset(w * 0.5f, h * 0.48f)
                         val maxDim = maxOf(w, h)
 
-                        // Deep obsidian canvas base (translucent if live downscaled backdrop is active)
-                        val baseAlpha = if (backdropBmp != null) 0.54f else 1.0f
-                        val baseColor = Color(0xFF05070B).copy(alpha = baseAlpha)
-
-                        // Soft atmospheric bloom behind the viewfinder boundaries (zero full-res blur lag)
-                        val centerBloom = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to activeFilterTint.copy(alpha = 0.10f),
-                                0.35f to Color(0xFF161C27).copy(alpha = if (backdropBmp != null) 0.36f else 0.58f),
-                                0.72f to Color(0xFF0A0D13).copy(alpha = if (backdropBmp != null) 0.62f else 0.88f),
-                                1.0f to Color(0xFF05070B).copy(alpha = if (backdropBmp != null) 0.84f else 1.0f)
-                            ),
-                            center = center,
-                            radius = maxDim * 0.56f
-                        )
-
-                        // Subtle upper-left cool ambient diffusion and lower-right warm diffusion
-                        val coolUpperBloom = Brush.radialGradient(
+                        val topEdgeBleed = Brush.radialGradient(
                             colors = listOf(
-                                GlassCoolBlueSpecular.copy(alpha = 0.07f),
+                                animatedTopEdgeColor.copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
-                            center = Offset(w * 0.18f, h * 0.18f),
-                            radius = maxDim * 0.42f
+                            center = Offset(w * 0.5f, h * 0.16f),
+                            radius = maxDim * 0.48f
                         )
-                        val warmLowerBloom = Brush.radialGradient(
+                        val bottomEdgeBleed = Brush.radialGradient(
                             colors = listOf(
-                                GlassWarmAmberSpecular.copy(alpha = 0.05f),
+                                animatedBottomEdgeColor.copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
-                            center = Offset(w * 0.84f, h * 0.76f),
-                            radius = maxDim * 0.42f
+                            center = Offset(w * 0.5f, h * 0.84f),
+                            radius = maxDim * 0.50f
+                        )
+                        val leftEdgeBleed = Brush.radialGradient(
+                            colors = listOf(
+                                animatedLeftEdgeColor.copy(alpha = 0.10f),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.08f, h * 0.5f),
+                            radius = maxDim * 0.36f
+                        )
+                        val rightEdgeBleed = Brush.radialGradient(
+                            colors = listOf(
+                                animatedRightEdgeColor.copy(alpha = 0.10f),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.92f, h * 0.5f),
+                            radius = maxDim * 0.36f
                         )
 
-                        // Restrained dark vertical scrim to maintain crisp top/bottom glass control contrast
-                        val controlContrastScrim = Brush.verticalGradient(
+                        // Preserve pure #000000 contrast along top/bottom HUD control decks
+                        val edgeContrastFalloff = Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.48f),
-                                0.18f to Color.Black.copy(alpha = 0.18f),
+                                0.0f to Color.Black.copy(alpha = 0.88f),
+                                0.14f to Color.Black.copy(alpha = 0.35f),
                                 0.50f to Color.Transparent,
-                                0.78f to Color.Black.copy(alpha = 0.20f),
-                                1.0f to Color.Black.copy(alpha = 0.52f)
+                                0.84f to Color.Black.copy(alpha = 0.42f),
+                                1.0f to Color.Black.copy(alpha = 0.92f)
                             )
                         )
 
                         onDrawBehind {
-                            drawRect(color = baseColor)
-                            drawRect(brush = centerBloom)
-                            drawRect(brush = coolUpperBloom)
-                            drawRect(brush = warmLowerBloom)
-                            drawRect(brush = controlContrastScrim)
+                            drawRect(brush = topEdgeBleed)
+                            drawRect(brush = bottomEdgeBleed)
+                            drawRect(brush = leftEdgeBleed)
+                            drawRect(brush = rightEdgeBleed)
+                            drawRect(brush = edgeContrastFalloff)
                         }
                     }
             )
@@ -750,25 +896,53 @@ fun CameraViewfinder(
         }
         val animatedAspect by animateFloatAsState(
             targetValue = targetAspect,
-            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            animationSpec = spring(
+                dampingRatio = 0.8f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
             label = "viewfinder_aspect_ratio"
         )
 
-        // ~20-24px subtle rounded corners for framed previews (4:3, 16:9, and 1:1)
-        val targetCornerRadius = if (isRoundedFrame) 12.dp else 0.dp
+        // 24dp corner radius in framed modes (4:3, 1:1, 16:9), smoothly morphing to screen-edge radius in FULL mode
+        val targetCornerRadius = if (isRoundedFrame) 24.dp else screenEdgeCornerRadiusDp
         val animatedCornerRadius by animateDpAsState(
             targetValue = targetCornerRadius,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+            animationSpec = spring(
+                dampingRatio = 0.8f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
             label = "viewfinder_corner_radius"
         )
-        val cornerRadiusPx = with(density) { animatedCornerRadius.toPx() }
-        val frameShape = RoundedCornerShape(animatedCornerRadius)
+        val animatedFramePadding by animateDpAsState(
+            targetValue = if (isRoundedFrame) 10.dp else 0.dp,
+            animationSpec = spring(
+                dampingRatio = 0.8f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "viewfinder_frame_padding"
+        )
+        val safeCornerRadius = animatedCornerRadius.coerceAtLeast(0.dp)
+        val safeFramePadding = animatedFramePadding.coerceAtLeast(0.dp)
+        val cornerRadiusPx = with(density) { safeCornerRadius.toPx() }
+        val frameShape = RoundedCornerShape(safeCornerRadius)
 
-        val baseSizeModifier = if (isFullScreen && kotlin.math.abs(animatedAspect - containerAspect) < 0.01f) {
-            Modifier.fillMaxSize()
+        val baseSizeModifier = if (
+            isFullScreen &&
+            kotlin.math.abs(animatedAspect - containerAspect) < 0.005f &&
+            safeFramePadding < 0.5.dp
+        ) {
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (safeCornerRadius > 0.5.dp) {
+                        Modifier.clip(frameShape).clipToBounds()
+                    } else {
+                        Modifier
+                    }
+                )
         } else {
-            val hPad = if (isRoundedFrame) 10.dp else 0.dp
-            val vPad = if (isRoundedFrame) 10.dp else 0.dp
+            val hPad = safeFramePadding
+            val vPad = safeFramePadding
             val availableW = (maxWidth - hPad * 2).coerceAtLeast(0.dp)
             val availableH = (maxHeight - vPad * 2).coerceAtLeast(0.dp)
             val matchHeightFirst = if (availableH > 0.dp && availableW > 0.dp && animatedAspect > 0f) {
@@ -795,36 +969,47 @@ fun CameraViewfinder(
                 .clipToBounds()
         }
 
-        val framedBorderModifier = if (animatedCornerRadius > 0.5.dp) {
-            Modifier
-                .drawWithCache {
-                    val cr = CornerRadius(cornerRadiusPx, cornerRadiusPx)
-                    // Subtle boundary gradient falloff around the framed preview edge
-                    val boundaryGradient = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.22f),
-                            0.10f to Color.Transparent,
-                            0.90f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.26f)
-                        )
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        drawRoundRect(brush = boundaryGradient, cornerRadius = cr)
-                    }
-                }
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to GlassCoolBlueSpecular.copy(alpha = 0.30f),
-                            0.30f to Color.White.copy(alpha = 0.18f),
-                            0.62f to Color.White.copy(alpha = 0.06f),
-                            1.0f to GlassWarmAmberSpecular.copy(alpha = 0.22f)
-                        )
+        val rimAlpha by animateFloatAsState(
+            targetValue = when {
+                !isFullScreen -> 1f
+                screenEdgeCornerRadiusDp > 0.5.dp -> 0.55f
+                else -> 0f
+            },
+            animationSpec = spring(
+                dampingRatio = 0.8f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "viewfinder_rim_alpha"
+        )
+
+        val framedBorderModifier = if (rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) {
+            Modifier.drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                val inset = strokePx / 2f
+                val rPx = (cornerRadiusPx - inset).coerceAtLeast(0f)
+                val cr = CornerRadius(rPx, rPx)
+                // 1dp specular inner rim border: rgba(255, 255, 255, 0.22) at top fading to rgba(255, 255, 255, 0.06) at bottom
+                val innerRimBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.22f * rimAlpha),
+                        Color.White.copy(alpha = 0.12f * rimAlpha),
+                        Color.White.copy(alpha = 0.06f * rimAlpha)
                     ),
-                    shape = frameShape
+                    startY = 0f,
+                    endY = size.height
                 )
+                drawRoundRect(
+                    brush = innerRimBrush,
+                    topLeft = Offset(inset, inset),
+                    size = Size(
+                        (size.width - strokePx).coerceAtLeast(0f),
+                        (size.height - strokePx).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
+            }
         } else {
             Modifier
         }
@@ -866,10 +1051,30 @@ fun CameraViewfinder(
                     heightPx = viewfinderSizePx.height.toFloat()
                 )
             }
+            val aspectBlurAlpha = aspectBlurProgress.value
             val previewModifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    renderEffect = if (!shouldPausePreview) liveFilterEffect.composeRenderEffect else null
+                    val baseEffect = if (!shouldPausePreview) liveFilterEffect.composeRenderEffect else null
+                    renderEffect = if (Build.VERSION.SDK_INT >= 31 && aspectBlurAlpha > 0.04f && !shouldPausePreview) {
+                        val blurRadius = (aspectBlurAlpha * 10f).coerceAtLeast(0.5f)
+                        try {
+                            if (baseEffect == null) {
+                                val blurOnly = RenderEffect.createBlurEffect(
+                                    blurRadius,
+                                    blurRadius,
+                                    android.graphics.Shader.TileMode.CLAMP
+                                )
+                                blurOnly.asComposeRenderEffect()
+                            } else {
+                                baseEffect
+                            }
+                        } catch (_: Throwable) {
+                            baseEffect
+                        }
+                    } else {
+                        baseEffect
+                    }
                 }
 
             AndroidView(
@@ -1025,6 +1230,29 @@ fun CameraViewfinder(
                         isLevel = orientation.isLevel,
                         modifier = Modifier.align(Alignment.Center)
                     )
+                }
+
+                // Brief soft blur crossfade veil during aspect ratio transitions (4:3, 16:9, 1:1, FULL)
+                if (aspectBlurProgress.value > 0.01f) {
+                    val aspectSnap = aspectCrossfadeBitmap
+                    if (aspectSnap != null && !aspectSnap.isRecycled) {
+                        Image(
+                            bitmap = aspectSnap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(aspectBlurProgress.value * 0.65f)
+                                .testTag("aspect_ratio_blur_crossfade")
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF0A0C12).copy(alpha = 0.24f * aspectBlurProgress.value))
+                                .testTag("aspect_ratio_blur_crossfade")
+                        )
+                    }
                 }
 
                 // Smooth physical lens-switch crossfade veil (prevents jarring black frame during CameraX rebind)
