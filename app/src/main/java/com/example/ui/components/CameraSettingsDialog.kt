@@ -483,7 +483,8 @@ fun CameraSettingsDialog(
 
                     if (settingsState.isRawSupportedOnCurrentLens &&
                         settingsState.cameraMode != CameraMode.PORTRAIT &&
-                        settingsState.cameraMode != CameraMode.NIGHT
+                        settingsState.cameraMode != CameraMode.NIGHT &&
+                        !settingsState.cameraMode.isMoreDrawerMode
                     ) {
                         item(key = "card_raw_capture", contentType = "segmented_card") {
                             RawCaptureCard(

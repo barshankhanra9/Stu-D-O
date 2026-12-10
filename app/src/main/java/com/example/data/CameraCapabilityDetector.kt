@@ -69,6 +69,9 @@ data class CameraSensorCapability(
     val isVideoStabilizationSupported: Boolean = false,
     val isOisSupported: Boolean = false,
     val targetFpsRanges: List<Range<Int>> = emptyList(),
+    val highSpeedVideoFpsRanges: List<Range<Int>> = emptyList(),
+    val highSpeedVideoSizes: List<Size> = emptyList(),
+    val supportedSlowMotionFps: List<Int> = listOf(60),
     val availableFocalLengths: List<Float> = emptyList(),
     val minimumFocusDistance: Float = 0f,
     val sensorPhysicalSizeMm: android.util.SizeF? = null,
@@ -691,6 +694,18 @@ class CameraCapabilityDetector(private val context: Context) {
             }
         }
 
+        val slowMoFpsList = buildList {
+            val supports240 = (highSpeedFpsRanges.any { it.upper >= 240 } || fpsRanges.any { it.upper >= 240 }) &&
+                (com.example.util.VideoEncoderUtil.isResolutionAndFpsSupported(1280, 720, 240) ||
+                    com.example.util.VideoEncoderUtil.isResolutionAndFpsSupported(640, 480, 240))
+            val supports120 = is120Supported &&
+                (com.example.util.VideoEncoderUtil.isResolutionAndFpsSupported(1280, 720, 120) ||
+                    com.example.util.VideoEncoderUtil.isResolutionAndFpsSupported(1920, 1080, 120))
+            if (supports240) add(240)
+            if (supports120) add(120)
+            if (is60Supported || isEmpty()) add(60)
+        }
+
         return CameraSensorCapability(
             cameraId = id,
             facing = facing,
@@ -724,6 +739,9 @@ class CameraCapabilityDetector(private val context: Context) {
             isVideoStabilizationSupported = isVideoStabSupported,
             isOisSupported = isOisSupported,
             targetFpsRanges = fpsRanges.toList(),
+            highSpeedVideoFpsRanges = highSpeedFpsRanges.toList(),
+            highSpeedVideoSizes = highSpeedVideoSizes.toList(),
+            supportedSlowMotionFps = slowMoFpsList,
             availableFocalLengths = availableFocalLengths,
             minimumFocusDistance = sensorMinFocusDist,
             sensorPhysicalSizeMm = sensorPhysSize,

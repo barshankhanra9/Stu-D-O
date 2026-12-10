@@ -110,6 +110,8 @@ fun CameraTopBar(
     onCycleVideoAspectRatio: (() -> Unit)? = null,
     onToggleAudio: (() -> Unit)? = null,
     onToggleVideoStabilization: (() -> Unit)? = null,
+    onSelectSlowMotionFps: ((Int) -> Unit)? = null,
+    onCycleSlowMotionFps: (() -> Unit)? = null,
     onOpenGallery: () -> Unit = {},
     onOpenFiles: () -> Unit = {},
     onTriggerHaptic: () -> Unit = {},
@@ -131,134 +133,189 @@ fun CameraTopBar(
         )
     }
 
-    val nonEssentialAlpha by animateFloatAsState(
-        targetValue = if (uiState.isRecordingVideo) 0.30f else 1.0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "top_non_essential_alpha"
-    )
+        val nonEssentialAlpha by animateFloatAsState(
+            targetValue = if (uiState.isRecordingVideo || uiState.isTimelapseRecording || uiState.isPanoramaCapturing) 0.30f else 1.0f,
+            animationSpec = tween(durationMillis = 220),
+            label = "top_non_essential_alpha"
+        )
 
-    val leftTopTint by animateColorAsState(
-        targetValue = when {
-            uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedTop
-            uiState.isRecordingVideo -> LiquidGlassTints.recordingTop
-            else -> LiquidGlassSurfaceFill
-        },
-        animationSpec = tween(durationMillis = 240),
-        label = "left_capsule_top_tint"
-    )
-    val leftBottomTint by animateColorAsState(
-        targetValue = when {
-            uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedBottom
-            uiState.isRecordingVideo -> LiquidGlassTints.recordingBottom
-            else -> GlassObsidianBottom.copy(alpha = 0.54f)
-        },
-        animationSpec = tween(durationMillis = 240),
-        label = "left_capsule_bottom_tint"
-    )
+        val isAnyActiveRecording = uiState.isRecordingVideo || uiState.isTimelapseRecording
+        val leftTopTint by animateColorAsState(
+            targetValue = when {
+                uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedTop
+                isAnyActiveRecording -> LiquidGlassTints.recordingTop
+                else -> LiquidGlassSurfaceFill
+            },
+            animationSpec = tween(durationMillis = 240),
+            label = "left_capsule_top_tint"
+        )
+        val leftBottomTint by animateColorAsState(
+            targetValue = when {
+                uiState.isRecordingVideo && uiState.isRecordingPaused -> LiquidGlassTints.pausedBottom
+                isAnyActiveRecording -> LiquidGlassTints.recordingBottom
+                else -> GlassObsidianBottom.copy(alpha = 0.54f)
+            },
+            animationSpec = tween(durationMillis = 240),
+            label = "left_capsule_bottom_tint"
+        )
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Left Glass Capsule: STU•D•O Brand + Contextual Status / Recording Timer
-        val canImportFromBrand = !uiState.isRecordingVideo && !uiState.isCapturing
         Row(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .graphicsLayer {
-                    scaleX = brandPressScale
-                    scaleY = brandPressScale
-                }
-                .liquidGlassSurface(
-                    shape = RoundedCornerShape(22.dp),
-                    cornerRadius = 22.dp,
-                    topColor = leftTopTint,
-                    bottomColor = leftBottomTint,
-                    borderWidth = 1.dp,
-                    coolHighlightAlpha = if (uiState.isRecordingVideo) 0.44f else 0.28f,
-                    warmHighlightAlpha = 0.05f,
-                    specularSheenAlpha = 0.12f
-                )
-                .drawWithCache {
-                    val cr = CornerRadius(22.dp.toPx(), 22.dp.toPx())
-                    // Subtle diagonal internal glass reflection sweep
-                    val internalGlint = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.22f to Color.White.copy(alpha = 0.06f),
-                            0.36f to ChampagneGold.copy(alpha = 0.04f),
-                            0.55f to Color.Transparent
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width * 0.85f, size.height)
-                    )
-                    onDrawBehind {
-                        drawRoundRect(brush = internalGlint, cornerRadius = cr)
+            modifier = modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left Glass Capsule: STU•D•O Brand + Contextual Status / Recording Timer
+            val canImportFromBrand = !uiState.isRecordingVideo &&
+                !uiState.isCapturing &&
+                !uiState.isTimelapseRecording &&
+                !uiState.isPanoramaCapturing
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .graphicsLayer {
+                        scaleX = brandPressScale
+                        scaleY = brandPressScale
                     }
-                }
-                .pointerInput(canImportFromBrand) {
-                    detectTapGestures(
-                        onPress = {
-                            if (canImportFromBrand) {
-                                isBrandPressed = true
-                                try {
-                                    tryAwaitRelease()
-                                } finally {
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        cornerRadius = 22.dp,
+                        topColor = leftTopTint,
+                        bottomColor = leftBottomTint,
+                        borderWidth = 1.dp,
+                        coolHighlightAlpha = if (isAnyActiveRecording) 0.44f else 0.28f,
+                        warmHighlightAlpha = 0.05f,
+                        specularSheenAlpha = 0.12f
+                    )
+                    .drawWithCache {
+                        val cr = CornerRadius(22.dp.toPx(), 22.dp.toPx())
+                        // Subtle diagonal internal glass reflection sweep
+                        val internalGlint = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.22f to Color.White.copy(alpha = 0.06f),
+                                0.36f to ChampagneGold.copy(alpha = 0.04f),
+                                0.55f to Color.Transparent
+                            ),
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width * 0.85f, size.height)
+                        )
+                        onDrawBehind {
+                            drawRoundRect(brush = internalGlint, cornerRadius = cr)
+                        }
+                    }
+                    .pointerInput(canImportFromBrand) {
+                        detectTapGestures(
+                            onPress = {
+                                if (canImportFromBrand) {
+                                    isBrandPressed = true
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        isBrandPressed = false
+                                    }
+                                }
+                            },
+                            onLongPress = {
+                                if (canImportFromBrand) {
                                     isBrandPressed = false
+                                    onTriggerHaptic()
+                                    showSourceSelector = true
                                 }
                             }
-                        },
-                        onLongPress = {
-                            if (canImportFromBrand) {
-                                isBrandPressed = false
-                                onTriggerHaptic()
-                                showSourceSelector = true
-                            }
-                        }
+                        )
+                    }
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .semantics {
+                        contentDescription = "StuDO brand pill. Long press to open photo from Gallery or Files."
+                    }
+                    .testTag("top_left_brand_capsule"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (uiState.isRecordingVideo) {
+                    ActiveRecordingBadge(
+                        isPaused = uiState.isRecordingPaused,
+                        durationSeconds = uiState.recordingDurationSeconds
                     )
-                }
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 7.dp)
-                .semantics {
-                    contentDescription = "StuDO brand pill. Long press to open photo from Gallery or Files."
-                }
-                .testTag("top_left_brand_capsule"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (uiState.isRecordingVideo) {
-                ActiveRecordingBadge(
-                    isPaused = uiState.isRecordingPaused,
-                    durationSeconds = uiState.recordingDurationSeconds
-                )
-                Text(
-                    text = "STU•D•O",
-                    color = StuDOWhite.copy(alpha = 0.78f),
-                    fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.6.sp,
-                    modifier = Modifier.testTag("app_brand_text")
-                )
-            } else {
-                Text(
-                    text = "STU•D•O",
-                    color = StuDOWhite.copy(alpha = 0.96f),
-                    fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.2.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.testTag("app_brand_text")
-                )
+                    Text(
+                        text = if (uiState.cameraMode == CameraMode.SLOW_MOTION) {
+                            "${uiState.selectedSlowMotionFps}FPS"
+                        } else {
+                            "STU•D•O"
+                        },
+                        color = StuDOWhite.copy(alpha = 0.78f),
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.4.sp,
+                        modifier = Modifier.testTag("app_brand_text")
+                    )
+                } else if (uiState.isTimelapseRecording) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.testTag("top_timelapse_timer_badge")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(StuDORed)
+                        )
+                        Text(
+                            text = uiState.timelapseDurationReadout,
+                            color = StuDOWhite,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "STU•D•O",
+                        color = StuDOWhite.copy(alpha = 0.96f),
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 2.2.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag("app_brand_text")
+                    )
 
-                // Still-photo badges (PORTRAIT aperture, UHR, RAW/JPEG, HDR, SPEED) only appear in still modes, never in Video mode
-                if (uiState.cameraMode != CameraMode.VIDEO) {
+                    if (uiState.cameraMode == CameraMode.PANORAMA || uiState.cameraMode == CameraMode.TIMELAPSE) {
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassChipSurface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    cornerRadius = 8.dp,
+                                    isActive = true,
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.20f
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (uiState.cameraMode == CameraMode.PANORAMA) "PANO" else "${uiState.timelapseIntervalSeconds}S",
+                                color = ChampagneGold,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    // Still-photo badges (PORTRAIT aperture, UHR, RAW/JPEG, HDR, SPEED) only appear in standard still modes
+                    if (!uiState.isVideoSessionMode &&
+                        uiState.cameraMode != CameraMode.PANORAMA &&
+                        uiState.cameraMode != CameraMode.TIMELAPSE
+                    ) {
 
                 if (uiState.cameraMode == CameraMode.PORTRAIT) {
                     val fStopText = com.example.model.PortraitApertureFormatter.formatFStop(uiState.portraitBlurIntensity)
@@ -438,7 +495,137 @@ fun CameraTopBar(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (uiState.cameraMode == CameraMode.VIDEO) {
+            if (uiState.cameraMode == CameraMode.SLOW_MOTION) {
+                // High-speed framerate selector pill (240 / 120 FPS, or 60 FPS fallback)
+                val fpsOptions = uiState.supportedSlowMotionFps.ifEmpty { listOf(60) }
+                Row(
+                    modifier = Modifier
+                        .alpha(nonEssentialAlpha)
+                        .testTag("slow_mo_fps_pill"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    fpsOptions.forEach { fps ->
+                        val isSelected = uiState.selectedSlowMotionFps == fps
+                        val chipLabel = if (fps == 60 && uiState.isSlowMotionFallback60) {
+                            "60 FPS"
+                        } else {
+                            "${fps}FPS"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassChipSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    cornerRadius = 14.dp,
+                                    isActive = isSelected,
+                                    isEnabled = !uiState.isRecordingVideo,
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.22f
+                                )
+                                .liquidTactileClickable(
+                                    enabled = !uiState.isRecordingVideo && fpsOptions.size > 1,
+                                    onClick = {
+                                        if (onSelectSlowMotionFps != null) {
+                                            onSelectSlowMotionFps(fps)
+                                        } else {
+                                            onCycleSlowMotionFps?.invoke()
+                                        }
+                                    }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("slow_mo_fps_${fps}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = chipLabel,
+                                color = if (isSelected) ChampagneGold else StuDOWhite.copy(alpha = 0.86f),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // Microphone audio toggle button
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = !uiState.isAudioEnabled,
+                            accentColor = StuDORed
+                        )
+                        .liquidTactileClickable(
+                            onClick = { onToggleAudio?.invoke() }
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("slow_mo_mic_toggle_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isAudioEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                        contentDescription = if (uiState.isAudioEnabled) "Microphone Enabled" else "Microphone Muted",
+                        tint = if (uiState.isAudioEnabled) StuDOWhite.copy(alpha = 0.94f) else StuDORed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                // Torch Flash button
+                val torchActive = uiState.flashMode == FlashMode.TORCH
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = torchActive,
+                            isEnabled = uiState.isFlashAvailable,
+                            accentColor = ChampagneGold
+                        )
+                        .liquidTactileClickable(
+                            enabled = uiState.isFlashAvailable,
+                            onClick = onCycleFlash
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("slow_mo_torch_toggle_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Highlight,
+                        contentDescription = "Torch: ${if (torchActive) "On" else "Off"}",
+                        tint = if (torchActive) ChampagneGold else if (uiState.isFlashAvailable) StuDOSilver else StuDOSilverMuted.copy(alpha = 0.40f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                // Settings button
+                Box(
+                    modifier = Modifier
+                        .alpha(nonEssentialAlpha)
+                        .size(26.dp)
+                        .liquidGlassChipSurface(
+                            shape = CircleShape,
+                            cornerRadius = 13.dp,
+                            isActive = false,
+                            isEnabled = !uiState.isRecordingVideo
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isRecordingVideo,
+                            onClick = onOpenSettings
+                        )
+                        .testTag("top_settings_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Camera Settings",
+                        tint = StuDOSilver,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            } else if (uiState.cameraMode == CameraMode.VIDEO) {
                 // Video Quality & FPS Pill (e.g. "1080P · AUTO") - opens anchored Video Settings Panel
                 val qualityLabel = when (uiState.videoQuality) {
                     VideoQualityOption.QUALITY_2160P -> "4K"

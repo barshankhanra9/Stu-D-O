@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.NightsStay
@@ -79,12 +80,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.MediaItem
@@ -113,6 +116,9 @@ fun CameraBottomBar(
     onTogglePauseResume: (() -> Unit)? = null,
     onToggleAudio: (() -> Unit)? = null,
     onSelectLensPreset: ((com.example.model.CameraLensOption) -> Unit)? = null,
+    onShutterRelease: (() -> Unit)? = null,
+    onToggleMoreDrawer: () -> Unit = {},
+    onExitMoreMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
@@ -178,26 +184,42 @@ fun CameraBottomBar(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // PHOTO / PORTRAIT / NIGHT / PRO / VIDEO Mode Selector with Elastic Glass Droplet Physics
+            val isCaptureBusy = uiState.isRecordingVideo ||
+                uiState.isTimelapseRecording ||
+                uiState.isTimelapseEncoding ||
+                uiState.isPanoramaCapturing ||
+                uiState.isPanoramaStitching
+
+            // PHOTO / PORTRAIT / NIGHT / PRO / VIDEO / MORE Mode Selector with Elastic Glass Droplet Physics
             AnimatedVisibility(
-                visible = !uiState.isRecordingVideo,
+                visible = !isCaptureBusy,
                 enter = fadeIn(tween(200)) + expandVertically(),
                 exit = fadeOut(tween(180)) + shrinkVertically()
             ) {
                 ElasticModeSelector(
                     selectedMode = uiState.cameraMode,
-                    enabled = !uiState.isRecordingVideo && !uiState.isCapturing && !uiState.isNightCapturing,
+                    isMoreDrawerExpanded = uiState.isMoreDrawerExpanded,
+                    enabled = !isCaptureBusy && !uiState.isCapturing && !uiState.isNightCapturing,
                     onModeSelected = { targetMode ->
                         if (uiState.cameraMode != targetMode) {
                             haptic.tick()
                             onModeSelect(targetMode)
                         }
                     },
+                    onToggleMoreDrawer = {
+                        haptic.tick()
+                        onToggleMoreDrawer()
+                    },
+                    onExitMoreMode = {
+                        haptic.tick()
+                        onExitMoreMode()
+                    },
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
             }
 
-            if (uiState.cameraMode == CameraMode.VIDEO && uiState.isCameraReady && !uiState.isVideoRecordingSupported) {
+            val isVideoBasedMode = uiState.isVideoSessionMode
+            if (isVideoBasedMode && uiState.isCameraReady && !uiState.isVideoRecordingSupported) {
                 Text(
                     text = "Video recording unavailable on this sensor",
                     color = StuDOSilverMuted,
@@ -213,7 +235,7 @@ fun CameraBottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isRecording = uiState.isRecordingVideo
-                val isVideoMode = uiState.cameraMode == CameraMode.VIDEO
+                val isVideoMode = isVideoBasedMode
 
                 if (isRecording) {
                     // Left control during recording: Pause / Resume Button
@@ -274,13 +296,16 @@ fun CameraBottomBar(
                                 (uiState.lastCapturedUri != null && it.uri.lastPathSegment != null && it.uri.lastPathSegment == uiState.lastCapturedUri.lastPathSegment)
                         } ?: uiState.galleryItems.firstOrNull()
                             ?: uiState.lastCapturedUri?.let { uri ->
+                                val isLikelyVideo = isVideoMode ||
+                                    uiState.cameraMode == CameraMode.TIMELAPSE ||
+                                    uri.toString().contains("video")
                                 MediaItem(
                                     id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
                                     uri = uri,
-                                    isVideo = uiState.cameraMode == CameraMode.VIDEO || uri.toString().contains("video"),
-                                    displayName = if (uiState.cameraMode == CameraMode.VIDEO || uri.toString().contains("video")) "Video" else "Photo",
+                                    isVideo = isLikelyVideo,
+                                    displayName = if (isLikelyVideo) "Video" else "Photo",
                                     dateAdded = System.currentTimeMillis() / 1000,
-                                    mimeType = if (uiState.cameraMode == CameraMode.VIDEO || uri.toString().contains("video")) "video/mp4" else "image/jpeg",
+                                    mimeType = if (isLikelyVideo) "video/mp4" else "image/jpeg",
                                     sizeBytes = 0L,
                                     width = 0,
                                     height = 0,
@@ -336,7 +361,9 @@ fun CameraBottomBar(
                 val isVideoRecordingUnavailable = isVideoMode && !uiState.isVideoRecordingSupported
                 val isNightMode = uiState.cameraMode == CameraMode.NIGHT
                 val isNightCapturing = uiState.isNightCapturing
-                val isCaptureLocked = uiState.isCapturing || isNightCapturing
+                val isProcessingBusy = uiState.isTimelapseEncoding || uiState.isPanoramaStitching
+                val isActiveCaptureStoppable = isRecording || uiState.isTimelapseRecording || uiState.isPanoramaCapturing
+                val isCaptureLocked = uiState.isCapturing || isNightCapturing || isProcessingBusy
                 val isShutterDisabled = isVideoMode && (!uiState.isVideoRecordingSupported || !uiState.isCameraReady)
 
                 // Center: Physical Optical Liquid Glass Shutter / Video Stop Button
@@ -348,19 +375,29 @@ fun CameraBottomBar(
                             contentDescription = when {
                                 isVideoRecordingUnavailable -> "Video recording unavailable on this sensor"
                                 isRecording -> "Stop Recording"
+                                uiState.isPanoramaStitching -> "Stitching Panorama"
+                                uiState.isPanoramaCapturing -> "Stop Panorama"
+                                uiState.cameraMode == CameraMode.PANORAMA -> "Start Panorama"
+                                uiState.isTimelapseEncoding -> "Finalizing Timelapse"
+                                uiState.isTimelapseRecording -> "Stop Timelapse"
+                                uiState.cameraMode == CameraMode.TIMELAPSE -> "Start Timelapse"
                                 isVideoMode -> "Record Video"
                                 isNightCapturing -> "Night capture in progress"
                                 isNightMode -> "Capture Night Photo"
                                 else -> "Take Photo"
                             }
                         }
-                        .pointerInput(isCaptureLocked, isRecording, isVideoMode, isShutterDisabled) {
+                        .pointerInput(isCaptureLocked, isRecording, isVideoMode, isShutterDisabled, isActiveCaptureStoppable) {
                             detectTapGestures(
                                 onPress = {
                                     if (!isCaptureLocked && !isShutterDisabled) {
                                         isPressed = true
-                                        tryAwaitRelease()
-                                        isPressed = false
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            isPressed = false
+                                            onShutterRelease?.invoke()
+                                        }
                                     }
                                 },
                                 onTap = {
@@ -383,9 +420,12 @@ fun CameraBottomBar(
                 ) {
                     val ringAccent by animateColorAsState(
                         targetValue = when {
-                            isRecording -> StuDORed
+                            isRecording || uiState.isTimelapseRecording -> StuDORed
+                            uiState.isPanoramaCapturing || uiState.isPanoramaStitching || uiState.isTimelapseEncoding -> ChampagneGold
                             isNightCapturing || isNightMode -> ChampagneGold
-                            uiState.cameraMode == CameraMode.PORTRAIT || uiState.cameraMode == CameraMode.PRO -> ChampagneGold
+                            uiState.cameraMode == CameraMode.PORTRAIT ||
+                                uiState.cameraMode == CameraMode.PRO ||
+                                uiState.cameraMode.isMoreDrawerMode -> ChampagneGold
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.35f)
                             else -> Color.White
                         },
@@ -422,7 +462,7 @@ fun CameraBottomBar(
                                 radius = radius + pulseProgress * 12.dp.toPx(),
                                 style = Stroke(width = (1f - pulseProgress * 0.5f) * 2.4.dp.toPx())
                             )
-                        } else if (isRecording) {
+                        } else if (isRecording || uiState.isTimelapseRecording) {
                             val breathAlpha = (1f - recordingBreath) * 0.42f
                             drawCircle(
                                 color = StuDORed.copy(alpha = breathAlpha),
@@ -542,23 +582,25 @@ fun CameraBottomBar(
                         )
                     }
 
-                    // Glossy inner trigger element (morphs cleanly into rounded-square Stop during recording)
+                    // Glossy inner trigger element (morphs cleanly into rounded-square Stop during active capture)
                     val triggerCornerRadius by animateDpAsState(
-                        targetValue = if (isRecording) 9.dp else 34.dp,
+                        targetValue = if (isActiveCaptureStoppable) 9.dp else 34.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "trigger_corner_radius"
                     )
                     val triggerSize by animateDpAsState(
-                        targetValue = if (isRecording) 32.dp else 65.dp,
+                        targetValue = if (isActiveCaptureStoppable) 32.dp else 65.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "trigger_size"
                     )
+                    val isCrimsonTrigger = isVideoMode || uiState.cameraMode == CameraMode.TIMELAPSE
                     val triggerTopColor by animateColorAsState(
                         targetValue = when {
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.35f)
-                            isVideoMode -> Color(0xFFEA4C42)
+                            isCrimsonTrigger -> Color(0xFFEA4C42)
+                            uiState.isPanoramaCapturing -> ChampagneGold
                             isNightCapturing -> Color(0xFFF6DE9C)
-                            uiState.isCapturing -> StuDOSilverMuted
+                            uiState.isCapturing || isProcessingBusy -> StuDOSilverMuted
                             isNightMode -> Color(0xFFFFF8E8)
                             else -> Color(0xFFFFFFFF)
                         },
@@ -567,9 +609,10 @@ fun CameraBottomBar(
                     val triggerBottomColor by animateColorAsState(
                         targetValue = when {
                             isVideoRecordingUnavailable -> StuDOSilverMuted.copy(alpha = 0.28f)
-                            isVideoMode -> StuDORed
+                            isCrimsonTrigger -> StuDORed
+                            uiState.isPanoramaCapturing -> StuDOAmber
                             isNightCapturing -> ChampagneGold
-                            uiState.isCapturing -> StuDOSilverMuted.copy(alpha = 0.85f)
+                            uiState.isCapturing || isProcessingBusy -> StuDOSilverMuted.copy(alpha = 0.85f)
                             isNightMode -> Color(0xFFE7D39C)
                             else -> Color(0xFFD0D3DC)
                         },
@@ -590,7 +633,7 @@ fun CameraBottomBar(
                                 val cr = CornerRadius(triggerCornerRadius.toPx(), triggerCornerRadius.toPx())
                                 val innerSpecularRim = Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = if (isVideoMode) 0.34f else 0.65f),
+                                        Color.White.copy(alpha = if (isCrimsonTrigger) 0.34f else 0.65f),
                                         Color.Transparent,
                                         Color.Black.copy(alpha = 0.16f)
                                     )
@@ -615,7 +658,7 @@ fun CameraBottomBar(
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
-                            uiState.isCapturing -> {
+                            uiState.isCapturing || isProcessingBusy -> {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(28.dp),
                                     color = StuDOBlack,
@@ -669,7 +712,11 @@ fun CameraBottomBar(
                         uiState.hasBackCamera &&
                         !uiState.isCapturing &&
                         !uiState.isNightCapturing &&
-                        !uiState.isRecordingVideo
+                        !uiState.isRecordingVideo &&
+                        !uiState.isTimelapseRecording &&
+                        !uiState.isTimelapseEncoding &&
+                        !uiState.isPanoramaCapturing &&
+                        !uiState.isPanoramaStitching
                     Box(
                         modifier = Modifier
                             .size(56.dp)
@@ -705,26 +752,42 @@ fun CameraBottomBar(
 
 /**
  * Recessed Liquid Glass mode selector with elastic spring-physics droplet indicator
- * and faint luminous transition trail. Mode switches fire immediately on tap.
+ * and faint luminous transition trail, plus the expandable MORE mode slot.
  */
 @Composable
 private fun ElasticModeSelector(
     selectedMode: CameraMode,
+    isMoreDrawerExpanded: Boolean,
     enabled: Boolean,
     onModeSelected: (CameraMode) -> Unit,
+    onToggleMoreDrawer: () -> Unit,
+    onExitMoreMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val tabBounds = remember { mutableStateMapOf<CameraMode, Pair<Float, Float>>() }
-    var previousMode by remember { mutableStateOf(selectedMode) }
+    val tabBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val activeSlotKey = if (selectedMode.isMoreDrawerMode || isMoreDrawerExpanded) {
+        "MORE"
+    } else {
+        selectedMode.name
+    }
+    val activeSlotIndex = when (activeSlotKey) {
+        CameraMode.PHOTO.name -> 0
+        CameraMode.PORTRAIT.name -> 1
+        CameraMode.NIGHT.name -> 2
+        CameraMode.PRO.name -> 3
+        CameraMode.VIDEO.name -> 4
+        else -> 5
+    }
+    var previousSlotIndex by remember { mutableStateOf(activeSlotIndex) }
     var lastTapDirection by remember { mutableFloatStateOf(0f) }
 
-    if (previousMode != selectedMode) {
-        lastTapDirection = if (selectedMode.ordinal > previousMode.ordinal) 1f else -1f
-        previousMode = selectedMode
+    if (previousSlotIndex != activeSlotIndex) {
+        lastTapDirection = if (activeSlotIndex > previousSlotIndex) 1f else -1f
+        previousSlotIndex = activeSlotIndex
     }
 
-    val targetBounds = tabBounds[selectedMode]
+    val targetBounds = tabBounds[activeSlotKey]
     val targetStart = targetBounds?.first ?: 0f
     val targetWidth = targetBounds?.second ?: 0f
     val targetEnd = targetStart + targetWidth
@@ -749,7 +812,7 @@ private fun ElasticModeSelector(
         label = "elastic_mode_end"
     )
 
-    // Unified Champagne Gold highlight across PHOTO, PORTRAIT, NIGHT, PRO, and idle VIDEO
+    // Unified Champagne Gold highlight across PHOTO, PORTRAIT, NIGHT, PRO, VIDEO, and active MORE modes
     val activeAccent = ChampagneGold
 
     Box(
@@ -835,14 +898,15 @@ private fun ElasticModeSelector(
             horizontalArrangement = Arrangement.spacedBy(1.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CameraMode.values().forEach { mode ->
-                val isSelected = selectedMode == mode
+            CameraMode.primaryDockModes.forEach { mode ->
+                val isSelected = selectedMode == mode && !isMoreDrawerExpanded
                 val tag = when (mode) {
                     CameraMode.PHOTO -> "mode_photo_button"
                     CameraMode.PORTRAIT -> "mode_portrait_button"
                     CameraMode.NIGHT -> "mode_night_button"
                     CameraMode.PRO -> "mode_pro_button"
                     CameraMode.VIDEO -> "mode_video_button"
+                    else -> "mode_${mode.name.lowercase()}_button"
                 }
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) ChampagneGold else StuDOSilverMuted.copy(alpha = 0.80f),
@@ -860,7 +924,7 @@ private fun ElasticModeSelector(
                 Box(
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
-                            tabBounds[mode] = coords.positionInParent().x to coords.size.width.toFloat()
+                            tabBounds[mode.name] = coords.positionInParent().x to coords.size.width.toFloat()
                         }
                         .graphicsLayer {
                             scaleX = tabScale
@@ -874,7 +938,7 @@ private fun ElasticModeSelector(
                         ) {
                             onModeSelected(mode)
                         }
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                         .testTag(tag),
                     contentAlignment = Alignment.Center
                 ) {
@@ -883,11 +947,88 @@ private fun ElasticModeSelector(
                         color = textColor,
                         fontFamily = PlusJakartaSansFontFamily,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.7.sp,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.5.sp,
                         maxLines = 1,
                         softWrap = false
                     )
+                }
+            }
+
+            // 6th Slot: MORE drawer button or Active More Sub-Mode Champagne Gold Pill with X return button
+            val isSubModeActive = selectedMode.isMoreDrawerMode
+            val isMoreHighlighted = isSubModeActive || isMoreDrawerExpanded
+            val moreTextColor by animateColorAsState(
+                targetValue = if (isMoreHighlighted) ChampagneGold else StuDOSilverMuted.copy(alpha = 0.80f),
+                animationSpec = tween(160),
+                label = "mode_text_color_MORE"
+            )
+            val moreInteractionSource = remember { MutableInteractionSource() }
+            val isMorePressed by moreInteractionSource.collectIsPressedAsState()
+            val moreTabScale by animateFloatAsState(
+                targetValue = if (isMorePressed && enabled) 0.94f else 1.0f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                label = "mode_tab_scale_MORE"
+            )
+
+            Row(
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        tabBounds["MORE"] = coords.positionInParent().x to coords.size.width.toFloat()
+                    }
+                    .graphicsLayer {
+                        scaleX = moreTabScale
+                        scaleY = moreTabScale
+                    }
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(
+                        interactionSource = moreInteractionSource,
+                        indication = null,
+                        enabled = enabled
+                    ) {
+                        onToggleMoreDrawer()
+                    }
+                    .padding(
+                        start = 6.dp,
+                        end = if (isSubModeActive) 4.dp else 6.dp,
+                        top = 5.dp,
+                        bottom = 5.dp
+                    )
+                    .testTag("mode_more_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = if (isSubModeActive) selectedMode.displayName else stringResource(R.string.mode_more),
+                    color = moreTextColor,
+                    fontFamily = PlusJakartaSansFontFamily,
+                    fontWeight = if (isMoreHighlighted) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.5.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+
+                if (isSubModeActive) {
+                    val exitCd = stringResource(R.string.more_mode_exit_cd, selectedMode.displayName)
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(ChampagneGold.copy(alpha = 0.18f))
+                            .clickable(enabled = enabled) {
+                                onExitMoreMode()
+                            }
+                            .testTag("more_mode_exit_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = exitCd,
+                            tint = ChampagneGold,
+                            modifier = Modifier.size(10.dp)
+                        )
+                    }
                 }
             }
         }

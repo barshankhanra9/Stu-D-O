@@ -549,3 +549,135 @@ private fun DrawScope.drawThirdsOrQuadGrid(
         drawLine(color, Offset(pad, y), Offset(pad + innerW, y), strokeWidth)
     }
 }
+
+enum class MoreModeGlyph {
+    PANORAMA,
+    TIMELAPSE,
+    SLOW_MO,
+    COMING_SOON
+}
+
+/**
+ * Crisp 1.5dp-stroke optical glyphs for the 2x2 Liquid Glass MORE mode drawer.
+ */
+@Composable
+fun MoreModeGlyphIcon(
+    glyph: MoreModeGlyph,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    contentDescription: String? = null
+) {
+    val semModifier = if (contentDescription != null) {
+        modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        modifier
+    }
+
+    Canvas(modifier = semModifier.size(size)) {
+        val strokePx = 1.5.dp.toPx()
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val w = this.size.width
+        val h = this.size.height
+        val pad = strokePx * 0.9f
+        val left = pad
+        val top = pad
+        val right = w - pad
+        val bottom = h - pad
+        val uw = (right - left).coerceAtLeast(1f)
+        val uh = (bottom - top).coerceAtLeast(1f)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+
+        when (glyph) {
+            MoreModeGlyph.PANORAMA -> {
+                // Curved wide-sweep panoramic frame with horizon sweep cue
+                val path = Path().apply {
+                    moveTo(left, top + uh * 0.16f)
+                    quadraticTo(cx, top + uh * 0.34f, right, top + uh * 0.16f)
+                    lineTo(right, bottom - uh * 0.16f)
+                    quadraticTo(cx, bottom - uh * 0.34f, left, bottom - uh * 0.16f)
+                    close()
+                }
+                drawPath(path, tint, style = stroke)
+                drawLine(
+                    color = tint.copy(alpha = 0.7f),
+                    start = Offset(left + uw * 0.22f, cy),
+                    end = Offset(right - uw * 0.22f, cy),
+                    strokeWidth = strokePx * 0.85f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            MoreModeGlyph.TIMELAPSE -> {
+                // Partial interval sweep arc + center clock hand & tick marks
+                drawArc(
+                    color = tint,
+                    startAngle = -60f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(left + uw * 0.06f, top + uh * 0.06f),
+                    size = Size(uw * 0.88f, uh * 0.88f),
+                    style = stroke
+                )
+                // Arrowhead at end of arc
+                drawLine(
+                    tint,
+                    Offset(cx - uw * 0.14f, top + uh * 0.14f),
+                    Offset(cx + uw * 0.06f, top + uh * 0.07f),
+                    strokePx,
+                    StrokeCap.Round
+                )
+                drawLine(
+                    tint,
+                    Offset(cx - uw * 0.04f, top + uh * 0.26f),
+                    Offset(cx + uw * 0.06f, top + uh * 0.07f),
+                    strokePx,
+                    StrokeCap.Round
+                )
+                drawLine(tint, Offset(cx, cy), Offset(cx, cy - uh * 0.22f), strokePx, StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy), Offset(cx + uw * 0.18f, cy + uh * 0.10f), strokePx, StrokeCap.Round)
+                drawCircle(tint, radius = strokePx * 0.7f, center = Offset(cx, cy))
+            }
+
+            MoreModeGlyph.SLOW_MO -> {
+                // Trailing motion cadence rings + play/shutter droplet
+                drawArc(
+                    color = tint.copy(alpha = 0.45f),
+                    startAngle = 115f,
+                    sweepAngle = 130f,
+                    useCenter = false,
+                    topLeft = Offset(left, top + uh * 0.12f),
+                    size = Size(uw * 0.76f, uh * 0.76f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = uw * 0.34f,
+                    center = Offset(cx + uw * 0.10f, cy),
+                    style = stroke
+                )
+                val tri = Path().apply {
+                    moveTo(cx + uw * 0.02f, cy - uh * 0.14f)
+                    lineTo(cx + uw * 0.24f, cy)
+                    lineTo(cx + uw * 0.02f, cy + uh * 0.14f)
+                    close()
+                }
+                drawPath(tri, tint, style = stroke)
+            }
+
+            MoreModeGlyph.COMING_SOON -> {
+                // Four-point optical sparkle + concentric dashed orbital ring
+                drawCircle(
+                    color = tint.copy(alpha = 0.65f),
+                    radius = uw * 0.38f,
+                    center = Offset(cx, cy),
+                    style = stroke
+                )
+                drawLine(tint, Offset(cx, top + uh * 0.24f), Offset(cx, bottom - uh * 0.24f), strokePx, StrokeCap.Round)
+                drawLine(tint, Offset(left + uw * 0.24f, cy), Offset(right - uw * 0.24f, cy), strokePx, StrokeCap.Round)
+            }
+        }
+    }
+}
+

@@ -134,6 +134,142 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
     private var mediaSound: MediaActionSound? = null
     private var developerTapCount = 0
+    private var frameSnapshotProvider: (() -> android.graphics.Bitmap?)? = null
+
+    private val modeControllerHost = object : com.example.mode.ModeControllerHost {
+        override val appContext: Context
+            get() = this@CameraViewModel.appContext
+
+        override val scope: kotlinx.coroutines.CoroutineScope
+            get() = viewModelScope
+
+        override val currentUiState: CameraUiState
+            get() = _uiState.value
+
+        override fun updateUiState(transform: (CameraUiState) -> CameraUiState) {
+            _uiState.update(transform)
+        }
+
+        override fun getActiveCapability(): CameraSensorCapability? {
+            val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
+            return getActiveLensCapability(isFront)
+        }
+
+        override fun getActiveCameraControl(): CameraControl? = activeCameraControl
+
+        override fun getActiveCameraInfo(): CameraInfo? = activeCameraInfo
+
+        override fun dispatchStandardPhotoCapture(mediaCaptureManager: MediaCaptureManager) {
+            dispatchPhotoCapture(mediaCaptureManager)
+        }
+
+        override fun startVideoSessionRecording(
+            mediaCaptureManager: MediaCaptureManager,
+            filenamePrefix: String
+        ) {
+            startVideoRecording(mediaCaptureManager, filenamePrefix)
+        }
+
+        override fun stopVideoSessionRecording() {
+            stopVideoRecording()
+        }
+
+        override fun applyProSettingsToCamera() {
+            applyProSettingsToPreview()
+        }
+
+        override fun clearProSettingsFromCamera() {
+            clearProSettingsFromPreview()
+        }
+
+        override fun applyVideoSettingsToCamera() {
+            this@CameraViewModel.applyVideoSettingsToCamera()
+        }
+
+        override fun captureLatestFrameBitmap(): android.graphics.Bitmap? {
+            return try {
+                frameSnapshotProvider?.invoke()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        override fun onExternalMediaSaved(
+            uri: Uri,
+            isVideo: Boolean,
+            displayName: String,
+            message: String
+        ) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (isVideo) {
+                    try {
+                        VideoThumbnailUtil.loadThumbnail(appContext, uri)
+                    } catch (_: Throwable) {}
+                }
+                var allMedia = mediaCaptureManager.getAllMedia()
+                val matchesUri = { item: MediaItem ->
+                    item.uri == uri ||
+                        (item.uri.lastPathSegment != null && item.uri.lastPathSegment == uri.lastPathSegment)
+                }
+                if (allMedia.none(matchesUri)) {
+                    delay(150L)
+                    allMedia = mediaCaptureManager.getAllMedia()
+                }
+                val finalMedia = if (allMedia.none(matchesUri) && uri != Uri.EMPTY) {
+                    listOf(
+                        MediaItem(
+                            id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                            uri = uri,
+                            isVideo = isVideo,
+                            displayName = displayName,
+                            dateAdded = System.currentTimeMillis() / 1000,
+                            mimeType = if (isVideo) "video/mp4" else "image/jpeg",
+                            sizeBytes = 0L,
+                            width = 0,
+                            height = 0,
+                            durationMs = 0L
+                        )
+                    ) + allMedia
+                } else {
+                    allMedia
+                }
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            lastCapturedUri = uri,
+                            galleryItems = finalMedia,
+                            galleryMediaRevision = it.galleryMediaRevision + 1L,
+                            shutterFlashTrigger = System.currentTimeMillis(),
+                            userMessage = message
+                        )
+                    }
+                }
+            }
+        }
+
+        override fun triggerHaptic() {
+            triggerHapticFeedback()
+        }
+
+        override fun playShutterSound() {
+            if (_uiState.value.isShutterSoundEnabled) {
+                try {
+                    if (mediaSound == null) mediaSound = MediaActionSound()
+                    mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                } catch (_: Exception) {}
+            }
+        }
+
+        override fun showUserMessage(message: String) {
+            _uiState.update { it.copy(userMessage = message) }
+        }
+    }
+
+    private val modeRegistry = com.example.mode.CameraModeRegistry(modeControllerHost)
+
+    fun setFrameSnapshotProvider(provider: (() -> android.graphics.Bitmap?)?) {
+        frameSnapshotProvider = provider
+    }
 
     init {
         val savedOemMode = preferencesRepo.getOemEnhancementMode()
@@ -415,7 +551,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 maxExposureIndex = expRange.upper,
                 exposureStep = expStep,
                 exposureIndex = currentExpIndex,
-                isVideoRecordingSupported = if (_uiState.value.cameraMode == CameraMode.VIDEO) {
+                isVideoRecordingSupported = if (_uiState.value.isVideoSessionMode) {
                     (videoCapture != null)
                 } else {
                     it.isVideoRecordingSupported
@@ -428,11 +564,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             imageCapture = imageCapture
         )
         refreshLensCapabilities()
-        if (_uiState.value.cameraMode == CameraMode.PRO) {
-            applyProSettingsToPreview()
-        } else if (_uiState.value.cameraMode == CameraMode.VIDEO) {
-            applyVideoSettingsToCamera()
-        }
+        val boundCapability = getActiveLensCapability(updatedState.lensFacing == CameraSelector.LENS_FACING_FRONT)
+        val bindContext = com.example.mode.CameraBindContext(
+            camera = camera,
+            cameraProvider = cameraProvider,
+            cameraControl = camera.cameraControl,
+            cameraInfo = camera.cameraInfo,
+            imageCapture = imageCapture,
+            videoCapture = videoCapture,
+            uiState = _uiState.value,
+            activeCapability = boundCapability
+        )
+        modeRegistry.getController(_uiState.value.cameraMode).bindUseCases(bindContext)
     }
 
     internal fun applyBoundFlashCapabilities(
@@ -533,10 +676,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val effectiveFocalMm = resolveEffectiveFocalLengthMm(cap.primaryFocalLengthMm)
                 val effectiveFocalText = com.example.util.CameraMetadataUtil.formatFocalLengthMm(effectiveFocalMm)
 
-                val isVideoActiveWithCapture = _uiState.value.cameraMode == CameraMode.VIDEO &&
+                val isVideoActiveWithCapture = _uiState.value.isVideoSessionMode &&
                     activeCamera != null &&
                     activeVideoCapture != null
-                val isVideoBoundWithoutCapture = _uiState.value.cameraMode == CameraMode.VIDEO &&
+                val isVideoBoundWithoutCapture = _uiState.value.isVideoSessionMode &&
                     activeCamera != null &&
                     activeVideoCapture == null
 
@@ -567,6 +710,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     currentSettings = currentPro,
                     newCapabilities = cap.proCapabilities
                 )
+
+                val supportedSlowMo = cap.supportedSlowMotionFps.ifEmpty { listOf(60) }
+                val hasSlowMoHighSpeed = supportedSlowMo.any { it >= 120 }
+                val currentSlowMo = _uiState.value.selectedSlowMotionFps
+                val resolvedSlowMo = if (supportedSlowMo.contains(currentSlowMo)) {
+                    currentSlowMo
+                } else {
+                    supportedSlowMo.firstOrNull() ?: 60
+                }
 
                 _uiState.update {
                     it.copy(
@@ -600,7 +752,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         activeFocalLengthMm = effectiveFocalMm,
                         activeFocalLengthText = effectiveFocalText,
                         isPortraitHardwareDepthSupported = isHwDepthSupported,
-                        portraitDepthSource = effectiveDepthSource
+                        portraitDepthSource = effectiveDepthSource,
+                        supportedSlowMotionFps = supportedSlowMo,
+                        selectedSlowMotionFps = resolvedSlowMo,
+                        isSlowMotionFallback60 = !hasSlowMoHighSpeed
                     )
                 }
                 if (reconciledPro != currentPro && _uiState.value.cameraMode == CameraMode.PRO) {
@@ -716,19 +871,91 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         setVideoAspectRatio(nextRatio)
     }
 
+    fun toggleMoreDrawer() {
+        val state = _uiState.value
+        if (state.isRecordingVideo ||
+            state.isNightCapturing ||
+            state.isTimelapseRecording ||
+            state.isTimelapseEncoding ||
+            state.isPanoramaCapturing ||
+            state.isPanoramaStitching
+        ) {
+            return
+        }
+        triggerHapticFeedback()
+        _uiState.update { cur ->
+            val opening = !cur.isMoreDrawerExpanded
+            cur.copy(
+                isMoreDrawerExpanded = opening,
+                activeCameraPanel = if (opening) com.example.model.ActiveCameraPanel.NONE else cur.activeCameraPanel,
+                isFilterSelectorOpen = if (opening) false else cur.isFilterSelectorOpen,
+                isQuickSettingsOpen = if (opening) false else cur.isQuickSettingsOpen,
+                isVideoSettingsPanelOpen = if (opening) false else cur.isVideoSettingsPanelOpen,
+                activeProTab = if (opening) com.example.model.ProControlTab.NONE else cur.activeProTab,
+                activeProAssistPopover = if (opening) com.example.model.ProAssistPopover.NONE else cur.activeProAssistPopover
+            )
+        }
+    }
+
+    fun closeMoreDrawer() {
+        if (_uiState.value.isMoreDrawerExpanded) {
+            _uiState.update { it.copy(isMoreDrawerExpanded = false) }
+        }
+    }
+
+    fun exitMoreSubMode() {
+        closeMoreDrawer()
+        setCameraMode(CameraMode.PHOTO)
+    }
+
+    fun setTimelapseIntervalSeconds(seconds: Int) {
+        val state = _uiState.value
+        if (state.isTimelapseRecording || state.isTimelapseEncoding) return
+        if (seconds !in com.example.mode.TimelapseModeController.INTERVAL_OPTIONS_SECONDS) return
+        triggerHapticFeedback()
+        _uiState.update { it.copy(timelapseIntervalSeconds = seconds) }
+    }
+
+    fun setSlowMotionFps(fps: Int) {
+        val state = _uiState.value
+        if (state.isRecordingVideo) return
+        triggerHapticFeedback()
+        modeRegistry.slowMotionController.applySelectedFramerate(fps)
+    }
+
+    fun cycleSlowMotionFps() {
+        val state = _uiState.value
+        if (state.isRecordingVideo) return
+        val options = state.supportedSlowMotionFps.ifEmpty { listOf(60) }
+        if (options.size <= 1) return
+        val curIdx = options.indexOf(state.selectedSlowMotionFps).let { if (it < 0) 0 else it }
+        val nextFps = options[(curIdx + 1) % options.size]
+        setSlowMotionFps(nextFps)
+    }
+
     fun setCameraMode(mode: CameraMode) {
-        if (_uiState.value.isNightCapturing) return
-        val currentMode = _uiState.value.cameraMode
+        val curState = _uiState.value
+        if (curState.isNightCapturing ||
+            curState.isTimelapseRecording ||
+            curState.isTimelapseEncoding ||
+            curState.isPanoramaCapturing ||
+            curState.isPanoramaStitching
+        ) {
+            return
+        }
+        val currentMode = curState.cameraMode
         if (currentMode != mode) {
             dismissScreenFlash()
-            if (_uiState.value.isRecordingVideo) {
-                stopVideoRecording()
-            }
+            modeRegistry.getController(currentMode).release()
             val wasPortrait = (currentMode == CameraMode.PORTRAIT)
             val enteringPortrait = (mode == CameraMode.PORTRAIT)
             val wasNight = (currentMode == CameraMode.NIGHT)
             val enteringNight = (mode == CameraMode.NIGHT)
-            val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
+            val wasSlowMo = (currentMode == CameraMode.SLOW_MOTION)
+            val enteringSlowMo = (mode == CameraMode.SLOW_MOTION)
+            val wasVideoSession = (currentMode == CameraMode.VIDEO || currentMode == CameraMode.SLOW_MOTION)
+            val enteringVideoSession = (mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MOTION)
+            val isFront = (curState.lensFacing == CameraSelector.LENS_FACING_FRONT)
             val cap = getActiveLensCapability(isFront)
             val videoSupportedForLens = cap?.isVideoRecordingSupported ?: true
 
@@ -744,12 +971,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val updatedState = _uiState.updateAndGet {
-                val switchingVideo = (it.cameraMode == CameraMode.VIDEO) != (mode == CameraMode.VIDEO)
+                val switchingVideoSession = wasVideoSession != enteringVideoSession
+                val switchingSlowMo = wasSlowMo != enteringSlowMo
                 val switchingPortrait = wasPortrait != enteringPortrait
                 val switchingNight = wasNight != enteringNight
                 it.copy(
                     cameraMode = mode,
-                    isCameraReady = if (switchingVideo || switchingPortrait || switchingNight) false else it.isCameraReady,
+                    isMoreDrawerExpanded = false,
+                    isCameraReady = if (switchingVideoSession || switchingSlowMo || switchingPortrait || switchingNight) false else it.isCameraReady,
                     activeCameraPanel = com.example.model.ActiveCameraPanel.NONE,
                     isFilterSelectorOpen = false,
                     isQuickSettingsOpen = false,
@@ -759,7 +988,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     isFocusPeakingEnabled = if (mode == CameraMode.PRO) it.isFocusPeakingEnabled else false,
                     isZebraStripesEnabled = if (mode == CameraMode.PRO) it.isZebraStripesEnabled else false,
                     showExposureSlider = false,
-                    isVideoRecordingSupported = if (mode == CameraMode.VIDEO) videoSupportedForLens else it.isVideoRecordingSupported,
+                    isVideoRecordingSupported = if (enteringVideoSession) videoSupportedForLens else it.isVideoRecordingSupported,
                     isPortraitSubjectDetected = if (enteringPortrait) it.isPortraitSubjectDetected else false,
                     portraitSubjectCount = if (enteringPortrait) it.portraitSubjectCount else 0,
                     isPortraitLiveBlurPausedByWatchdog = if (enteringPortrait) it.isPortraitLiveBlurPausedByWatchdog else false,
@@ -773,7 +1002,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (enteringNight) {
                 recomputeNightDurationEstimate()
             }
-            if (mode == CameraMode.VIDEO) {
+            if (enteringVideoSession) {
                 _histogramBins.value = emptyList()
                 _histogramData.value = com.example.model.HistogramData.Empty
             }
@@ -782,9 +1011,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (mode == CameraMode.PRO) {
                 applyProSettingsToPreview()
-            } else {
+            } else if (mode != CameraMode.SLOW_MOTION) {
                 clearProSettingsFromPreview()
             }
+        } else if (curState.isMoreDrawerExpanded) {
+            _uiState.update { it.copy(isMoreDrawerExpanded = false) }
         }
     }
 
@@ -887,7 +1118,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun shouldUseScreenFlashForCapture(state: CameraUiState = _uiState.value): Boolean {
         return !state.isFlashAvailable &&
             state.isScreenFlashAvailable &&
-            state.cameraMode != CameraMode.VIDEO &&
+            !state.isVideoSessionMode &&
             (state.screenFlashMode == ScreenFlashMode.ON ||
                 (state.screenFlashMode == ScreenFlashMode.AUTO && state.isScreenFlashLowLightDetected))
     }
@@ -944,7 +1175,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!_uiState.value.isScreenFlashAvailable ||
             _uiState.value.isFlashAvailable ||
-            _uiState.value.cameraMode == CameraMode.VIDEO
+            _uiState.value.isVideoSessionMode
         ) {
             try {
                 listener.onCompleted()
@@ -1016,7 +1247,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (current.isScreenFlashAvailable && current.cameraMode != CameraMode.VIDEO) {
+        if (current.isScreenFlashAvailable && !current.isVideoSessionMode) {
             val nextScreenMode = when (current.screenFlashMode) {
                 ScreenFlashMode.OFF -> ScreenFlashMode.AUTO
                 ScreenFlashMode.AUTO -> ScreenFlashMode.ON
@@ -1199,27 +1430,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onShutterTrigger(mediaCaptureManager: MediaCaptureManager) {
-        if (_uiState.value.cameraMode == CameraMode.VIDEO) {
-            if (!_uiState.value.isVideoRecordingSupported) {
-                _uiState.update { it.copy(userMessage = "Video recording is unavailable on this sensor") }
+        if (_uiState.value.isMoreDrawerExpanded) {
+            _uiState.update { it.copy(isMoreDrawerExpanded = false) }
+        }
+        val state = _uiState.value
+        val currentMode = state.cameraMode
+        val usesCaptureTimer = currentMode == CameraMode.PHOTO ||
+            currentMode == CameraMode.PORTRAIT ||
+            currentMode == CameraMode.NIGHT ||
+            currentMode == CameraMode.PRO
+
+        if (usesCaptureTimer) {
+            val timer = state.selectedTimer
+            val timerSeconds = timer.effectiveSeconds(state.customTimerSeconds)
+            if (timer != CaptureTimer.OFF && timerSeconds > 0) {
+                startCountdownCapture(timerSeconds, mediaCaptureManager)
                 return
             }
-            if (_uiState.value.isRecordingVideo) {
-                stopVideoRecording()
-            } else {
-                startVideoRecording(mediaCaptureManager)
-            }
-            return
         }
 
-        // Photo Mode: check timer
-        val timer = _uiState.value.selectedTimer
-        val timerSeconds = timer.effectiveSeconds(_uiState.value.customTimerSeconds)
-        if (timer != CaptureTimer.OFF && timerSeconds > 0) {
-            startCountdownCapture(timerSeconds, mediaCaptureManager)
-        } else {
-            dispatchPhotoCapture(mediaCaptureManager)
-        }
+        val captureContext = com.example.mode.CameraCaptureContext(
+            mediaCaptureManager = mediaCaptureManager,
+            uiState = _uiState.value
+        )
+        modeRegistry.getController(currentMode).onShutterClick(captureContext)
+    }
+
+    fun onShutterRelease() {
+        modeRegistry.getController(_uiState.value.cameraMode).onShutterRelease()
     }
 
     fun cancelCountdown() {
@@ -1243,7 +1481,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 delay(1000)
             }
             _uiState.update { it.copy(countdownSecondsLeft = null) }
-            dispatchPhotoCapture(mediaCaptureManager)
+            val captureContext = com.example.mode.CameraCaptureContext(
+                mediaCaptureManager = mediaCaptureManager,
+                uiState = _uiState.value
+            )
+            modeRegistry.getController(_uiState.value.cameraMode).onShutterClick(captureContext)
         }
     }
 
@@ -1945,7 +2187,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun startVideoRecording(mediaCaptureManager: MediaCaptureManager) {
+    fun startVideoRecording(
+        mediaCaptureManager: MediaCaptureManager,
+        filenamePrefix: String = "StuDO_VID_"
+    ) {
         val videoCapture = activeVideoCapture
         if (videoCapture == null) {
             _uiState.update { it.copy(userMessage = "Video recording unavailable on this camera or emulator") }
@@ -1964,6 +2209,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             activeRecording = mediaCaptureManager.startVideoRecording(
                 videoCapture = videoCapture,
                 isAudioEnabled = _uiState.value.isAudioEnabled,
+                filenamePrefix = filenamePrefix,
                 onEvent = { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> {
@@ -2003,6 +2249,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             }
                             if (!event.hasError()) {
                                 val uri = event.outputResults.outputUri
+                                val savedMsg = if (_uiState.value.cameraMode == CameraMode.SLOW_MOTION) {
+                                    "Slow-mo video (${_uiState.value.selectedSlowMotionFps} FPS) saved"
+                                } else {
+                                    "Video saved to gallery"
+                                }
                                 viewModelScope.launch(Dispatchers.IO) {
                                     // 1. Immediately decode and pre-warm thumbnail cache from the saved video URI
                                     try {
@@ -2026,7 +2277,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                                 id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
                                                 uri = uri,
                                                 isVideo = true,
-                                                displayName = "VID_${System.currentTimeMillis()}.mp4",
+                                                displayName = "${filenamePrefix}${System.currentTimeMillis()}.mp4",
                                                 dateAdded = System.currentTimeMillis() / 1000,
                                                 mimeType = "video/mp4",
                                                 sizeBytes = 0L,
@@ -2044,7 +2295,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                             it.copy(
                                                 lastCapturedUri = uri,
                                                 galleryItems = finalMedia,
-                                                userMessage = "Video saved to gallery"
+                                                userMessage = savedMsg
                                             )
                                         }
                                     }
@@ -3241,7 +3492,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
     fun applyVideoSettingsToCamera() {
         val control = activeCameraControl ?: return
-        if (_uiState.value.cameraMode != CameraMode.VIDEO) return
+        if (!_uiState.value.isVideoSessionMode) return
 
         try {
             val c2Control = androidx.camera.camera2.interop.Camera2CameraControl.from(control)
@@ -3271,48 +3522,66 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // 3. Target Frame Rate Range
-            val fpsRanges = cap?.targetFpsRanges ?: emptyList()
-            when (_uiState.value.videoFps) {
-                VideoFpsOption.FPS_120 -> {
-                    val targetRange = fpsRanges.firstOrNull { it.lower >= 120 && it.upper >= 120 }
-                        ?: fpsRanges.firstOrNull { it.upper >= 120 }
-                        ?: android.util.Range(120, 120)
+            if (_uiState.value.cameraMode == CameraMode.SLOW_MOTION) {
+                val info = activeCameraInfo
+                val hsRange = if (info != null) {
+                    com.example.mode.SlowMotionModeController.resolveBestTargetFpsRange(
+                        info,
+                        _uiState.value.selectedSlowMotionFps
+                    )
+                } else {
+                    null
+                }
+                if (hsRange != null) {
                     builder.setCaptureRequestOption(
                         android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        targetRange
+                        hsRange
                     )
                 }
-                VideoFpsOption.FPS_60 -> {
-                    val targetRange = fpsRanges.firstOrNull { it.lower >= 60 && it.upper >= 60 }
-                        ?: fpsRanges.firstOrNull { it.upper >= 60 }
-                        ?: android.util.Range(30, 60)
-                    builder.setCaptureRequestOption(
-                        android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        targetRange
-                    )
-                }
-                VideoFpsOption.FPS_30 -> {
-                    val targetRange = fpsRanges.firstOrNull { it.lower == 30 && it.upper == 30 }
-                        ?: fpsRanges.firstOrNull { it.upper == 30 }
-                        ?: android.util.Range(30, 30)
-                    builder.setCaptureRequestOption(
-                        android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        targetRange
-                    )
-                }
-                VideoFpsOption.FPS_24 -> {
-                    val targetRange = fpsRanges.firstOrNull { it.lower == 24 && it.upper == 24 }
-                        ?: fpsRanges.firstOrNull { it.upper == 24 }
-                        ?: fpsRanges.firstOrNull { it.lower <= 24 && it.upper >= 24 }
-                    if (targetRange != null) {
+            } else {
+                val fpsRanges = cap?.targetFpsRanges ?: emptyList()
+                when (_uiState.value.videoFps) {
+                    VideoFpsOption.FPS_120 -> {
+                        val targetRange = fpsRanges.firstOrNull { it.lower >= 120 && it.upper >= 120 }
+                            ?: fpsRanges.firstOrNull { it.upper >= 120 }
+                            ?: android.util.Range(120, 120)
                         builder.setCaptureRequestOption(
                             android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                             targetRange
                         )
                     }
-                }
-                VideoFpsOption.FPS_AUTO -> {
-                    // Default AE range
+                    VideoFpsOption.FPS_60 -> {
+                        val targetRange = fpsRanges.firstOrNull { it.lower >= 60 && it.upper >= 60 }
+                            ?: fpsRanges.firstOrNull { it.upper >= 60 }
+                            ?: android.util.Range(30, 60)
+                        builder.setCaptureRequestOption(
+                            android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                            targetRange
+                        )
+                    }
+                    VideoFpsOption.FPS_30 -> {
+                        val targetRange = fpsRanges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                            ?: fpsRanges.firstOrNull { it.upper == 30 }
+                            ?: android.util.Range(30, 30)
+                        builder.setCaptureRequestOption(
+                            android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                            targetRange
+                        )
+                    }
+                    VideoFpsOption.FPS_24 -> {
+                        val targetRange = fpsRanges.firstOrNull { it.lower == 24 && it.upper == 24 }
+                            ?: fpsRanges.firstOrNull { it.upper == 24 }
+                            ?: fpsRanges.firstOrNull { it.lower <= 24 && it.upper >= 24 }
+                        if (targetRange != null) {
+                            builder.setCaptureRequestOption(
+                                android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                targetRange
+                            )
+                        }
+                    }
+                    VideoFpsOption.FPS_AUTO -> {
+                        // Default AE range
+                    }
                 }
             }
 
@@ -3894,6 +4163,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        frameSnapshotProvider = null
+        modeRegistry.releaseAll()
         dismissScreenFlash()
         focusResetJob?.cancel()
         recordingTimerJob?.cancel()

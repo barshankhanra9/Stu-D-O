@@ -11,6 +11,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,13 +79,16 @@ import com.example.ui.components.FloatingLiveHistogramOverlay
 import com.example.ui.components.LiveGlassBackdropHolder
 import com.example.ui.components.LocalLiveGlassBackdrop
 import com.example.ui.components.LocalStuDOHapticsEnabled
+import com.example.ui.components.MoreModeLiquidGlassDrawer
 import com.example.ui.components.NightControlsBar
+import com.example.ui.components.PanoramaHudOverlay
 import com.example.ui.components.PermissionScreen
 import com.example.ui.components.PhotoPreviewDialog
 import com.example.ui.components.PortraitBlurEditorDialog
 import com.example.ui.components.PortraitControlsBar
 import com.example.ui.components.ProControlsBar
 import com.example.ui.components.RecycleBinDialog
+import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
 import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.components.liquidGlassSurface
@@ -563,9 +567,11 @@ fun CameraScreen(
             val onToggleVideoStabilization = remember(viewModel) { { viewModel.toggleVideoStabilization() } }
 
             val onCaptureClick = remember(viewModel, mediaCaptureManager) { { viewModel.onShutterTrigger(mediaCaptureManager) } }
+            val onShutterRelease = remember(viewModel) { { viewModel.onShutterRelease() } }
             val onModeSelect = remember(viewModel, context, audioPermissionLauncher) {
                 { mode: CameraMode ->
-                    if (mode == CameraMode.VIDEO && viewModel.uiState.value.isAudioEnabled &&
+                    if ((mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MOTION) &&
+                        viewModel.uiState.value.isAudioEnabled &&
                         ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.RECORD_AUDIO
@@ -576,6 +582,10 @@ fun CameraScreen(
                     viewModel.setCameraMode(mode)
                 }
             }
+            val onToggleMoreDrawer = remember(viewModel) { { viewModel.toggleMoreDrawer() } }
+            val onExitMoreMode = remember(viewModel) { { viewModel.exitMoreSubMode() } }
+            val onSelectSlowMotionFps = remember(viewModel) { { fps: Int -> viewModel.setSlowMotionFps(fps) } }
+            val onCycleSlowMotionFps = remember(viewModel) { { viewModel.cycleSlowMotionFps() } }
             val onToggleLens = remember(viewModel) { { viewModel.toggleLens() } }
             val onZoomChange = remember(viewModel) { { zoom: Float -> viewModel.setZoomRatio(zoom) } }
             val onSelectLensPreset = remember(viewModel) {
@@ -653,6 +663,7 @@ fun CameraScreen(
                 onNightBindingChanged = onNightBindingChanged,
                 onExposureTelemetry = onExposureTelemetry,
                 onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider },
+                onFrameCaptureProviderReady = { provider -> viewModel.setFrameSnapshotProvider(provider) },
                 onHudBackdropBitmap = { bmp ->
                     liveGlassBackdropHolder.imageBitmap = bmp?.asImageBitmap()
                 }
@@ -690,10 +701,15 @@ fun CameraScreen(
                     )
                 }
 
-                // Outside-tap scrim: dismissing any open top drawer/panel or Pro slider without triggering tap-to-focus
+                BackHandler(enabled = uiState.isMoreDrawerExpanded) {
+                    viewModel.closeMoreDrawer()
+                }
+
+                // Outside-tap scrim: dismissing any open top drawer/panel, MORE drawer, or Pro slider without triggering tap-to-focus
                 if (uiState.activeCameraPanel != ActiveCameraPanel.NONE ||
                     uiState.activeProTab != ProControlTab.NONE ||
-                    uiState.activeProAssistPopover != com.example.model.ProAssistPopover.NONE
+                    uiState.activeProAssistPopover != com.example.model.ProAssistPopover.NONE ||
+                    uiState.isMoreDrawerExpanded
                 ) {
                     Box(
                         modifier = Modifier
@@ -701,6 +717,7 @@ fun CameraScreen(
                             .pointerInput(Unit) {
                                 detectTapGestures {
                                     onDismissActivePanel()
+                                    viewModel.closeMoreDrawer()
                                 }
                             }
                             .testTag("camera_panel_dismiss_scrim")
@@ -746,6 +763,8 @@ fun CameraScreen(
                     onCycleVideoAspectRatio = onCycleVideoAspectRatio,
                     onToggleAudio = onToggleAudio,
                     onToggleVideoStabilization = onToggleVideoStabilization,
+                    onSelectSlowMotionFps = onSelectSlowMotionFps,
+                    onCycleSlowMotionFps = onCycleSlowMotionFps,
                     onOpenGallery = onOpenGalleryPicker,
                     onOpenFiles = onOpenFilesPicker,
                     onTriggerHaptic = onTriggerHaptic,
@@ -874,6 +893,44 @@ fun CameraScreen(
                     )
                 }
 
+                // Panorama Central Liquid Glass Horizon Alignment Bar & Stitching Pill
+                AnimatedVisibility(
+                    visible = uiState.cameraMode == CameraMode.PANORAMA && !uiState.isMoreDrawerExpanded,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    PanoramaHudOverlay(uiState = uiState)
+                }
+
+                // Timelapse Floating Interval Selector & Elapsed -> Output Duration HUD
+                AnimatedVisibility(
+                    visible = uiState.cameraMode == CameraMode.TIMELAPSE && !uiState.isMoreDrawerExpanded,
+                    enter = slideInVertically { it / 2 } + fadeIn(tween(180)),
+                    exit = slideOutVertically { it / 2 } + fadeOut(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 200.dp)
+                ) {
+                    TimelapseHudOverlay(
+                        uiState = uiState,
+                        onSelectInterval = { viewModel.setTimelapseIntervalSeconds(it) }
+                    )
+                }
+
+                // Floating Morphing Frosted Liquid Glass "MORE" 2x2 Mode Drawer
+                MoreModeLiquidGlassDrawer(
+                    expanded = uiState.isMoreDrawerExpanded,
+                    activeMode = uiState.cameraMode,
+                    supportedSlowMotionFps = uiState.supportedSlowMotionFps,
+                    onSelectMode = onModeSelect,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 186.dp, start = 16.dp, end = 16.dp)
+                )
+
                 // Professional Bottom Control Bar (Mode selector, Shutter/Record, Zoom, Thumbnail)
                 CameraBottomBar(
                     uiState = uiState,
@@ -885,6 +942,9 @@ fun CameraScreen(
                     onTogglePauseResume = onTogglePauseResume,
                     onToggleAudio = onToggleAudio,
                     onSelectLensPreset = onSelectLensPreset,
+                    onShutterRelease = onShutterRelease,
+                    onToggleMoreDrawer = onToggleMoreDrawer,
+                    onExitMoreMode = onExitMoreMode,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
 

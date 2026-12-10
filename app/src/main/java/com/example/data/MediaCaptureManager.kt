@@ -639,10 +639,11 @@ class MediaCaptureManager(private val context: Context) {
     fun startVideoRecording(
         videoCapture: VideoCapture<*>,
         isAudioEnabled: Boolean = true,
+        filenamePrefix: String = "StuDO_VID_",
         onEvent: (VideoRecordEvent) -> Unit
     ): Recording {
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val fileName = "StuDO_VID_$timeStamp.mp4"
+        val fileName = "${filenamePrefix}$timeStamp.mp4"
 
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -884,5 +885,85 @@ class MediaCaptureManager(private val context: Context) {
             }
         } catch (_: Exception) {}
         return Triple(width, height, size)
+    }
+
+    fun saveBitmapToGallery(
+        bitmap: Bitmap,
+        filenamePrefix: String = "StuDO_PANO_",
+        quality: Int = 96
+    ): Uri? {
+        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val fileName = "${filenamePrefix}$timeStamp.jpg"
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.WIDTH, bitmap.width)
+            put(MediaStore.Images.Media.HEIGHT, bitmap.height)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StuDO")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    throw IllegalStateException("Bitmap JPEG compression failed")
+                }
+            } ?: throw IllegalStateException("Unable to open MediaStore output stream")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            }
+            uri
+        } catch (_: Throwable) {
+            deleteMedia(uri)
+            null
+        }
+    }
+
+    fun saveVideoFileToGallery(
+        sourceFile: java.io.File,
+        filenamePrefix: String = "StuDO_TL_",
+        durationMs: Long = 0L,
+        width: Int = 0,
+        height: Int = 0
+    ): Uri? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val fileName = "${filenamePrefix}$timeStamp.mp4"
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (width > 0) put(MediaStore.Video.Media.WIDTH, width)
+            if (height > 0) put(MediaStore.Video.Media.HEIGHT, height)
+            if (durationMs > 0L) put(MediaStore.Video.Media.DURATION, durationMs)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/StuDO")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, contentValues) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            } ?: throw IllegalStateException("Unable to open MediaStore video output stream")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            }
+            uri
+        } catch (_: Throwable) {
+            deleteMedia(uri)
+            null
+        }
     }
 }

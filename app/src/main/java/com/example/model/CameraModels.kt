@@ -9,12 +9,26 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 
-enum class CameraMode(val displayName: String) {
+enum class CameraMode(
+    val displayName: String,
+    val isMoreDrawerMode: Boolean = false
+) {
     PHOTO("PHOTO"),
     PORTRAIT("PORTRAIT"),
     NIGHT("NIGHT"),
     PRO("PRO"),
-    VIDEO("VIDEO")
+    VIDEO("VIDEO"),
+    PANORAMA("PANORAMA", isMoreDrawerMode = true),
+    TIMELAPSE("TIMELAPSE", isMoreDrawerMode = true),
+    SLOW_MOTION("SLOW-MO", isMoreDrawerMode = true);
+
+    companion object {
+        val primaryDockModes: List<CameraMode>
+            get() = listOf(PHOTO, PORTRAIT, NIGHT, PRO, VIDEO)
+
+        val moreDrawerModes: List<CameraMode>
+            get() = listOf(PANORAMA, TIMELAPSE, SLOW_MOTION)
+    }
 }
 
 enum class NightExposureMode(
@@ -1159,7 +1173,28 @@ data class CameraUiState(
     val nightEstimatedDurationSeconds: Float = 2.0f,
     val isNightCapturing: Boolean = false,
     val nightCaptureProgress: Float = 0f,
-    val nightCaptureStatusText: String = ""
+    val nightCaptureStatusText: String = "",
+    // Liquid Glass MORE Mode Drawer & Specialized Mode States
+    val isMoreDrawerExpanded: Boolean = false,
+    // Timelapse Mode State
+    val timelapseIntervalSeconds: Int = 2,
+    val isTimelapseRecording: Boolean = false,
+    val timelapseElapsedSeconds: Long = 0L,
+    val timelapseFramesCaptured: Int = 0,
+    val isTimelapseEncoding: Boolean = false,
+    // Slow-Motion Mode State
+    val supportedSlowMotionFps: List<Int> = listOf(60),
+    val selectedSlowMotionFps: Int = 60,
+    val isSlowMotionFallback60: Boolean = true,
+    // Panorama Mode State
+    val isPanoramaCapturing: Boolean = false,
+    val panoramaFramesCaptured: Int = 0,
+    val panoramaMaxFrames: Int = 10,
+    val panoramaYawDegrees: Float = 0f,
+    val panoramaTiltDegrees: Float = 0f,
+    val panoramaTargetStepDegrees: Float = 15f,
+    val isPanoramaStitching: Boolean = false,
+    val panoramaStatusText: String = ""
 ) {
     val effectiveTimerSeconds: Int
         get() = selectedTimer.effectiveSeconds(customTimerSeconds)
@@ -1180,6 +1215,29 @@ data class CameraUiState(
             } else {
                 String.format(java.util.Locale.US, "~%.1fs", roundedHalf)
             }
+        }
+
+    val isVideoSessionMode: Boolean
+        get() = cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MOTION
+
+    val timelapseOutputSeconds: Long
+        get() = (timelapseFramesCaptured / 30L)
+
+    val timelapseDurationReadout: String
+        get() {
+            val elMins = timelapseElapsedSeconds / 60L
+            val elSecs = timelapseElapsedSeconds % 60L
+            val outSec = timelapseOutputSeconds
+            val outMins = outSec / 60L
+            val outSecs = outSec % 60L
+            return String.format(
+                java.util.Locale.US,
+                "%02d:%02d → %02d:%02d",
+                elMins,
+                elSecs,
+                outMins,
+                outSecs
+            )
         }
 
     val isProFocusPeakingOverlayVisible: Boolean

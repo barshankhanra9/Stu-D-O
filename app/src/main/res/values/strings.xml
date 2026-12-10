@@ -66,4 +66,23 @@
     <string name="pro_assist_zebra_threshold">THRESHOLD (IRE)</string>
     <string name="pro_assist_overlay_cd">Pro visual assist overlay</string>
     <string name="pro_focus_fixed_lens">Fixed focus on this lens</string>
+    <string name="mode_more">MORE</string>
+    <string name="mode_panorama">PANORAMA</string>
+    <string name="mode_panorama_sub">WIDE SWEEP</string>
+    <string name="mode_timelapse">TIMELAPSE</string>
+    <string name="mode_timelapse_sub">INTERVAL</string>
+    <string name="mode_slow_mo">SLOW-MO</string>
+    <string name="mode_slow_mo_sub">120 / 240 FPS</string>
+    <string name="mode_coming_soon">COMING SOON</string>
+    <string name="mode_coming_soon_sub">IN STUDIO</string>
+    <string name="more_drawer_cd">More camera modes drawer</string>
+    <string name="more_mode_exit_cd">Exit %1$s mode</string>
+    <string name="panorama_stitching">Stitching Panorama…</string>
+    <string name="panorama_sweep_hint">Sweep steadily along horizon</string>
+    <string name="panorama_saved">Panorama saved to Gallery</string>
+    <string name="timelapse_interval_label">INTERVAL</string>
+    <string name="timelapse_saving">Finalizing Timelapse…</string>
+    <string name="timelapse_saved">Timelapse saved to Gallery</string>
+    <string name="slow_mo_fps_fallback_badge">60 FPS</string>
+    <string name="slow_mo_fps_pill_cd">Slow-motion frame rate %1$d FPS</string>
 </resources>

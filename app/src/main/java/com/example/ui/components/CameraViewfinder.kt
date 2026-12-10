@@ -125,6 +125,8 @@ private data class CameraCoreBindingConfig(
     val selectedCameraId: String? = null,
     val aspectRatio: CaptureAspectRatio,
     val isVideoMode: Boolean,
+    val isSlowMotionMode: Boolean = false,
+    val selectedSlowMotionFps: Int = 60,
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
     val capturePriority: CapturePriority?,
@@ -392,6 +394,7 @@ fun CameraViewfinder(
     proAssistFrameState: kotlinx.coroutines.flow.StateFlow<com.example.util.ProAssistOverlayFrame?>? = null,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {},
     onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
+    onFrameCaptureProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onHudBackdropBitmap: ((Bitmap?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -428,6 +431,7 @@ fun CameraViewfinder(
     val latestOnExposureTelemetry by rememberUpdatedState(onExposureTelemetry)
     val latestOnProAssistFrame by rememberUpdatedState(onProAssistFrame)
     val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
+    val latestOnFrameCaptureProviderReady by rememberUpdatedState(onFrameCaptureProviderReady)
     val latestOnHudBackdropBitmap by rememberUpdatedState(onHudBackdropBitmap)
 
     DisposableEffect(Unit) {
@@ -456,7 +460,35 @@ fun CameraViewfinder(
                 null
             }
         }
+        val frameCaptureProvider: () -> Bitmap? = {
+            try {
+                val pv = previewViewInstance
+                var tv: android.view.TextureView? = null
+                if (pv != null) {
+                    for (i in 0 until pv.childCount) {
+                        val child = pv.getChildAt(i)
+                        if (child is android.view.TextureView) {
+                            tv = child
+                            break
+                        }
+                    }
+                }
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    val maxEdge = 1280f
+                    val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
+                    val scale = minOf(1f, maxEdge / longest)
+                    val targetW = (tv.width * scale).toInt().coerceAtLeast(16)
+                    val targetH = (tv.height * scale).toInt().coerceAtLeast(16)
+                    tv.getBitmap(targetW, targetH)
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
         latestOnSnapshotProviderReady?.invoke(provider)
+        latestOnFrameCaptureProviderReady?.invoke(frameCaptureProvider)
         onDispose { }
     }
 
@@ -466,8 +498,11 @@ fun CameraViewfinder(
         uiState.isPortraitEditorOpen ||
         uiState.isRecycleBinOpen ||
         (uiState.isGalleryOpen && uiState.galleryItems.isNotEmpty())
-    val shouldPausePreview = isOverlayBlocking && !uiState.isRecordingVideo
-    val isVideoMode = uiState.cameraMode == CameraMode.VIDEO
+    val shouldPausePreview = isOverlayBlocking &&
+        !uiState.isRecordingVideo &&
+        !uiState.isTimelapseRecording &&
+        !uiState.isPanoramaCapturing
+    val isVideoMode = uiState.isVideoSessionMode
 
     val isLowRamDevice = remember(context) {
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
@@ -1345,17 +1380,20 @@ fun CameraViewfinder(
         // - Switching into or out of PORTRAIT triggers clean unbindAll() and lifecycle isolation
         // - Toggling HDR never unbinds CameraX
         // - Opening Settings/Overlays freezes camera rebinding so changes apply once upon close
+        val isSlowMotionMode = uiState.cameraMode == CameraMode.SLOW_MOTION
         val liveRequest = CameraBindingRequest(
             core = CameraCoreBindingConfig(
                 lensFacing = uiState.lensFacing,
                 selectedCameraId = if (uiState.lensFacing == CameraSelector.LENS_FACING_BACK) uiState.activeRearCameraId else null,
                 aspectRatio = activeAspectRatio,
                 isVideoMode = isVideoMode,
+                isSlowMotionMode = isSlowMotionMode,
+                selectedSlowMotionFps = if (isSlowMotionMode) uiState.selectedSlowMotionFps else 60,
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
                 capturePriority = if (!isVideoMode) uiState.capturePriority else null,
                 videoQuality = if (isVideoMode) uiState.videoQuality else null,
-                videoFps = if (isVideoMode) uiState.videoFps else null,
+                videoFps = if (isVideoMode && !isSlowMotionMode) uiState.videoFps else null,
                 videoCodec = if (isVideoMode) uiState.videoCodec else null,
                 isVideoStabilizationEnabled = if (isVideoMode) uiState.isVideoStabilizationEnabled else null,
                 targetCaptureSize = if (!isVideoMode) uiState.targetCaptureSize else null,
@@ -1519,6 +1557,8 @@ fun CameraViewfinder(
                 val sameRebindSession = staleUseCases.isNotEmpty() &&
                     prevConfig?.core?.viewfinderRebindKey == targetBindingRequest.core.viewfinderRebindKey &&
                     prevConfig.core.isVideoMode == targetBindingRequest.core.isVideoMode &&
+                    prevConfig.core.isSlowMotionMode == targetBindingRequest.core.isSlowMotionMode &&
+                    prevConfig.core.selectedSlowMotionFps == targetBindingRequest.core.selectedSlowMotionFps &&
                     prevConfig.core.isPortraitMode == targetBindingRequest.core.isPortraitMode &&
                     prevConfig.core.isNightMode == targetBindingRequest.core.isNightMode &&
                     prevConfig.core.lensFacing == targetBindingRequest.core.lensFacing &&
@@ -1546,6 +1586,8 @@ fun CameraViewfinder(
                         prevConfig.core.selectedCameraId != targetBindingRequest.core.selectedCameraId ||
                         prevConfig.core.viewfinderRebindKey != targetBindingRequest.core.viewfinderRebindKey ||
                         prevConfig.core.isVideoMode != targetBindingRequest.core.isVideoMode ||
+                        prevConfig.core.isSlowMotionMode != targetBindingRequest.core.isSlowMotionMode ||
+                        prevConfig.core.selectedSlowMotionFps != targetBindingRequest.core.selectedSlowMotionFps ||
                         prevConfig.core.isPortraitMode != targetBindingRequest.core.isPortraitMode ||
                         prevConfig.core.isNightMode != targetBindingRequest.core.isNightMode)
                 ) {
@@ -2091,14 +2133,20 @@ fun CameraViewfinder(
                             }
                         }
 
-                        // Stage 1: Primary probed Recorder + SdrScopedVideoOutput with user-configured quality/bitrate/EIS/FPS.
+                        // Stage 1: Primary probed Recorder + SdrScopedVideoOutput with user-configured quality/bitrate/EIS/FPS (or Slow-Motion high-speed profile).
                         val stage1Camera = if (encoderSupport.canEncodeVideo && supportedQualities.isNotEmpty()) {
                             tryBindVideoCandidate("stage1_primary") {
-                                val preferredQuality = when (targetBindingRequest.core.videoQuality ?: snapshotState.videoQuality) {
-                                    VideoQualityOption.QUALITY_2160P -> Quality.UHD
-                                    VideoQualityOption.QUALITY_1080P -> Quality.FHD
-                                    VideoQualityOption.QUALITY_720P -> Quality.HD
-                                    VideoQualityOption.QUALITY_480P -> Quality.SD
+                                val isSlowMo = targetBindingRequest.core.isSlowMotionMode
+                                val slowMoTargetFps = targetBindingRequest.core.selectedSlowMotionFps
+                                val preferredQuality = if (isSlowMo) {
+                                    if (slowMoTargetFps >= 240) Quality.HD else Quality.FHD
+                                } else {
+                                    when (targetBindingRequest.core.videoQuality ?: snapshotState.videoQuality) {
+                                        VideoQualityOption.QUALITY_2160P -> Quality.UHD
+                                        VideoQualityOption.QUALITY_1080P -> Quality.FHD
+                                        VideoQualityOption.QUALITY_720P -> Quality.HD
+                                        VideoQualityOption.QUALITY_480P -> Quality.SD
+                                    }
                                 }
                                 val prioritizedQualities = (listOf(preferredQuality) + supportedQualities).distinct().filter {
                                     supportedQualities.contains(it)
@@ -2115,12 +2163,16 @@ fun CameraViewfinder(
                                 val selectedCodec = targetBindingRequest.core.videoCodec ?: snapshotState.videoCodec
                                 val selectedEis = targetBindingRequest.core.isVideoStabilizationEnabled
                                     ?: snapshotState.isVideoStabilizationEnabled
-                                val nominalFps = when (selectedFps) {
-                                    VideoFpsOption.FPS_120 -> 120
-                                    VideoFpsOption.FPS_60 -> 60
-                                    VideoFpsOption.FPS_30 -> 30
-                                    VideoFpsOption.FPS_24 -> 24
-                                    VideoFpsOption.FPS_AUTO -> 30
+                                val nominalFps = if (isSlowMo) {
+                                    slowMoTargetFps
+                                } else {
+                                    when (selectedFps) {
+                                        VideoFpsOption.FPS_120 -> 120
+                                        VideoFpsOption.FPS_60 -> 60
+                                        VideoFpsOption.FPS_30 -> 30
+                                        VideoFpsOption.FPS_24 -> 24
+                                        VideoFpsOption.FPS_AUTO -> 30
+                                    }
                                 }
                                 val baseBitrate = com.example.util.VideoEncoderUtil.calculateNominalBitrate(qW, qH, nominalFps)
                                 val targetBitrate = if (selectedCodec == VideoCodecOption.HEVC) {
@@ -2152,12 +2204,61 @@ fun CameraViewfinder(
                                     .setDynamicRange(DynamicRange.SDR)
                                     .setTargetRotation(displayRotation)
                                     .setVideoStabilizationEnabled(selectedEis && stabilizationSupported)
-                                if (selectedFps != VideoFpsOption.FPS_AUTO) {
-                                    videoCaptureBuilder.setTargetFrameRate(
-                                        android.util.Range(selectedFps.fps, selectedFps.fps)
+
+                                val previewUseCase = if (isSlowMo) {
+                                    val hsRange = com.example.mode.SlowMotionModeController.resolveBestTargetFpsRange(
+                                        cameraInfo,
+                                        slowMoTargetFps
                                     )
+                                    if (hsRange != null) {
+                                        videoCaptureBuilder.setTargetFrameRate(hsRange)
+                                    } else {
+                                        videoCaptureBuilder.setTargetFrameRate(
+                                            android.util.Range(slowMoTargetFps, slowMoTargetFps)
+                                        )
+                                    }
+                                    val hsPreviewBuilder = Preview.Builder()
+                                        .setResolutionSelector(defaultAspectResolutionSelector)
+                                        .setTargetRotation(displayRotation)
+                                        .setDynamicRange(DynamicRange.SDR)
+                                    if (hsRange != null) {
+                                        @Suppress("UnsafeOptInUsageError")
+                                        androidx.camera.camera2.interop.Camera2Interop.Extender(hsPreviewBuilder)
+                                            .setCaptureRequestOption(
+                                                android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                                hsRange
+                                            )
+                                    }
+                                    attachActiveLensCaptureCallback(
+                                        previewBuilder = hsPreviewBuilder,
+                                        mainExecutor = mainExecutor,
+                                        session = session,
+                                        onFocalChanged = { focalMm, physicalId ->
+                                            if (!session.isDisposed.get()) {
+                                                latestOnActiveLensFocalLengthChanged(focalMm, physicalId)
+                                            }
+                                        },
+                                        onLowLightChanged = { isLowLight ->
+                                            if (!session.isDisposed.get()) {
+                                                latestOnLowLightChanged(isLowLight)
+                                            }
+                                        },
+                                        onExposureTelemetry = { exposureNs, iso ->
+                                            if (!session.isDisposed.get()) {
+                                                latestOnExposureTelemetry?.invoke(exposureNs, iso)
+                                            }
+                                        }
+                                    )
+                                    hsPreviewBuilder.build()
+                                } else {
+                                    if (selectedFps != VideoFpsOption.FPS_AUTO) {
+                                        videoCaptureBuilder.setTargetFrameRate(
+                                            android.util.Range(selectedFps.fps, selectedFps.fps)
+                                        )
+                                    }
+                                    buildPreviewUseCase()
                                 }
-                                buildPreviewUseCase() to videoCaptureBuilder.build()
+                                previewUseCase to videoCaptureBuilder.build()
                             }
                         } else {
                             null
