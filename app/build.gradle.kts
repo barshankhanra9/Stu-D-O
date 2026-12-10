@@ -21,9 +21,6 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    ndk {
-      abiFilters += listOf("arm64-v8a")
-    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -88,11 +85,12 @@ android {
     includeInBundle = true
   }
 
-  // ABI splits disabled in favor of defaultConfig.ndk.abiFilters = ["arm64-v8a"]
-  // to package arm64-v8a OpenCV Java/Kotlin native wrapper libraries cleanly without conflict.
   splits {
     abi {
-      isEnable = false
+      isEnable = true
+      reset()
+      include("arm64-v8a", "armeabi-v7a")
+      isUniversalApk = true
     }
   }
 }

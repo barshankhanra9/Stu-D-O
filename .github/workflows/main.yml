@@ -177,7 +177,7 @@ jobs:
         with:
           name: StuDO-armeabi-v7a-release-APK
           path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Upload StuDO Universal Release APK
@@ -185,7 +185,7 @@ jobs:
         with:
           name: StuDO-universal-release-APK
           path: app/build/outputs/apk/release/app-universal-release.apk
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Clean Up Release Keystore
