@@ -13,11 +13,13 @@ import android.view.ViewGroup
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.Quality
@@ -35,6 +37,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -86,6 +89,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.dual.DualCaptureGLSurfaceView
+import com.example.spotcolor.SpotColorGLSurfaceView
+import com.example.spotcolor.SpotColorSample
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassWarmAmberSpecular
 import com.example.model.CameraFilter
@@ -93,6 +99,7 @@ import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CaptureAspectRatio
 import com.example.model.CapturePriority
+import com.example.model.DualCaptureLayout
 import com.example.model.GridOption
 import com.example.model.PortraitCaptureTier
 import com.example.model.PortraitDepthSource
@@ -129,6 +136,9 @@ private data class CameraCoreBindingConfig(
     val selectedSlowMotionFps: Int = 60,
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
+    val isDualMode: Boolean = false,
+    val isSpotColorMode: Boolean = false,
+    val isSpotColorVideo: Boolean = false,
     val capturePriority: CapturePriority?,
     val videoQuality: VideoQualityOption?,
     val videoFps: VideoFpsOption?,
@@ -195,6 +205,7 @@ private class ViewfinderSessionHolder {
     var cameraProvider: ProcessCameraProvider? = null
     var boundCamera: androidx.camera.core.Camera? = null
     var boundPreview: Preview? = null
+    var boundSecondaryPreview: Preview? = null
     var boundImageCapture: ImageCapture? = null
     var boundVideoCapture: VideoCapture<*>? = null
     var boundImageAnalysis: ImageAnalysis? = null
@@ -224,7 +235,7 @@ private class ViewfinderSessionHolder {
     var isSurfaceProviderAttached: Boolean = false
 
     fun currentlyBoundUseCases(): List<androidx.camera.core.UseCase> {
-        return listOfNotNull(boundPreview, boundImageCapture, boundVideoCapture, boundImageAnalysis)
+        return listOfNotNull(boundPreview, boundSecondaryPreview, boundImageCapture, boundVideoCapture, boundImageAnalysis)
     }
 
     fun clearCameraStateObserver() {
@@ -396,6 +407,11 @@ fun CameraViewfinder(
     onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onFrameCaptureProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onHudBackdropBitmap: ((Bitmap?) -> Unit)? = null,
+    onDualCaptureGlReady: (DualCaptureGLSurfaceView?) -> Unit = {},
+    onDualCameraSupportChanged: (Boolean, String?) -> Unit = { _, _ -> },
+    onDualPipOffsetChanged: (Offset) -> Unit = {},
+    onSpotColorGlReady: (SpotColorGLSurfaceView?) -> Unit = {},
+    onSpotColorSampled: (SpotColorSample, Float, Float) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -403,6 +419,8 @@ fun CameraViewfinder(
 
     var previewViewInstance by remember { mutableStateOf<PreviewView?>(null) }
     var glPortraitViewInstance by remember { mutableStateOf<PortraitLiveBlurGLSurfaceView?>(null) }
+    var glDualViewInstance by remember { mutableStateOf<DualCaptureGLSurfaceView?>(null) }
+    var glSpotColorViewInstance by remember { mutableStateOf<SpotColorGLSurfaceView?>(null) }
     val session = remember { ViewfinderSessionHolder() }
     val shutterAlpha = remember { Animatable(0f) }
     var lensSwitchSnapshot by remember { mutableStateOf<Bitmap?>(null) }
@@ -433,6 +451,11 @@ fun CameraViewfinder(
     val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
     val latestOnFrameCaptureProviderReady by rememberUpdatedState(onFrameCaptureProviderReady)
     val latestOnHudBackdropBitmap by rememberUpdatedState(onHudBackdropBitmap)
+    val latestOnDualCaptureGlReady by rememberUpdatedState(onDualCaptureGlReady)
+    val latestOnDualCameraSupportChanged by rememberUpdatedState(onDualCameraSupportChanged)
+    val latestOnDualPipOffsetChanged by rememberUpdatedState(onDualPipOffsetChanged)
+    val latestOnSpotColorGlReady by rememberUpdatedState(onSpotColorGlReady)
+    val latestOnSpotColorSampled by rememberUpdatedState(onSpotColorSampled)
 
     DisposableEffect(Unit) {
         val provider: () -> Bitmap? = {
@@ -1062,14 +1085,21 @@ fun CameraViewfinder(
                         }
                     }
                 }
-                .pointerInput(uiState.lensFacing, isVideoMode, activeAspectRatio) {
+                .pointerInput(uiState.lensFacing, isVideoMode, activeAspectRatio, uiState.isSpotColorMode) {
                     detectTapGestures { offset ->
                         if (!session.isGestureBlocked.get()) {
                             if (viewfinderSizePx.width > 0 && viewfinderSizePx.height > 0) {
-                                latestOnNormalizedFocusPoint?.invoke(
-                                    (offset.x / viewfinderSizePx.width.toFloat()).coerceIn(0f, 1f),
-                                    (offset.y / viewfinderSizePx.height.toFloat()).coerceIn(0f, 1f)
-                                )
+                                val nx = (offset.x / viewfinderSizePx.width.toFloat()).coerceIn(0f, 1f)
+                                val ny = (offset.y / viewfinderSizePx.height.toFloat()).coerceIn(0f, 1f)
+                                if (latestUiState.isSpotColorMode) {
+                                    glSpotColorViewInstance?.sampleColorAtNormalizedPoint(nx, ny) { sample ->
+                                        if (sample != null) {
+                                            latestOnSpotColorSampled(sample, nx, ny)
+                                        }
+                                    }
+                                    return@detectTapGestures
+                                }
+                                latestOnNormalizedFocusPoint?.invoke(nx, ny)
                             }
                             previewViewInstance?.let { pv ->
                                 onTapToFocus(pv.meteringPointFactory, offset.x, offset.y)
@@ -1133,8 +1163,11 @@ fun CameraViewfinder(
                         previewViewInstance = previewView
                     }
                     // Hide PreviewView via INVISIBLE (retaining SurfaceTexture + meteringPointFactory)
-                    // only when the OpenGL ES 2.0 Portrait Bokeh shader surface is actively rendering.
-                    val targetPreviewVisibility = if (isGlPortraitBlurVisible) View.INVISIBLE else View.VISIBLE
+                    // when Portrait GL Blur, Dual Capture GL, or Spot Color GL surface is rendering.
+                    val hidePreviewForGl = isGlPortraitBlurVisible ||
+                        uiState.isDualCaptureMode ||
+                        uiState.isSpotColorMode
+                    val targetPreviewVisibility = if (hidePreviewForGl) View.INVISIBLE else View.VISIBLE
                     if (previewView.visibility != targetPreviewVisibility) {
                         previewView.visibility = targetPreviewVisibility
                     }
@@ -1221,6 +1254,125 @@ fun CameraViewfinder(
                             glView.visibility = View.GONE
                         }
                         glPortraitViewInstance = null
+                    }
+                }
+            }
+
+            // Concurrent Dual Capture OpenGL ES 2.0 Compositor Surface (Front + Rear)
+            if (uiState.isDualCaptureMode) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("dual_capture_gl_surface"),
+                    factory = { ctx ->
+                        DualCaptureGLSurfaceView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            onResume()
+                            glDualViewInstance = this
+                            latestOnDualCaptureGlReady(this)
+                        }
+                    },
+                    update = { glView ->
+                        if (glDualViewInstance != glView) {
+                            glDualViewInstance = glView
+                            latestOnDualCaptureGlReady(glView)
+                        }
+                        if (shouldPausePreview) {
+                            glView.onPause()
+                        } else {
+                            glView.onResume()
+                        }
+                        glView.updateLayoutState(
+                            layout = uiState.dualCaptureLayout,
+                            splitAxis = uiState.dualSplitAxis,
+                            isSwapped = uiState.isDualCameraSwapped,
+                            pipCenterNormalized = uiState.dualPipOffsetNormalized
+                        )
+                    }
+                )
+                if (uiState.dualCaptureLayout != DualCaptureLayout.SPLIT_SCREEN &&
+                    uiState.isDualCameraSupported &&
+                    !shouldPausePreview
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(uiState.dualCaptureLayout) {
+                                detectDragGestures { change, dragAmount ->
+                                    if (session.isGestureBlocked.get()) return@detectDragGestures
+                                    val w = viewfinderSizePx.width.toFloat()
+                                    val h = viewfinderSizePx.height.toFloat()
+                                    if (w > 1f && h > 1f) {
+                                        change.consume()
+                                        val cur = latestUiState.dualPipOffsetNormalized
+                                        latestOnDualPipOffsetChanged(
+                                            Offset(
+                                                x = (cur.x + dragAmount.x / w).coerceIn(0.18f, 0.82f),
+                                                y = (cur.y + dragAmount.y / h).coerceIn(0.16f, 0.84f)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            .testTag("dual_pip_drag_surface")
+                    )
+                }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        latestOnDualCaptureGlReady(null)
+                        glDualViewInstance?.let { glView ->
+                            glView.releaseDualResources()
+                            glView.onPause()
+                        }
+                        glDualViewInstance = null
+                    }
+                }
+            }
+
+            // Real-Time GLSL Spot Color Viewfinder Surface
+            if (uiState.isSpotColorMode) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("spot_color_gl_surface"),
+                    factory = { ctx ->
+                        SpotColorGLSurfaceView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            onResume()
+                            glSpotColorViewInstance = this
+                            latestOnSpotColorGlReady(this)
+                        }
+                    },
+                    update = { glView ->
+                        if (glSpotColorViewInstance != glView) {
+                            glSpotColorViewInstance = glView
+                            latestOnSpotColorGlReady(glView)
+                        }
+                        if (shouldPausePreview) {
+                            glView.onPause()
+                        } else {
+                            glView.onResume()
+                        }
+                        glView.updateSpotColorParams(
+                            hueDegrees = uiState.spotColorHueDegrees,
+                            tolerancePercent = uiState.spotColorTolerancePercent
+                        )
+                    }
+                )
+                DisposableEffect(Unit) {
+                    onDispose {
+                        latestOnSpotColorGlReady(null)
+                        glSpotColorViewInstance?.let { glView ->
+                            glView.releaseSpotResources()
+                            glView.onPause()
+                        }
+                        glSpotColorViewInstance = null
                     }
                 }
             }
@@ -1381,6 +1533,9 @@ fun CameraViewfinder(
         // - Toggling HDR never unbinds CameraX
         // - Opening Settings/Overlays freezes camera rebinding so changes apply once upon close
         val isSlowMotionMode = uiState.cameraMode == CameraMode.SLOW_MOTION
+        val isDualMode = uiState.isDualCaptureMode
+        val isSpotColorMode = uiState.isSpotColorMode
+        val isSpotColorVideo = uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO
         val liveRequest = CameraBindingRequest(
             core = CameraCoreBindingConfig(
                 lensFacing = uiState.lensFacing,
@@ -1391,15 +1546,18 @@ fun CameraViewfinder(
                 selectedSlowMotionFps = if (isSlowMotionMode) uiState.selectedSlowMotionFps else 60,
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
+                isDualMode = isDualMode,
+                isSpotColorMode = isSpotColorMode,
+                isSpotColorVideo = isSpotColorVideo,
                 capturePriority = if (!isVideoMode) uiState.capturePriority else null,
                 videoQuality = if (isVideoMode) uiState.videoQuality else null,
                 videoFps = if (isVideoMode && !isSlowMotionMode) uiState.videoFps else null,
                 videoCodec = if (isVideoMode) uiState.videoCodec else null,
                 isVideoStabilizationEnabled = if (isVideoMode) uiState.isVideoStabilizationEnabled else null,
-                targetCaptureSize = if (!isVideoMode) uiState.targetCaptureSize else null,
+                targetCaptureSize = if (!isVideoMode && !isDualMode) uiState.targetCaptureSize else null,
                 viewfinderRebindKey = uiState.viewfinderRebindKey
             ),
-            isAnalysisNeeded = !isVideoMode && (
+            isAnalysisNeeded = !isVideoMode && !isDualMode && !isSpotColorMode && (
                 uiState.isHistogramEnabled ||
                     uiState.cameraMode == CameraMode.PORTRAIT ||
                     isProAssistWanted ||
@@ -1480,10 +1638,12 @@ fun CameraViewfinder(
                 } catch (_: Throwable) {}
                 try {
                     session.boundPreview?.setSurfaceProvider(null)
+                    session.boundSecondaryPreview?.setSurfaceProvider(null)
                 } catch (_: Throwable) {}
                 session.isSurfaceProviderAttached = false
                 session.boundCamera = null
                 session.boundPreview = null
+                session.boundSecondaryPreview = null
                 session.boundImageCapture = null
                 session.boundVideoCapture = null
                 session.boundConfig = null
@@ -1508,12 +1668,35 @@ fun CameraViewfinder(
         }
 
         // Atomic CameraX binding: eliminates double unbindAll() and avoids partial mid-session UseCase mutations
-        LaunchedEffect(previewViewInstance, lifecycleOwner, targetBindingRequest) {
+        LaunchedEffect(previewViewInstance, lifecycleOwner, targetBindingRequest, glDualViewInstance, glSpotColorViewInstance) {
             val pv = previewViewInstance ?: return@LaunchedEffect
+            if (targetBindingRequest.core.isDualMode && glDualViewInstance == null) {
+                return@LaunchedEffect
+            }
+            if (targetBindingRequest.core.isSpotColorMode && glSpotColorViewInstance == null) {
+                return@LaunchedEffect
+            }
             val prevConfig = session.boundConfig
             if (prevConfig == targetBindingRequest && session.boundCamera != null) {
                 if (!session.isSurfaceProviderAttached) {
-                    session.boundPreview?.setSurfaceProvider(pv.surfaceProvider)
+                    when {
+                        targetBindingRequest.core.isDualMode -> {
+                            glDualViewInstance?.let { dualGl ->
+                                val mainExec = ContextCompat.getMainExecutor(context)
+                                session.boundPreview?.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExec))
+                                session.boundSecondaryPreview?.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExec))
+                            }
+                        }
+                        targetBindingRequest.core.isSpotColorMode -> {
+                            glSpotColorViewInstance?.let { spotGl ->
+                                val mainExec = ContextCompat.getMainExecutor(context)
+                                session.boundPreview?.setSurfaceProvider(spotGl.createCameraSurfaceProvider(mainExec))
+                            }
+                        }
+                        else -> {
+                            session.boundPreview?.setSurfaceProvider(pv.surfaceProvider)
+                        }
+                    }
                     session.isSurfaceProviderAttached = true
                 }
                 return@LaunchedEffect
@@ -1535,10 +1718,9 @@ fun CameraViewfinder(
                 )
 
                 // Configuration changed: tear down stale use cases cleanly before rebinding.
-                // Mandatory unbindAll() whenever switching into/out of Portrait Mode so ExtensionMode.BOKEH
-                // or Portrait ImageAnalysis never leak into Photo/Pro/Video sessions.
                 val prevCamera = session.boundCamera
                 val prevPreview = session.boundPreview
+                val prevSecondaryPreview = session.boundSecondaryPreview
                 session.clearCameraStateObserver()
                 session.clearAnalysis()
                 session.isSurfaceProviderAttached = false
@@ -1549,7 +1731,9 @@ fun CameraViewfinder(
                             glView.clearBuffers()
                             glView.onPause()
                             glView.visibility = View.GONE
-                            pv.visibility = View.VISIBLE
+                            if (!targetBindingRequest.core.isDualMode && !targetBindingRequest.core.isSpotColorMode) {
+                                pv.visibility = View.VISIBLE
+                            }
                         }
                     }
                 }
@@ -1561,6 +1745,9 @@ fun CameraViewfinder(
                     prevConfig.core.selectedSlowMotionFps == targetBindingRequest.core.selectedSlowMotionFps &&
                     prevConfig.core.isPortraitMode == targetBindingRequest.core.isPortraitMode &&
                     prevConfig.core.isNightMode == targetBindingRequest.core.isNightMode &&
+                    prevConfig.core.isDualMode == targetBindingRequest.core.isDualMode &&
+                    prevConfig.core.isSpotColorMode == targetBindingRequest.core.isSpotColorMode &&
+                    prevConfig.core.isSpotColorVideo == targetBindingRequest.core.isSpotColorVideo &&
                     prevConfig.core.lensFacing == targetBindingRequest.core.lensFacing &&
                     prevConfig.core.selectedCameraId == targetBindingRequest.core.selectedCameraId
                 if (sameRebindSession) {
@@ -1574,9 +1761,11 @@ fun CameraViewfinder(
                 }
                 try {
                     prevPreview?.setSurfaceProvider(null)
+                    prevSecondaryPreview?.setSurfaceProvider(null)
                 } catch (_: Throwable) {}
                 session.boundCamera = null
                 session.boundPreview = null
+                session.boundSecondaryPreview = null
                 session.boundImageCapture = null
                 session.boundVideoCapture = null
 
@@ -1589,7 +1778,10 @@ fun CameraViewfinder(
                         prevConfig.core.isSlowMotionMode != targetBindingRequest.core.isSlowMotionMode ||
                         prevConfig.core.selectedSlowMotionFps != targetBindingRequest.core.selectedSlowMotionFps ||
                         prevConfig.core.isPortraitMode != targetBindingRequest.core.isPortraitMode ||
-                        prevConfig.core.isNightMode != targetBindingRequest.core.isNightMode)
+                        prevConfig.core.isNightMode != targetBindingRequest.core.isNightMode ||
+                        prevConfig.core.isDualMode != targetBindingRequest.core.isDualMode ||
+                        prevConfig.core.isSpotColorMode != targetBindingRequest.core.isSpotColorMode ||
+                        prevConfig.core.isSpotColorVideo != targetBindingRequest.core.isSpotColorVideo)
                 ) {
                     awaitCameraClosed(prevCamera)
                     if (session.isDisposed.get()) return@LaunchedEffect
@@ -1647,7 +1839,131 @@ fun CameraViewfinder(
                     session.isSurfaceProviderAttached = true
                 }
 
-                val boundCamera: androidx.camera.core.Camera? = if (!targetBindingRequest.core.isVideoMode) {
+                val boundCamera: androidx.camera.core.Camera? = if (targetBindingRequest.core.isDualMode) {
+                    // Concurrent Dual Capture: bind rear main + front selfie simultaneously via availableConcurrentCameraInfos
+                    val dualGl = glDualViewInstance
+                    val concurrentPair = try {
+                        cameraProvider.availableConcurrentCameraInfos.firstOrNull { group ->
+                            val hasBack = group.any { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                            val hasFront = group.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                            hasBack && hasFront
+                        }
+                    } catch (t: Throwable) {
+                        android.util.Log.w("CameraViewfinder", "Concurrent camera query failed: ${t.message}")
+                        null
+                    }
+
+                    if (dualGl == null || concurrentPair == null) {
+                        latestOnDualCameraSupportChanged(
+                            false,
+                            context.getString(com.example.R.string.dual_unsupported_body)
+                        )
+                        latestOnStreamStateChanged(false)
+                        null
+                    } else {
+                        try {
+                            val rearInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                            val frontInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                            val rearId = extractCameraIdFromInfo(rearInfo)
+                            val frontId = extractCameraIdFromInfo(frontInfo)
+                            val rearSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_BACK, rearId)
+                            val frontSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_FRONT, frontId)
+
+                            val rearPreview = Preview.Builder()
+                                .setResolutionSelector(defaultAspectResolutionSelector)
+                                .setTargetRotation(displayRotation)
+                                .build()
+                            val frontPreview = Preview.Builder()
+                                .setResolutionSelector(defaultAspectResolutionSelector)
+                                .setTargetRotation(displayRotation)
+                                .build()
+
+                            rearPreview.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExecutor))
+                            frontPreview.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExecutor))
+
+                            val rearConfig = ConcurrentCamera.SingleCameraConfig(
+                                rearSelector,
+                                UseCaseGroup.Builder().addUseCase(rearPreview).build(),
+                                lifecycleOwner
+                            )
+                            val frontConfig = ConcurrentCamera.SingleCameraConfig(
+                                frontSelector,
+                                UseCaseGroup.Builder().addUseCase(frontPreview).build(),
+                                lifecycleOwner
+                            )
+
+                            val concurrentCam = cameraProvider.bindToLifecycle(listOf(rearConfig, frontConfig))
+                            session.boundPreview = rearPreview
+                            session.boundSecondaryPreview = frontPreview
+                            session.isSurfaceProviderAttached = true
+                            latestOnDualCameraSupportChanged(true, null)
+                            latestOnStreamStateChanged(true)
+
+                            val primaryCam = concurrentCam.cameras.firstOrNull {
+                                it.cameraInfo.lensFacing == CameraSelector.LENS_FACING_BACK
+                            } ?: concurrentCam.cameras.firstOrNull()
+                            if (primaryCam != null) {
+                                latestOnCameraBound(primaryCam, cameraProvider, null, null)
+                            }
+                            primaryCam
+                        } catch (concurrentErr: Throwable) {
+                            android.util.Log.w(
+                                "CameraViewfinder",
+                                "Concurrent Dual Capture bind failed: ${concurrentErr.message}",
+                                concurrentErr
+                            )
+                            try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                            latestOnDualCameraSupportChanged(
+                                false,
+                                context.getString(com.example.R.string.dual_unsupported_body)
+                            )
+                            latestOnStreamStateChanged(false)
+                            null
+                        }
+                    }
+                } else if (targetBindingRequest.core.isSpotColorMode) {
+                    // Spot Color Mode: bind Preview to SpotColorGLSurfaceView + ImageCapture for full-res photo output
+                    val spotGl = glSpotColorViewInstance
+                    if (spotGl == null) {
+                        null
+                    } else {
+                        try {
+                            val spotPreview = buildPreviewUseCase()
+                            spotPreview.setSurfaceProvider(spotGl.createCameraSurfaceProvider(mainExecutor))
+                            val spotImageCapture = if (!targetBindingRequest.core.isSpotColorVideo) {
+                                val selectorHasFlash = try {
+                                    cameraProvider.getCameraInfo(selector).hasFlashUnit()
+                                } catch (_: Throwable) {
+                                    snapshotState.isFlashAvailable
+                                }
+                                ImageCapture.Builder()
+                                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                                    .setJpegQuality(96)
+                                    .setTargetRotation(displayRotation)
+                                    .setResolutionSelector(defaultAspectResolutionSelector)
+                                    .setFlashMode(if (selectorHasFlash) snapshotState.flashMode.toCameraXFlashMode() else ImageCapture.FLASH_MODE_OFF)
+                                    .build()
+                            } else {
+                                null
+                            }
+                            val boundCam = if (spotImageCapture != null) {
+                                cameraProvider.bindToLifecycle(lifecycleOwner, selector, spotPreview, spotImageCapture)
+                            } else {
+                                cameraProvider.bindToLifecycle(lifecycleOwner, selector, spotPreview)
+                            }
+                            session.boundPreview = spotPreview
+                            session.boundImageCapture = spotImageCapture
+                            session.isSurfaceProviderAttached = true
+                            latestOnStreamStateChanged(true)
+                            latestOnCameraBound(boundCam, cameraProvider, spotImageCapture, null)
+                            boundCam
+                        } catch (spotErr: Throwable) {
+                            android.util.Log.e("CameraViewfinder", "Spot Color camera bind failed: ${spotErr.message}", spotErr)
+                            latestOnCameraError("Unable to open Spot Color camera: ${spotErr.message}", false)
+                            null
+                        }
+                    }
+                } else if (!targetBindingRequest.core.isVideoMode) {
                     val captureMode = if (targetBindingRequest.core.capturePriority == CapturePriority.LATENCY && !snapshotState.isHdrEnabled) {
                         ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
                     } else {
@@ -2406,6 +2722,15 @@ fun CameraViewfinder(
                 }
             }
         }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+private fun extractCameraIdFromInfo(cameraInfo: androidx.camera.core.CameraInfo): String? {
+    return try {
+        androidx.camera.camera2.interop.Camera2CameraInfo.from(cameraInfo).cameraId
+    } catch (_: Throwable) {
+        null
     }
 }
 

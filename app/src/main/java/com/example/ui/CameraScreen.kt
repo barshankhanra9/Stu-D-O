@@ -75,6 +75,7 @@ import com.example.ui.components.CameraSettingsDialog
 import com.example.ui.components.CameraTopBar
 import com.example.ui.components.CameraViewfinder
 import com.example.ui.components.CountdownTimerOverlay
+import com.example.ui.components.DualCaptureHudOverlay
 import com.example.ui.components.FloatingLiveHistogramOverlay
 import com.example.ui.components.LiveGlassBackdropHolder
 import com.example.ui.components.LocalLiveGlassBackdrop
@@ -88,6 +89,8 @@ import com.example.ui.components.PortraitBlurEditorDialog
 import com.example.ui.components.PortraitControlsBar
 import com.example.ui.components.ProControlsBar
 import com.example.ui.components.RecycleBinDialog
+import com.example.ui.components.SpotColorHudOverlay
+import com.example.ui.components.SpotColorLoupeOverlay
 import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
 import com.example.ui.components.WatermarkStudioScreen
@@ -570,7 +573,10 @@ fun CameraScreen(
             val onShutterRelease = remember(viewModel) { { viewModel.onShutterRelease() } }
             val onModeSelect = remember(viewModel, context, audioPermissionLauncher) {
                 { mode: CameraMode ->
-                    if ((mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MOTION) &&
+                    if ((mode == CameraMode.VIDEO ||
+                            mode == CameraMode.SLOW_MOTION ||
+                            mode == CameraMode.DUAL_VIDEO ||
+                            mode == CameraMode.SPOT_COLOR_VIDEO) &&
                         viewModel.uiState.value.isAudioEnabled &&
                         ContextCompat.checkSelfPermission(
                             context,
@@ -666,6 +672,15 @@ fun CameraScreen(
                 onFrameCaptureProviderReady = { provider -> viewModel.setFrameSnapshotProvider(provider) },
                 onHudBackdropBitmap = { bmp ->
                     liveGlassBackdropHolder.imageBitmap = bmp?.asImageBitmap()
+                },
+                onDualCaptureGlReady = { glView -> viewModel.attachDualCaptureGlView(glView) },
+                onDualCameraSupportChanged = { supported, msg ->
+                    viewModel.setDualCameraSupportStatus(supported, msg)
+                },
+                onDualPipOffsetChanged = { offset -> viewModel.updateDualPipOffset(offset) },
+                onSpotColorGlReady = { glView -> viewModel.attachSpotColorGlView(glView) },
+                onSpotColorSampled = { sample, nx, ny ->
+                    viewModel.setSpotColorSampled(sample, nx, ny)
                 }
             )
 
@@ -919,7 +934,51 @@ fun CameraScreen(
                     )
                 }
 
-                // Floating Morphing Frosted Liquid Glass "MORE" 2x2 Mode Drawer
+                // Spot Color Eyedropper Floating Liquid Glass Color-Loupe
+                if (uiState.isSpotColorMode && !uiState.isMoreDrawerExpanded && uiState.activeCameraPanel == ActiveCameraPanel.NONE) {
+                    SpotColorLoupeOverlay(
+                        loupe = uiState.spotColorLoupe,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Dual Capture Floating Liquid Glass Frame-Layout Bar / Unsupported Alert
+                AnimatedVisibility(
+                    visible = uiState.isDualCaptureMode && !uiState.isMoreDrawerExpanded,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(bottom = 192.dp)
+                ) {
+                    DualCaptureHudOverlay(
+                        uiState = uiState,
+                        onSelectLayout = { viewModel.setDualCaptureLayout(it) },
+                        onToggleSplitAxis = { viewModel.toggleDualSplitAxis() },
+                        onSwapCameras = { viewModel.swapDualCaptureCameras() },
+                        onReturnToPhoto = { viewModel.setCameraMode(CameraMode.PHOTO) }
+                    )
+                }
+
+                // Spot Color Bottom Frosted Swatch & Tolerance Bar
+                AnimatedVisibility(
+                    visible = uiState.isSpotColorMode && !uiState.isMoreDrawerExpanded,
+                    enter = slideInVertically { it / 2 } + fadeIn(tween(180)),
+                    exit = slideOutVertically { it / 2 } + fadeOut(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 192.dp)
+                ) {
+                    SpotColorHudOverlay(
+                        uiState = uiState,
+                        onSelectPreset = { viewModel.selectSpotColorPreset(it) },
+                        onToleranceChanged = { viewModel.setSpotColorTolerancePercent(it) }
+                    )
+                }
+
+                // Floating Morphing Frosted Liquid Glass "MORE" 3x3 Mode Drawer
                 MoreModeLiquidGlassDrawer(
                     expanded = uiState.isMoreDrawerExpanded,
                     activeMode = uiState.cameraMode,

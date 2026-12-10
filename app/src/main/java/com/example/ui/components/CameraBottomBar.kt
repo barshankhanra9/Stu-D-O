@@ -163,24 +163,28 @@ fun CameraBottomBar(
             }
 
             // Dynamic Liquid Glass Zoom Pill -> Curved Glass Zoom Arc on touch-and-hold / drag.
-            // Collapses into a single compact curved-zoom-only pill when Portrait or Pro panels are open,
+            // Collapses into a single compact curved-zoom-only pill when secondary panels/HUDs are open,
             // and auto-collapses after inactivity in Photo / Video modes.
             val isDenseSecondaryPanelOpen = uiState.cameraMode == CameraMode.PORTRAIT ||
-                uiState.cameraMode == CameraMode.PRO
+                uiState.cameraMode == CameraMode.PRO ||
+                uiState.isDualCaptureMode ||
+                uiState.isSpotColorMode
             val isBackCameraActive = uiState.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_BACK
-            CurvedZoomControl(
-                zoomRatio = uiState.zoomRatio,
-                minZoomRatio = uiState.minZoomRatio,
-                maxZoomRatio = uiState.maxZoomRatio,
-                hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                onZoomChange = onZoomChange,
-                forceCompactPill = isDenseSecondaryPanelOpen,
-                modeKey = uiState.cameraMode,
-                lenses = if (isBackCameraActive) uiState.availableRearLenses else emptyList(),
-                activeLensId = if (isBackCameraActive) uiState.activeLensId else null,
-                activeLensType = if (isBackCameraActive) uiState.activeLensType else com.example.model.HardwareLensType.MAIN,
-                onLensSelected = onSelectLensPreset
-            )
+            if (!uiState.isDualCaptureMode || uiState.isDualCameraSupported) {
+                CurvedZoomControl(
+                    zoomRatio = uiState.zoomRatio,
+                    minZoomRatio = uiState.minZoomRatio,
+                    maxZoomRatio = uiState.maxZoomRatio,
+                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                    onZoomChange = onZoomChange,
+                    forceCompactPill = isDenseSecondaryPanelOpen,
+                    modeKey = uiState.cameraMode,
+                    lenses = if (isBackCameraActive && !uiState.isDualCaptureMode) uiState.availableRearLenses else emptyList(),
+                    activeLensId = if (isBackCameraActive) uiState.activeLensId else null,
+                    activeLensType = if (isBackCameraActive) uiState.activeLensType else com.example.model.HardwareLensType.MAIN,
+                    onLensSelected = onSelectLensPreset
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -188,7 +192,9 @@ fun CameraBottomBar(
                 uiState.isTimelapseRecording ||
                 uiState.isTimelapseEncoding ||
                 uiState.isPanoramaCapturing ||
-                uiState.isPanoramaStitching
+                uiState.isPanoramaStitching ||
+                uiState.isDualCaptureEncoding ||
+                uiState.isSpotColorEncoding
 
             // PHOTO / PORTRAIT / NIGHT / PRO / VIDEO / MORE Mode Selector with Elastic Glass Droplet Physics
             AnimatedVisibility(
@@ -219,6 +225,7 @@ fun CameraBottomBar(
             }
 
             val isVideoBasedMode = uiState.isVideoSessionMode
+            val isAnyVideo = uiState.isAnyVideoCaptureMode
             if (isVideoBasedMode && uiState.isCameraReady && !uiState.isVideoRecordingSupported) {
                 Text(
                     text = "Video recording unavailable on this sensor",
@@ -235,7 +242,7 @@ fun CameraBottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isRecording = uiState.isRecordingVideo
-                val isVideoMode = isVideoBasedMode
+                val isVideoMode = isAnyVideo
 
                 if (isRecording) {
                     // Left control during recording: Pause / Resume Button
@@ -358,13 +365,18 @@ fun CameraBottomBar(
                     }
                 }
 
-                val isVideoRecordingUnavailable = isVideoMode && !uiState.isVideoRecordingSupported
+                val isVideoRecordingUnavailable = isVideoBasedMode && !uiState.isVideoRecordingSupported
                 val isNightMode = uiState.cameraMode == CameraMode.NIGHT
                 val isNightCapturing = uiState.isNightCapturing
-                val isProcessingBusy = uiState.isTimelapseEncoding || uiState.isPanoramaStitching
+                val isProcessingBusy = uiState.isTimelapseEncoding ||
+                    uiState.isPanoramaStitching ||
+                    uiState.isDualCaptureEncoding ||
+                    uiState.isSpotColorEncoding
                 val isActiveCaptureStoppable = isRecording || uiState.isTimelapseRecording || uiState.isPanoramaCapturing
                 val isCaptureLocked = uiState.isCapturing || isNightCapturing || isProcessingBusy
-                val isShutterDisabled = isVideoMode && (!uiState.isVideoRecordingSupported || !uiState.isCameraReady)
+                val isShutterDisabled = (isVideoBasedMode && (!uiState.isVideoRecordingSupported || !uiState.isCameraReady)) ||
+                    (uiState.isDualCaptureMode && (!uiState.isDualCameraSupported || uiState.isDualCaptureEncoding)) ||
+                    (uiState.isSpotColorMode && (uiState.isSpotColorEncoding || !uiState.isCameraReady))
 
                 // Center: Physical Optical Liquid Glass Shutter / Video Stop Button
                 Box(
@@ -375,6 +387,12 @@ fun CameraBottomBar(
                             contentDescription = when {
                                 isVideoRecordingUnavailable -> "Video recording unavailable on this sensor"
                                 isRecording -> "Stop Recording"
+                                uiState.isDualCaptureEncoding -> "Saving Dual Video"
+                                uiState.cameraMode == CameraMode.DUAL_VIDEO -> "Record Dual Video"
+                                uiState.cameraMode == CameraMode.DUAL_PHOTO -> "Capture Dual Photo"
+                                uiState.isSpotColorEncoding -> "Saving Spot Color Video"
+                                uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO -> "Record Spot Color Video"
+                                uiState.cameraMode == CameraMode.SPOT_COLOR_PHOTO -> "Capture Spot Color Photo"
                                 uiState.isPanoramaStitching -> "Stitching Panorama"
                                 uiState.isPanoramaCapturing -> "Stop Panorama"
                                 uiState.cameraMode == CameraMode.PANORAMA -> "Start Panorama"
@@ -707,16 +725,24 @@ fun CameraBottomBar(
                         )
                     }
                 } else {
-                    // Right: Flip Lens Switch Button in Liquid Glass circular capsule
-                    val lensSwitchEnabled = uiState.hasFrontCamera &&
-                        uiState.hasBackCamera &&
-                        !uiState.isCapturing &&
-                        !uiState.isNightCapturing &&
-                        !uiState.isRecordingVideo &&
-                        !uiState.isTimelapseRecording &&
-                        !uiState.isTimelapseEncoding &&
-                        !uiState.isPanoramaCapturing &&
-                        !uiState.isPanoramaStitching
+                    // Right: Flip Lens Switch (or Swap Cameras in Dual Capture) in Liquid Glass circular capsule
+                    val lensSwitchEnabled = if (uiState.isDualCaptureMode) {
+                        uiState.isDualCameraSupported &&
+                            !uiState.isCapturing &&
+                            !uiState.isRecordingVideo &&
+                            !uiState.isDualCaptureEncoding
+                    } else {
+                        uiState.hasFrontCamera &&
+                            uiState.hasBackCamera &&
+                            !uiState.isCapturing &&
+                            !uiState.isNightCapturing &&
+                            !uiState.isRecordingVideo &&
+                            !uiState.isTimelapseRecording &&
+                            !uiState.isTimelapseEncoding &&
+                            !uiState.isPanoramaCapturing &&
+                            !uiState.isPanoramaStitching &&
+                            !uiState.isSpotColorEncoding
+                    }
                     Box(
                         modifier = Modifier
                             .size(56.dp)

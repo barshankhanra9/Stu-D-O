@@ -13,6 +13,10 @@ class CameraModeRegistry(
     val panoramaController = PanoramaModeController(host)
     val timelapseController = TimelapseModeController(host)
     val slowMotionController = SlowMotionModeController(host)
+    val dualPhotoController = DualCaptureModeController(host, CameraMode.DUAL_PHOTO)
+    val dualVideoController = DualCaptureModeController(host, CameraMode.DUAL_VIDEO)
+    val spotColorPhotoController = SpotColorModeController(host, CameraMode.SPOT_COLOR_PHOTO)
+    val spotColorVideoController = SpotColorModeController(host, CameraMode.SPOT_COLOR_VIDEO)
 
     private val controllers: Map<CameraMode, CameraModeController> = mapOf(
         CameraMode.PHOTO to photoController,
@@ -22,7 +26,11 @@ class CameraModeRegistry(
         CameraMode.VIDEO to videoController,
         CameraMode.PANORAMA to panoramaController,
         CameraMode.TIMELAPSE to timelapseController,
-        CameraMode.SLOW_MOTION to slowMotionController
+        CameraMode.SLOW_MOTION to slowMotionController,
+        CameraMode.DUAL_PHOTO to dualPhotoController,
+        CameraMode.DUAL_VIDEO to dualVideoController,
+        CameraMode.SPOT_COLOR_PHOTO to spotColorPhotoController,
+        CameraMode.SPOT_COLOR_VIDEO to spotColorVideoController
     )
 
     fun getController(mode: CameraMode): CameraModeController {

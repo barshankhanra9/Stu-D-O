@@ -554,11 +554,15 @@ enum class MoreModeGlyph {
     PANORAMA,
     TIMELAPSE,
     SLOW_MO,
+    DUAL_CAM_PHOTO,
+    DUAL_CAM_VIDEO,
+    SPOT_COLOR_PHOTO,
+    SPOT_COLOR_VIDEO,
     COMING_SOON
 }
 
 /**
- * Crisp 1.5dp-stroke optical glyphs for the 2x2 Liquid Glass MORE mode drawer.
+ * Crisp 1.5dp-stroke optical glyphs for the 3x3 Liquid Glass MORE mode drawer.
  */
 @Composable
 fun MoreModeGlyphIcon(
@@ -661,6 +665,115 @@ fun MoreModeGlyphIcon(
                     moveTo(cx + uw * 0.02f, cy - uh * 0.14f)
                     lineTo(cx + uw * 0.24f, cy)
                     lineTo(cx + uw * 0.02f, cy + uh * 0.14f)
+                    close()
+                }
+                drawPath(tri, tint, style = stroke)
+            }
+
+            MoreModeGlyph.DUAL_CAM_PHOTO -> {
+                // Overlapping dual viewfinders (rear + front PiP card) with shutter aperture dot
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(left, top + uh * 0.08f),
+                    size = Size(uw * 0.68f, uh * 0.68f),
+                    cornerRadius = CornerRadius(uw * 0.14f, uw * 0.14f),
+                    style = stroke
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(right - uw * 0.56f, bottom - uh * 0.56f),
+                    size = Size(uw * 0.56f, uh * 0.56f),
+                    cornerRadius = CornerRadius(uw * 0.12f, uw * 0.12f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = uw * 0.10f,
+                    center = Offset(right - uw * 0.28f, bottom - uh * 0.28f),
+                    style = stroke
+                )
+            }
+
+            MoreModeGlyph.DUAL_CAM_VIDEO -> {
+                // Split dual camera cinema frame with recording lens ring & play triangle
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(left, top + uh * 0.10f),
+                    size = Size(uw, uh * 0.80f),
+                    cornerRadius = CornerRadius(uw * 0.14f, uw * 0.14f),
+                    style = stroke
+                )
+                drawLine(
+                    color = tint.copy(alpha = 0.72f),
+                    start = Offset(cx, top + uh * 0.12f),
+                    end = Offset(cx, bottom - uh * 0.12f),
+                    strokeWidth = strokePx * 0.9f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = tint,
+                    radius = uw * 0.11f,
+                    center = Offset(left + uw * 0.26f, cy),
+                    style = stroke
+                )
+                val playTri = Path().apply {
+                    moveTo(cx + uw * 0.14f, cy - uh * 0.13f)
+                    lineTo(cx + uw * 0.34f, cy)
+                    lineTo(cx + uw * 0.14f, cy + uh * 0.13f)
+                    close()
+                }
+                drawPath(playTri, tint, style = stroke)
+            }
+
+            MoreModeGlyph.SPOT_COLOR_PHOTO -> {
+                // Precision monochrome ring + isolated chromatic droplet core
+                drawCircle(
+                    color = tint.copy(alpha = 0.65f),
+                    radius = uw * 0.44f,
+                    center = Offset(cx, cy),
+                    style = stroke
+                )
+                val drop = Path().apply {
+                    moveTo(cx, top + uh * 0.20f)
+                    cubicTo(
+                        cx + uw * 0.22f, cy - uh * 0.02f,
+                        cx + uw * 0.22f, bottom - uh * 0.22f,
+                        cx, bottom - uh * 0.20f
+                    )
+                    cubicTo(
+                        cx - uw * 0.22f, bottom - uh * 0.22f,
+                        cx - uw * 0.22f, cy - uh * 0.02f,
+                        cx, top + uh * 0.20f
+                    )
+                    close()
+                }
+                drawPath(drop, tint, style = stroke)
+                drawCircle(
+                    color = tint,
+                    radius = strokePx * 0.85f,
+                    center = Offset(cx, cy + uh * 0.08f)
+                )
+            }
+
+            MoreModeGlyph.SPOT_COLOR_VIDEO -> {
+                // Cine frame with selective color aperture droplet & play mark
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.78f),
+                    topLeft = Offset(left, top + uh * 0.12f),
+                    size = Size(uw, uh * 0.76f),
+                    cornerRadius = CornerRadius(uw * 0.14f, uw * 0.14f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = uw * 0.22f,
+                    center = Offset(left + uw * 0.36f, cy),
+                    style = stroke
+                )
+                val tri = Path().apply {
+                    moveTo(right - uw * 0.30f, cy - uh * 0.13f)
+                    lineTo(right - uw * 0.13f, cy)
+                    lineTo(right - uw * 0.30f, cy + uh * 0.13f)
                     close()
                 }
                 drawPath(tri, tint, style = stroke)

@@ -79,7 +79,7 @@ private val MoreDrawerFrostedFill = Color(0xB816161A) // rgba(22, 22, 26, 0.72)
 private val MoreDrawerFrostedBottom = Color(0xCC101014)
 
 /**
- * Floating frosted Liquid Glass 2x2 mode grid card expanding smoothly above the bottom mode dock
+ * Floating frosted Liquid Glass 3x3 mode grid card expanding smoothly above the bottom mode dock
  * with damped spring physics (dampingRatio = 0.75f).
  */
 @Composable
@@ -136,7 +136,7 @@ fun MoreModeLiquidGlassDrawer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 360.dp)
+                .widthIn(max = 372.dp)
                 .liquidGlassSurface(
                     shape = RoundedCornerShape(24.dp),
                     cornerRadius = 24.dp,
@@ -166,14 +166,15 @@ fun MoreModeLiquidGlassDrawer(
                         cap = StrokeCap.Round
                     )
                 }
-                .padding(14.dp)
+                .padding(12.dp)
                 .semantics { contentDescription = drawerCd }
                 .testTag("more_mode_drawer"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Row 1: PANORAMA | TIMELAPSE | SLOW-MO
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MoreModeTile(
                     title = stringResource(R.string.mode_panorama),
@@ -197,12 +198,6 @@ fun MoreModeLiquidGlassDrawer(
                         .weight(1f)
                         .testTag("more_tile_timelapse")
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
                 MoreModeTile(
                     title = stringResource(R.string.mode_slow_mo),
                     subtitle = slowMoSubtitle,
@@ -214,6 +209,64 @@ fun MoreModeLiquidGlassDrawer(
                         .weight(1f)
                         .testTag("more_tile_slow_mo")
                 )
+            }
+
+            // Row 2: DUAL CAM PHOTO | DUAL CAM VIDEO | SPOT COLOR PHOTO
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MoreModeTile(
+                    title = stringResource(R.string.mode_dual_cam_photo),
+                    subtitle = stringResource(R.string.mode_dual_cam_sub),
+                    glyph = MoreModeGlyph.DUAL_CAM_PHOTO,
+                    isSelected = activeMode == CameraMode.DUAL_PHOTO,
+                    enabled = true,
+                    onClick = { onSelectMode(CameraMode.DUAL_PHOTO) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_dual_photo")
+                )
+                MoreModeTile(
+                    title = stringResource(R.string.mode_dual_cam_video),
+                    subtitle = stringResource(R.string.mode_dual_cam_sub),
+                    glyph = MoreModeGlyph.DUAL_CAM_VIDEO,
+                    isSelected = activeMode == CameraMode.DUAL_VIDEO,
+                    enabled = true,
+                    onClick = { onSelectMode(CameraMode.DUAL_VIDEO) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_dual_video")
+                )
+                MoreModeTile(
+                    title = stringResource(R.string.mode_spot_color_photo),
+                    subtitle = stringResource(R.string.mode_spot_color_sub),
+                    glyph = MoreModeGlyph.SPOT_COLOR_PHOTO,
+                    isSelected = activeMode == CameraMode.SPOT_COLOR_PHOTO,
+                    enabled = true,
+                    onClick = { onSelectMode(CameraMode.SPOT_COLOR_PHOTO) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_spot_color_photo")
+                )
+            }
+
+            // Row 3: SPOT COLOR VIDEO | IN STUDIO | IN STUDIO (balanced 3x3 grid)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MoreModeTile(
+                    title = stringResource(R.string.mode_spot_color_video),
+                    subtitle = stringResource(R.string.mode_spot_color_sub),
+                    glyph = MoreModeGlyph.SPOT_COLOR_VIDEO,
+                    isSelected = activeMode == CameraMode.SPOT_COLOR_VIDEO,
+                    enabled = true,
+                    onClick = { onSelectMode(CameraMode.SPOT_COLOR_VIDEO) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_spot_color_video")
+                )
                 MoreModeTile(
                     title = stringResource(R.string.mode_coming_soon),
                     subtitle = stringResource(R.string.mode_coming_soon_sub),
@@ -224,6 +277,17 @@ fun MoreModeLiquidGlassDrawer(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("more_tile_coming_soon")
+                )
+                MoreModeTile(
+                    title = stringResource(R.string.mode_coming_soon),
+                    subtitle = stringResource(R.string.mode_coming_soon_sub),
+                    glyph = MoreModeGlyph.COMING_SOON,
+                    isSelected = false,
+                    enabled = false,
+                    onClick = {},
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_coming_soon_secondary")
                 )
             }
         }
@@ -248,18 +312,18 @@ private fun MoreModeTile(
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
         label = "more_tile_scale"
     )
-    val contentAlpha = if (enabled) 1f else 0.42f
+    val contentAlpha = if (enabled) 1f else 0.36f
 
     Box(
         modifier = modifier
-            .heightIn(min = 90.dp)
+            .heightIn(min = 82.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .liquidGlassChipSurface(
-                shape = RoundedCornerShape(18.dp),
-                cornerRadius = 18.dp,
+                shape = RoundedCornerShape(16.dp),
+                cornerRadius = 16.dp,
                 isActive = isSelected,
                 isEnabled = enabled,
                 accentColor = ChampagneGold,
@@ -276,12 +340,12 @@ private fun MoreModeTile(
                 haptic.tick()
                 onClick()
             }
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .padding(horizontal = 9.dp, vertical = 10.dp)
             .alpha(contentAlpha)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
             horizontalAlignment = Alignment.Start
         ) {
             Row(
@@ -296,7 +360,7 @@ private fun MoreModeTile(
                         isSelected -> ChampagneGold
                         else -> StuDOWhite
                     },
-                    size = 24.dp
+                    size = 22.dp
                 )
                 if (isSelected) {
                     Box(
@@ -316,9 +380,9 @@ private fun MoreModeTile(
                         else -> StuDOWhite
                     },
                     fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 11.5.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.9.sp,
+                    letterSpacing = 0.4.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -326,9 +390,9 @@ private fun MoreModeTile(
                     text = subtitle,
                     color = if (isSelected) ChampagneGold.copy(alpha = 0.85f) else StuDOSilverMuted,
                     fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 9.5.sp,
+                    fontSize = 8.5.sp,
                     fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.3.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

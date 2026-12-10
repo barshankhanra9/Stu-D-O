@@ -287,7 +287,22 @@ fun CameraTopBar(
                         modifier = Modifier.testTag("app_brand_text")
                     )
 
-                    if (uiState.cameraMode == CameraMode.PANORAMA || uiState.cameraMode == CameraMode.TIMELAPSE) {
+                    if (uiState.cameraMode == CameraMode.PANORAMA ||
+                        uiState.cameraMode == CameraMode.TIMELAPSE ||
+                        uiState.isDualCaptureMode ||
+                        uiState.isSpotColorMode
+                    ) {
+                        val badgeLabel = when {
+                            uiState.cameraMode == CameraMode.PANORAMA -> "PANO"
+                            uiState.cameraMode == CameraMode.TIMELAPSE -> "${uiState.timelapseIntervalSeconds}S"
+                            uiState.isDualCaptureMode -> "DUAL"
+                            else -> "SPOT"
+                        }
+                        val badgeTag = when {
+                            uiState.isDualCaptureMode -> "top_dual_badge"
+                            uiState.isSpotColorMode -> "top_spot_badge"
+                            else -> "top_more_mode_badge"
+                        }
                         Box(
                             modifier = Modifier
                                 .liquidGlassChipSurface(
@@ -298,9 +313,10 @@ fun CameraTopBar(
                                     activeFillAlpha = 0.20f
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag(badgeTag)
                         ) {
                             Text(
-                                text = if (uiState.cameraMode == CameraMode.PANORAMA) "PANO" else "${uiState.timelapseIntervalSeconds}S",
+                                text = badgeLabel,
                                 color = ChampagneGold,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 9.sp,
@@ -314,7 +330,9 @@ fun CameraTopBar(
                     // Still-photo badges (PORTRAIT aperture, UHR, RAW/JPEG, HDR, SPEED) only appear in standard still modes
                     if (!uiState.isVideoSessionMode &&
                         uiState.cameraMode != CameraMode.PANORAMA &&
-                        uiState.cameraMode != CameraMode.TIMELAPSE
+                        uiState.cameraMode != CameraMode.TIMELAPSE &&
+                        !uiState.isDualCaptureMode &&
+                        !uiState.isSpotColorMode
                     ) {
 
                 if (uiState.cameraMode == CameraMode.PORTRAIT) {
@@ -798,6 +816,248 @@ fun CameraTopBar(
                         )
                         .liquidTactileClickable(
                             enabled = !uiState.isRecordingVideo,
+                            onClick = onOpenSettings
+                        )
+                        .testTag("top_settings_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Camera Settings",
+                        tint = StuDOSilver,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            } else if (uiState.cameraMode == CameraMode.DUAL_VIDEO || uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO) {
+                // Microphone audio toggle button for Dual Video & Spot Color Video
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = !uiState.isAudioEnabled,
+                            accentColor = StuDORed
+                        )
+                        .liquidTactileClickable(
+                            onClick = { onToggleAudio?.invoke() }
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("video_mic_top_toggle_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isAudioEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                        contentDescription = if (uiState.isAudioEnabled) "Microphone Enabled" else "Microphone Muted",
+                        tint = if (uiState.isAudioEnabled) StuDOWhite.copy(alpha = 0.94f) else StuDORed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                // Torch Flash button in Spot Color Video
+                if (uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO) {
+                    val torchActive = uiState.flashMode == FlashMode.TORCH
+                    Box(
+                        modifier = Modifier
+                            .liquidGlassChipSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                cornerRadius = 14.dp,
+                                isActive = torchActive,
+                                isEnabled = uiState.isFlashAvailable,
+                                accentColor = ChampagneGold
+                            )
+                            .liquidTactileClickable(
+                                enabled = uiState.isFlashAvailable,
+                                onClick = onCycleFlash
+                            )
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("video_torch_toggle_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Highlight,
+                            contentDescription = "Torch: ${if (torchActive) "On" else "Off"}",
+                            tint = if (torchActive) ChampagneGold else if (uiState.isFlashAvailable) StuDOSilver else StuDOSilverMuted.copy(alpha = 0.40f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                // Aspect Ratio selector pill
+                Box(
+                    modifier = Modifier
+                        .alpha(nonEssentialAlpha)
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = false,
+                            isEnabled = !uiState.isRecordingVideo
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isRecordingVideo,
+                            onClick = onCycleAspectRatio
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("aspect_ratio_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = uiState.aspectRatio.displayName,
+                        color = if (!uiState.isRecordingVideo) StuDOWhite.copy(alpha = 0.94f) else StuDOSilverMuted.copy(alpha = 0.40f),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Settings button
+                Box(
+                    modifier = Modifier
+                        .alpha(nonEssentialAlpha)
+                        .size(26.dp)
+                        .liquidGlassChipSurface(
+                            shape = CircleShape,
+                            cornerRadius = 13.dp,
+                            isActive = false,
+                            isEnabled = !uiState.isRecordingVideo
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isRecordingVideo,
+                            onClick = onOpenSettings
+                        )
+                        .testTag("top_settings_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Camera Settings",
+                        tint = StuDOSilver,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            } else if (uiState.cameraMode == CameraMode.DUAL_PHOTO || uiState.cameraMode == CameraMode.SPOT_COLOR_PHOTO) {
+                // Quick Settings / Pro Tools Drawer Button (Timer, Grid, Level, Sound)
+                val isToolsActive = uiState.selectedTimer != CaptureTimer.OFF ||
+                    uiState.selectedGrid != GridOption.OFF ||
+                    uiState.isLevelIndicatorEnabled ||
+                    uiState.isHistogramEnabled ||
+                    uiState.isQuickSettingsOpen
+
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = isToolsActive,
+                            isEnabled = !uiState.isCapturing,
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.20f
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isCapturing,
+                            onClick = onToggleQuickSettings
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("top_tools_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        StuDOGlyphIcon(
+                            glyph = StuDOSettingGlyph.ADVANCED_TUNING,
+                            contentDescription = "Camera Pro Tools",
+                            tint = if (isToolsActive) ChampagneGold else StuDOSilver,
+                            size = 13.dp
+                        )
+                        if (uiState.selectedTimer != CaptureTimer.OFF) {
+                            Text(
+                                text = uiState.activeTimerLabel,
+                                color = ChampagneGold,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Aspect Ratio Selector
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = false,
+                            isEnabled = !uiState.isCapturing
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isCapturing,
+                            onClick = onCycleAspectRatio
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("aspect_ratio_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = uiState.aspectRatio.displayName,
+                        color = if (!uiState.isCapturing) StuDOWhite.copy(alpha = 0.94f) else StuDOSilverMuted.copy(alpha = 0.40f),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Flash toggle for Spot Color Photo
+                if (uiState.cameraMode == CameraMode.SPOT_COLOR_PHOTO) {
+                    val flashActive = uiState.flashMode != FlashMode.OFF
+                    val canToggleFlash = uiState.isFlashAvailable && !uiState.isCapturing
+                    val flashIcon = when (uiState.flashMode) {
+                        FlashMode.AUTO -> Icons.Default.FlashAuto
+                        FlashMode.ON -> Icons.Default.FlashOn
+                        FlashMode.OFF -> Icons.Default.FlashOff
+                        FlashMode.TORCH -> Icons.Default.Highlight
+                    }
+                    Box(
+                        modifier = Modifier
+                            .liquidGlassChipSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                cornerRadius = 14.dp,
+                                isActive = flashActive,
+                                isEnabled = canToggleFlash,
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.18f
+                            )
+                            .liquidTactileClickable(
+                                enabled = canToggleFlash,
+                                onClick = onCycleFlash
+                            )
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("flash_toggle_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = flashIcon,
+                            contentDescription = stringResource(R.string.flash_cd_mode, uiState.flashMode.displayName),
+                            tint = if (flashActive) ChampagneGold else if (uiState.isFlashAvailable) StuDOSilver else StuDOSilverMuted.copy(alpha = 0.40f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                // Settings button
+                Box(
+                    modifier = Modifier
+                        .alpha(nonEssentialAlpha)
+                        .size(26.dp)
+                        .liquidGlassChipSurface(
+                            shape = CircleShape,
+                            cornerRadius = 13.dp,
+                            isActive = false,
+                            isEnabled = !uiState.isCapturing
+                        )
+                        .liquidTactileClickable(
+                            enabled = !uiState.isCapturing,
                             onClick = onOpenSettings
                         )
                         .testTag("top_settings_button"),

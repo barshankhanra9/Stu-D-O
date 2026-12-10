@@ -20,16 +20,64 @@ enum class CameraMode(
     VIDEO("VIDEO"),
     PANORAMA("PANORAMA", isMoreDrawerMode = true),
     TIMELAPSE("TIMELAPSE", isMoreDrawerMode = true),
-    SLOW_MOTION("SLOW-MO", isMoreDrawerMode = true);
+    SLOW_MOTION("SLOW-MO", isMoreDrawerMode = true),
+    DUAL_PHOTO("DUAL PHOTO", isMoreDrawerMode = true),
+    DUAL_VIDEO("DUAL VIDEO", isMoreDrawerMode = true),
+    SPOT_COLOR_PHOTO("SPOT PHOTO", isMoreDrawerMode = true),
+    SPOT_COLOR_VIDEO("SPOT VIDEO", isMoreDrawerMode = true);
 
     companion object {
         val primaryDockModes: List<CameraMode>
             get() = listOf(PHOTO, PORTRAIT, NIGHT, PRO, VIDEO)
 
         val moreDrawerModes: List<CameraMode>
-            get() = listOf(PANORAMA, TIMELAPSE, SLOW_MOTION)
+            get() = listOf(
+                PANORAMA,
+                TIMELAPSE,
+                SLOW_MOTION,
+                DUAL_PHOTO,
+                DUAL_VIDEO,
+                SPOT_COLOR_PHOTO,
+                SPOT_COLOR_VIDEO
+            )
     }
 }
+
+enum class DualCaptureLayout(val displayName: String, val shortLabel: String) {
+    SPLIT_SCREEN("Split Screen", "SPLIT"),
+    GLASS_PIP("Glass PiP Card", "PIP"),
+    LENS_BUBBLE("Lens Bubble", "BUBBLE")
+}
+
+enum class DualSplitAxis {
+    VERTICAL_STACK,
+    SIDE_BY_SIDE
+}
+
+enum class SpotColorPreset(
+    val displayName: String,
+    val color: Color,
+    val argb: Int,
+    val hueDegrees: Float,
+    val saturation: Float
+) {
+    RED("Red", Color(0xFFE03C31), 0xFFE03C31.toInt(), 4f, 0.78f),
+    CHAMPAGNE_GOLD("Champagne Gold", Color(0xFFE2B144), 0xFFE2B144.toInt(), 42f, 0.70f),
+    BLUE("Blue", Color(0xFF2F80ED), 0xFF2F80ED.toInt(), 214f, 0.80f),
+    GREEN("Green", Color(0xFF10B981), 0xFF10B981.toInt(), 160f, 0.91f)
+}
+
+@Immutable
+data class SpotColorLoupeState(
+    val isVisible: Boolean = false,
+    val normalizedX: Float = 0.5f,
+    val normalizedY: Float = 0.5f,
+    val sampledColorArgb: Int = SpotColorPreset.CHAMPAGNE_GOLD.argb,
+    val sampledHueDegrees: Float = SpotColorPreset.CHAMPAGNE_GOLD.hueDegrees,
+    val sampledSaturation: Float = SpotColorPreset.CHAMPAGNE_GOLD.saturation,
+    val sampledHex: String = "#E2B144",
+    val timestampMs: Long = 0L
+)
 
 enum class NightExposureMode(
     val displayName: String,
@@ -1194,7 +1242,23 @@ data class CameraUiState(
     val panoramaTiltDegrees: Float = 0f,
     val panoramaTargetStepDegrees: Float = 15f,
     val isPanoramaStitching: Boolean = false,
-    val panoramaStatusText: String = ""
+    val panoramaStatusText: String = "",
+    // Dual Capture Mode State (Front + Rear Concurrent)
+    val dualCaptureLayout: DualCaptureLayout = DualCaptureLayout.SPLIT_SCREEN,
+    val dualSplitAxis: DualSplitAxis = DualSplitAxis.VERTICAL_STACK,
+    val isDualCameraSwapped: Boolean = false,
+    val dualPipOffsetNormalized: Offset = Offset(0.74f, 0.28f),
+    val isDualCameraSupported: Boolean = true,
+    val dualCameraUnsupportedMessage: String? = null,
+    val isDualCaptureEncoding: Boolean = false,
+    // Spot Color Mode State (Real-time GLSL Color Isolation)
+    val spotColorTargetArgb: Int = SpotColorPreset.CHAMPAGNE_GOLD.argb,
+    val spotColorHueDegrees: Float = SpotColorPreset.CHAMPAGNE_GOLD.hueDegrees,
+    val spotColorSaturation: Float = SpotColorPreset.CHAMPAGNE_GOLD.saturation,
+    val spotColorTolerancePercent: Float = 28f,
+    val spotColorSelectedPreset: SpotColorPreset? = SpotColorPreset.CHAMPAGNE_GOLD,
+    val spotColorLoupe: SpotColorLoupeState = SpotColorLoupeState(),
+    val isSpotColorEncoding: Boolean = false
 ) {
     val effectiveTimerSeconds: Int
         get() = selectedTimer.effectiveSeconds(customTimerSeconds)
@@ -1219,6 +1283,17 @@ data class CameraUiState(
 
     val isVideoSessionMode: Boolean
         get() = cameraMode == CameraMode.VIDEO || cameraMode == CameraMode.SLOW_MOTION
+
+    val isDualCaptureMode: Boolean
+        get() = cameraMode == CameraMode.DUAL_PHOTO || cameraMode == CameraMode.DUAL_VIDEO
+
+    val isSpotColorMode: Boolean
+        get() = cameraMode == CameraMode.SPOT_COLOR_PHOTO || cameraMode == CameraMode.SPOT_COLOR_VIDEO
+
+    val isAnyVideoCaptureMode: Boolean
+        get() = isVideoSessionMode ||
+            cameraMode == CameraMode.DUAL_VIDEO ||
+            cameraMode == CameraMode.SPOT_COLOR_VIDEO
 
     val timelapseOutputSeconds: Long
         get() = (timelapseFramesCaptured / 30L)

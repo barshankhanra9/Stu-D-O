@@ -878,7 +878,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             state.isTimelapseRecording ||
             state.isTimelapseEncoding ||
             state.isPanoramaCapturing ||
-            state.isPanoramaStitching
+            state.isPanoramaStitching ||
+            state.isDualCaptureEncoding ||
+            state.isSpotColorEncoding
         ) {
             return
         }
@@ -908,6 +910,130 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         setCameraMode(CameraMode.PHOTO)
     }
 
+    private var spotLoupeAutoHideJob: Job? = null
+
+    fun attachDualCaptureGlView(view: com.example.dual.DualCaptureGLSurfaceView?) {
+        modeRegistry.dualPhotoController.attachGlView(view)
+        modeRegistry.dualVideoController.attachGlView(view)
+    }
+
+    fun attachSpotColorGlView(view: com.example.spotcolor.SpotColorGLSurfaceView?) {
+        modeRegistry.spotColorPhotoController.attachGlView(view)
+        modeRegistry.spotColorVideoController.attachGlView(view)
+    }
+
+    fun setDualCaptureLayout(layout: com.example.model.DualCaptureLayout) {
+        if (_uiState.value.dualCaptureLayout == layout) return
+        triggerHapticFeedback()
+        _uiState.update { it.copy(dualCaptureLayout = layout) }
+    }
+
+    fun toggleDualSplitAxis() {
+        triggerHapticFeedback()
+        _uiState.update { cur ->
+            val next = if (cur.dualSplitAxis == com.example.model.DualSplitAxis.VERTICAL_STACK) {
+                com.example.model.DualSplitAxis.SIDE_BY_SIDE
+            } else {
+                com.example.model.DualSplitAxis.VERTICAL_STACK
+            }
+            cur.copy(dualSplitAxis = next)
+        }
+    }
+
+    fun swapDualCaptureCameras() {
+        if (!_uiState.value.isDualCameraSupported) return
+        triggerHapticFeedback()
+        _uiState.update { it.copy(isDualCameraSwapped = !it.isDualCameraSwapped) }
+    }
+
+    fun updateDualPipOffset(normalizedOffset: androidx.compose.ui.geometry.Offset) {
+        _uiState.update {
+            it.copy(
+                dualPipOffsetNormalized = androidx.compose.ui.geometry.Offset(
+                    x = normalizedOffset.x.coerceIn(0.18f, 0.82f),
+                    y = normalizedOffset.y.coerceIn(0.16f, 0.84f)
+                )
+            )
+        }
+    }
+
+    fun setDualCameraSupportStatus(supported: Boolean, unsupportedMessage: String? = null) {
+        _uiState.update {
+            it.copy(
+                isDualCameraSupported = supported,
+                dualCameraUnsupportedMessage = if (supported) null else unsupportedMessage,
+                isCameraReady = true
+            )
+        }
+    }
+
+    fun selectSpotColorPreset(preset: com.example.model.SpotColorPreset) {
+        spotLoupeAutoHideJob?.cancel()
+        triggerHapticFeedback()
+        _uiState.update {
+            it.copy(
+                spotColorSelectedPreset = preset,
+                spotColorTargetArgb = preset.argb,
+                spotColorHueDegrees = preset.hueDegrees,
+                spotColorSaturation = preset.saturation,
+                spotColorLoupe = it.spotColorLoupe.copy(isVisible = false)
+            )
+        }
+    }
+
+    fun setSpotColorSampled(
+        sample: com.example.spotcolor.SpotColorSample,
+        normalizedX: Float,
+        normalizedY: Float
+    ) {
+        triggerHapticFeedback()
+        _uiState.update {
+            it.copy(
+                spotColorSelectedPreset = null,
+                spotColorTargetArgb = sample.argb,
+                spotColorHueDegrees = sample.hueDegrees,
+                spotColorSaturation = sample.saturation,
+                spotColorLoupe = com.example.model.SpotColorLoupeState(
+                    isVisible = true,
+                    normalizedX = normalizedX.coerceIn(0f, 1f),
+                    normalizedY = normalizedY.coerceIn(0f, 1f),
+                    sampledColorArgb = sample.argb,
+                    sampledHueDegrees = sample.hueDegrees,
+                    sampledSaturation = sample.saturation,
+                    sampledHex = sample.hexCode,
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+        }
+        spotLoupeAutoHideJob?.cancel()
+        spotLoupeAutoHideJob = viewModelScope.launch {
+            delay(2400L)
+            _uiState.update { cur ->
+                if (cur.spotColorLoupe.isVisible) {
+                    cur.copy(spotColorLoupe = cur.spotColorLoupe.copy(isVisible = false))
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fun setSpotColorTolerancePercent(tolerancePercent: Float) {
+        val clamped = tolerancePercent.coerceIn(10f, 60f)
+        _uiState.update { it.copy(spotColorTolerancePercent = clamped) }
+    }
+
+    fun dismissSpotColorLoupe() {
+        spotLoupeAutoHideJob?.cancel()
+        _uiState.update { cur ->
+            if (cur.spotColorLoupe.isVisible) {
+                cur.copy(spotColorLoupe = cur.spotColorLoupe.copy(isVisible = false))
+            } else {
+                cur
+            }
+        }
+    }
+
     fun setTimelapseIntervalSeconds(seconds: Int) {
         val state = _uiState.value
         if (state.isTimelapseRecording || state.isTimelapseEncoding) return
@@ -935,17 +1061,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCameraMode(mode: CameraMode) {
         val curState = _uiState.value
-        if (curState.isNightCapturing ||
+        if (curState.isRecordingVideo ||
+            curState.isNightCapturing ||
             curState.isTimelapseRecording ||
             curState.isTimelapseEncoding ||
             curState.isPanoramaCapturing ||
-            curState.isPanoramaStitching
+            curState.isPanoramaStitching ||
+            curState.isDualCaptureEncoding ||
+            curState.isSpotColorEncoding
         ) {
             return
         }
         val currentMode = curState.cameraMode
         if (currentMode != mode) {
             dismissScreenFlash()
+            spotLoupeAutoHideJob?.cancel()
             modeRegistry.getController(currentMode).release()
             val wasPortrait = (currentMode == CameraMode.PORTRAIT)
             val enteringPortrait = (mode == CameraMode.PORTRAIT)
@@ -955,6 +1085,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val enteringSlowMo = (mode == CameraMode.SLOW_MOTION)
             val wasVideoSession = (currentMode == CameraMode.VIDEO || currentMode == CameraMode.SLOW_MOTION)
             val enteringVideoSession = (mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MOTION)
+            val wasDual = (currentMode == CameraMode.DUAL_PHOTO || currentMode == CameraMode.DUAL_VIDEO)
+            val enteringDual = (mode == CameraMode.DUAL_PHOTO || mode == CameraMode.DUAL_VIDEO)
+            val wasSpotColor = (currentMode == CameraMode.SPOT_COLOR_PHOTO || currentMode == CameraMode.SPOT_COLOR_VIDEO)
+            val enteringSpotColor = (mode == CameraMode.SPOT_COLOR_PHOTO || mode == CameraMode.SPOT_COLOR_VIDEO)
             val isFront = (curState.lensFacing == CameraSelector.LENS_FACING_FRONT)
             val cap = getActiveLensCapability(isFront)
             val videoSupportedForLens = cap?.isVideoRecordingSupported ?: true
@@ -975,10 +1109,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val switchingSlowMo = wasSlowMo != enteringSlowMo
                 val switchingPortrait = wasPortrait != enteringPortrait
                 val switchingNight = wasNight != enteringNight
+                val switchingDual = wasDual != enteringDual
+                val switchingSpotColor = wasSpotColor != enteringSpotColor
                 it.copy(
                     cameraMode = mode,
                     isMoreDrawerExpanded = false,
-                    isCameraReady = if (switchingVideoSession || switchingSlowMo || switchingPortrait || switchingNight) false else it.isCameraReady,
+                    isCameraReady = if (switchingVideoSession || switchingSlowMo || switchingPortrait || switchingNight || switchingDual || switchingSpotColor) false else it.isCameraReady,
                     activeCameraPanel = com.example.model.ActiveCameraPanel.NONE,
                     isFilterSelectorOpen = false,
                     isQuickSettingsOpen = false,
@@ -988,21 +1124,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     isFocusPeakingEnabled = if (mode == CameraMode.PRO) it.isFocusPeakingEnabled else false,
                     isZebraStripesEnabled = if (mode == CameraMode.PRO) it.isZebraStripesEnabled else false,
                     showExposureSlider = false,
-                    isVideoRecordingSupported = if (enteringVideoSession) videoSupportedForLens else it.isVideoRecordingSupported,
+                    isVideoRecordingSupported = if (enteringVideoSession) videoSupportedForLens else if (enteringDual || enteringSpotColor) true else it.isVideoRecordingSupported,
                     isPortraitSubjectDetected = if (enteringPortrait) it.isPortraitSubjectDetected else false,
                     portraitSubjectCount = if (enteringPortrait) it.portraitSubjectCount else 0,
                     isPortraitLiveBlurPausedByWatchdog = if (enteringPortrait) it.isPortraitLiveBlurPausedByWatchdog else false,
                     portraitLiveFps = if (enteringPortrait) it.portraitLiveFps else 0f,
                     portraitPreviewStrategy = if (enteringPortrait) com.example.model.PortraitPreviewStrategy.CHECKING else it.portraitPreviewStrategy,
                     isNightExtensionSupported = if (enteringNight) it.isNightExtensionSupported else false,
-                    nightCaptureEngine = if (enteringNight) it.nightCaptureEngine else com.example.model.NightCaptureEngine.MULTI_FRAME_STACK
+                    nightCaptureEngine = if (enteringNight) it.nightCaptureEngine else com.example.model.NightCaptureEngine.MULTI_FRAME_STACK,
+                    isDualCameraSupported = if (enteringDual) it.isDualCameraSupported else true,
+                    dualCameraUnsupportedMessage = if (enteringDual) it.dualCameraUnsupportedMessage else null,
+                    spotColorLoupe = if (enteringSpotColor) it.spotColorLoupe else it.spotColorLoupe.copy(isVisible = false)
                 )
             }
             syncImageCaptureFlashMode(state = updatedState)
             if (enteringNight) {
                 recomputeNightDurationEstimate()
             }
-            if (enteringVideoSession) {
+            if (enteringVideoSession || enteringDual || enteringSpotColor) {
                 _histogramBins.value = emptyList()
                 _histogramData.value = com.example.model.HistogramData.Empty
             }
@@ -1085,6 +1224,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLens() {
+        if (_uiState.value.isDualCaptureMode) {
+            swapDualCaptureCameras()
+            return
+        }
         if (_uiState.value.isRecordingVideo) return
 
         val currentFacing = _uiState.value.lensFacing
@@ -1438,7 +1581,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val usesCaptureTimer = currentMode == CameraMode.PHOTO ||
             currentMode == CameraMode.PORTRAIT ||
             currentMode == CameraMode.NIGHT ||
-            currentMode == CameraMode.PRO
+            currentMode == CameraMode.PRO ||
+            currentMode == CameraMode.DUAL_PHOTO ||
+            currentMode == CameraMode.SPOT_COLOR_PHOTO
 
         if (usesCaptureTimer) {
             val timer = state.selectedTimer
@@ -2354,9 +2499,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun togglePauseResumeVideoRecording() {
-        if (!_uiState.value.isRecordingVideo) return
+        val state = _uiState.value
+        if (!state.isRecordingVideo) return
+        when (state.cameraMode) {
+            CameraMode.DUAL_VIDEO -> {
+                modeRegistry.dualVideoController.pauseOrResumeRecording()
+                return
+            }
+            CameraMode.SPOT_COLOR_VIDEO -> {
+                modeRegistry.spotColorVideoController.pauseOrResumeRecording()
+                return
+            }
+            else -> Unit
+        }
         triggerHapticFeedback()
-        if (_uiState.value.isRecordingPaused) {
+        if (state.isRecordingPaused) {
             resumeVideoRecording()
         } else {
             pauseVideoRecording()
@@ -2392,6 +2549,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleAudioEnabled() {
         val next = !_uiState.value.isAudioEnabled
         preferencesRepo.saveVideoAudioEnabled(next)
+        modeRegistry.dualVideoController.updateAudioMuted(!next)
+        modeRegistry.spotColorVideoController.updateAudioMuted(!next)
         triggerHapticFeedback()
         _uiState.update {
             it.copy(
@@ -2403,6 +2562,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAudioEnabled(enabled: Boolean) {
         preferencesRepo.saveVideoAudioEnabled(enabled)
+        modeRegistry.dualVideoController.updateAudioMuted(!enabled)
+        modeRegistry.spotColorVideoController.updateAudioMuted(!enabled)
         _uiState.update { it.copy(isAudioEnabled = enabled) }
     }
 
