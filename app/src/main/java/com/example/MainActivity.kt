@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -11,6 +13,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -24,6 +27,21 @@ import com.example.viewmodel.CameraViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal fun extractIncomingImageUri(intent: Intent?): Uri? {
+    if (intent == null) return null
+    return when (intent.action) {
+        Intent.ACTION_EDIT, Intent.ACTION_VIEW -> {
+            intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        }
+        Intent.ACTION_SEND -> {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                ?: intent.data
+        }
+        else -> null
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -53,6 +71,13 @@ class MainActivity : ComponentActivity() {
             .build()
         Coil.setImageLoader(imageLoader)
 
+        // Handle cold-launch external gallery/share intents cleanly once
+        if (savedInstanceState == null) {
+            extractIncomingImageUri(intent)?.let { incomingUri ->
+                cameraViewModel.handleExternalImageIntent(incomingUri)
+            }
+        }
+
         // Observe keep-screen-awake setting
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -69,6 +94,21 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Return smoothly to the calling gallery app after external editor save or close
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                cameraViewModel.uiState
+                    .map { it.shouldFinishToCaller }
+                    .distinctUntilChanged()
+                    .collect { shouldFinish ->
+                        if (shouldFinish) {
+                            cameraViewModel.consumeFinishToCaller()
+                            finish()
+                        }
+                    }
+            }
+        }
+
         setContent {
             StuDOTheme {
                 Surface(
@@ -78,6 +118,14 @@ class MainActivity : ComponentActivity() {
                     CameraScreen(viewModel = cameraViewModel)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingImageUri(intent)?.let { incomingUri ->
+            cameraViewModel.handleExternalImageIntent(incomingUri)
         }
     }
 

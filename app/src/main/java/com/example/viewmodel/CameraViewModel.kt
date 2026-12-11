@@ -138,6 +138,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var recordingTimerJob: Job? = null
     private var countdownJob: Job? = null
     private var galleryRefreshJob: Job? = null
+    private var mediaObserverJob: Job? = null
+    private var externalIntentJob: Job? = null
+    private var mediaStoreObserver: android.database.ContentObserver? = null
     private var screenFlashTimeoutJob: Job? = null
     private var nightCaptureJob: Job? = null
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
@@ -243,9 +246,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     allMedia
                 }
                 withContext(Dispatchers.Main) {
+                    val newestItem = finalMedia.firstOrNull()
                     _uiState.update {
                         it.copy(
                             lastCapturedUri = uri,
+                            latestMediaItem = newestItem,
                             galleryItems = finalMedia,
                             galleryMediaRevision = it.galleryMediaRevision + 1L,
                             shutterFlashTrigger = System.currentTimeMillis(),
@@ -364,6 +369,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         refreshLensCapabilities()
         refreshRecycleBinState()
+        registerMediaStoreObserver()
         viewModelScope.launch(Dispatchers.IO) {
             cleanupOrphanedExportTempFiles()
         }
@@ -383,6 +389,44 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+        }
+    }
+
+    private fun registerMediaStoreObserver() {
+        if (mediaStoreObserver != null) return
+        val observer = object : android.database.ContentObserver(
+            android.os.Handler(android.os.Looper.getMainLooper())
+        ) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                scheduleObserverMediaRefresh()
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                scheduleObserverMediaRefresh()
+            }
+        }
+        mediaStoreObserver = observer
+        try {
+            appContext.contentResolver.registerContentObserver(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            appContext.contentResolver.registerContentObserver(
+                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+        } catch (_: Throwable) {}
+    }
+
+    private fun scheduleObserverMediaRefresh() {
+        mediaObserverJob?.cancel()
+        mediaObserverJob = viewModelScope.launch {
+            delay(180L)
+            refreshLatestMediaNow(mediaCaptureManager)
         }
     }
 
@@ -1675,7 +1719,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (meteringFlags != 0) {
             val point = pointFactory.createPoint(screenX, screenY)
             val action = FocusMeteringAction.Builder(point, meteringFlags)
-                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                .disableAutoCancel()
                 .build()
             activeCameraControl?.startFocusAndMetering(action)
         }
@@ -1693,22 +1737,85 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 focusPoint = Offset(screenX, screenY),
                 showFocusRing = true,
+                isFocusRingDimmed = false,
                 portraitFocusPointNormalized = normFocus
             )
         }
 
+        scheduleFocusIdleFade()
+    }
+
+    private fun scheduleFocusIdleFade(
+        dimDelayMs: Long = 2000L,
+        hideAfterDimDelayMs: Long = 2000L
+    ) {
         focusResetJob?.cancel()
         focusResetJob = viewModelScope.launch {
-            delay(3500)
-            _uiState.update { it.copy(showFocusRing = false) }
+            delay(dimDelayMs)
+            _uiState.update {
+                if (it.showFocusRing) it.copy(isFocusRingDimmed = true) else it
+            }
+            delay(hideAfterDimDelayMs)
+            _uiState.update {
+                it.copy(showFocusRing = false, isFocusRingDimmed = false)
+            }
         }
     }
 
-    fun keepFocusRingActive() {
-        focusResetJob?.cancel()
-        focusResetJob = viewModelScope.launch {
-            delay(3000)
-            _uiState.update { it.copy(showFocusRing = false) }
+    @JvmOverloads
+    fun keepFocusRingActive(isActivelyDragging: Boolean = false) {
+        _uiState.update {
+            if (it.isFocusRingDimmed) it.copy(isFocusRingDimmed = false) else it
+        }
+        if (isActivelyDragging) {
+            focusResetJob?.cancel()
+        } else {
+            scheduleFocusIdleFade()
+        }
+    }
+
+    @JvmOverloads
+    fun resetFocusAndExposure(screenX: Float? = null, screenY: Float? = null) {
+        try {
+            activeCameraControl?.cancelFocusAndMetering()
+        } catch (_: Exception) {}
+
+        val minEv = _uiState.value.minExposureIndex
+        val maxEv = _uiState.value.maxExposureIndex
+        val resetEv = 0.coerceIn(minEv, maxEv.coerceAtLeast(minEv))
+        try {
+            activeCameraControl?.setExposureCompensationIndex(resetEv)
+        } catch (_: Exception) {}
+
+        val resetPoint = if (screenX != null && screenY != null) {
+            Offset(screenX, screenY)
+        } else {
+            _uiState.value.focusPoint
+        }
+
+        _uiState.update { current ->
+            val isProAutoExp = current.cameraMode == CameraMode.PRO &&
+                current.proSettings.iso == null &&
+                current.proSettings.shutterSpeedNanos == null
+            current.copy(
+                exposureIndex = resetEv,
+                exposureResetTrigger = current.exposureResetTrigger + 1L,
+                focusPoint = resetPoint,
+                showFocusRing = resetPoint != null,
+                isFocusRingDimmed = false,
+                portraitFocusPointNormalized = null,
+                proSettings = if (isProAutoExp) {
+                    current.proSettings.copy(evCompensation = resetEv)
+                } else {
+                    current.proSettings
+                }
+            )
+        }
+
+        if (resetPoint != null) {
+            scheduleFocusIdleFade(dimDelayMs = 1200L, hideAfterDimDelayMs = 900L)
+        } else {
+            focusResetJob?.cancel()
         }
     }
 
@@ -2496,6 +2603,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         galleryItems = allMedia,
+                        latestMediaItem = allMedia.firstOrNull() ?: it.latestMediaItem,
                         userMessage = msg
                     )
                 }
@@ -2610,6 +2718,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                         _uiState.update {
                                             it.copy(
                                                 lastCapturedUri = uri,
+                                                latestMediaItem = finalMedia.firstOrNull(),
                                                 galleryItems = finalMedia,
                                                 userMessage = savedMsg
                                             )
@@ -2739,23 +2848,177 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadGallery(mediaCaptureManager: MediaCaptureManager) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = mediaCaptureManager.getAllMedia()
-            // Pre-warm thumbnail for the most recent video if present
-            items.firstOrNull { it.isVideo }?.let { vid ->
+        viewModelScope.launch {
+            refreshLatestMediaNow(mediaCaptureManager)
+        }
+    }
+
+    @JvmOverloads
+    fun refreshLatestMedia(mediaCaptureManager: MediaCaptureManager = this.mediaCaptureManager) {
+        viewModelScope.launch {
+            refreshLatestMediaNow(mediaCaptureManager)
+        }
+    }
+
+    private suspend fun refreshLatestMediaNow(mediaCaptureManager: MediaCaptureManager) {
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.inFlightCapturesCount > 0 || stateSnapshot.isSavingMedia || stateSnapshot.isCapturing) {
+            return
+        }
+        val (latestValid, items) = withContext(Dispatchers.IO) {
+            val latest = mediaCaptureManager.getLatestValidMediaItem()
+            val all = mediaCaptureManager.getAllMedia()
+            val resolvedLatest = latest ?: all.firstOrNull()
+            if (resolvedLatest?.isVideo == true) {
                 try {
-                    VideoThumbnailUtil.loadThumbnail(appContext, vid.uri)
+                    VideoThumbnailUtil.loadThumbnail(appContext, resolvedLatest.uri)
                 } catch (_: Throwable) {}
             }
-            withContext(Dispatchers.Main) {
-                _uiState.update {
-                    it.copy(
+            resolvedLatest to all
+        }
+        withContext(Dispatchers.Main) {
+            _uiState.update { cur ->
+                if (cur.inFlightCapturesCount > 0 || cur.isSavingMedia || cur.isCapturing) {
+                    cur
+                } else {
+                    val nextUri = latestValid?.uri
+                    val changed = cur.lastCapturedUri != nextUri ||
+                        cur.latestMediaItem?.uri != nextUri ||
+                        cur.galleryItems != items
+                    val nextGalleryIdx = if (items.isEmpty()) {
+                        0
+                    } else {
+                        cur.currentGalleryIndex.coerceIn(0, items.lastIndex)
+                    }
+                    cur.copy(
                         galleryItems = items,
-                        lastCapturedUri = items.firstOrNull()?.uri ?: it.lastCapturedUri
+                        latestMediaItem = latestValid,
+                        lastCapturedUri = nextUri,
+                        currentGalleryIndex = nextGalleryIdx,
+                        isGalleryOpen = if (items.isEmpty()) false else cur.isGalleryOpen,
+                        selectedQuickPhotoUri = if (items.isEmpty()) null else cur.selectedQuickPhotoUri,
+                        galleryMediaRevision = if (changed) cur.galleryMediaRevision + 1L else cur.galleryMediaRevision
                     )
                 }
             }
         }
+    }
+
+    fun handleExternalImageIntent(incomingUri: Uri) {
+        dismissScreenFlash()
+        cleanupEditorWatermarkTempFiles()
+        externalIntentJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isExternalEditorLaunch = true,
+                isPhotoEditorOpen = true,
+                isEditingPhotoImported = true,
+                shouldFinishToCaller = false,
+                isGalleryOpen = false,
+                isSettingsOpen = false,
+                isWatermarkStudioOpen = false,
+                isPortraitEditorOpen = false,
+                isRecycleBinOpen = false,
+                editorWatermarkTarget = null,
+                pendingEditorWatermarkResult = null
+            )
+        }
+        externalIntentJob = viewModelScope.launch(Dispatchers.IO) {
+            val tempFile = copyExternalUriToCacheFile(incomingUri)
+            withContext(Dispatchers.Main) {
+                if (tempFile != null && tempFile.exists() && tempFile.length() > 0L) {
+                    deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
+                    val cachedUri = Uri.fromFile(tempFile)
+                    _uiState.update {
+                        it.copy(
+                            isExternalEditorLaunch = true,
+                            isPhotoEditorOpen = true,
+                            editingPhotoUri = cachedUri,
+                            externalEditorTempFilePath = tempFile.absolutePath,
+                            isEditingPhotoImported = true,
+                            shouldFinishToCaller = false
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isExternalEditorLaunch = false,
+                            isPhotoEditorOpen = false,
+                            editingPhotoUri = null,
+                            isEditingPhotoImported = false,
+                            userMessage = "Unable to open image from external app"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun copyExternalUriToCacheFile(incomingUri: Uri): java.io.File? {
+        return try {
+            val dir = appContext.cacheDir ?: return null
+            if (!dir.exists()) dir.mkdirs()
+            val mime = try {
+                appContext.contentResolver.getType(incomingUri)?.lowercase(java.util.Locale.US)
+            } catch (_: Throwable) {
+                null
+            }
+            val ext = when {
+                mime?.contains("png") == true -> "png"
+                mime?.contains("webp") == true -> "webp"
+                mime?.contains("heif") == true -> "heif"
+                mime?.contains("heic") == true -> "heic"
+                mime?.contains("dng") == true -> "dng"
+                else -> "jpg"
+            }
+            val outFile = java.io.File(dir, "studo_ext_edit_${System.currentTimeMillis()}.$ext")
+            val copied = appContext.contentResolver.openInputStream(incomingUri)?.use { input ->
+                outFile.outputStream().use { output ->
+                    input.copyTo(output) > 0L
+                }
+            } ?: false
+            if (copied && outFile.exists() && outFile.length() > 0L) {
+                outFile
+            } else {
+                outFile.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun deleteExternalEditorTempFile(path: String?) {
+        if (path.isNullOrBlank()) return
+        try {
+            val file = java.io.File(path)
+            if (file.exists()) {
+                file.delete()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun switchFromExternalEditorToCamera() {
+        externalIntentJob?.cancel()
+        cleanupEditorWatermarkTempFiles()
+        val tempPath = _uiState.value.externalEditorTempFilePath
+        deleteExternalEditorTempFile(tempPath)
+        _uiState.update {
+            it.copy(
+                isExternalEditorLaunch = false,
+                isPhotoEditorOpen = false,
+                editingPhotoUri = null,
+                externalEditorTempFilePath = null,
+                isEditingPhotoImported = false,
+                editorWatermarkTarget = null,
+                pendingEditorWatermarkResult = null,
+                shouldFinishToCaller = false
+            )
+        }
+    }
+
+    fun consumeFinishToCaller() {
+        _uiState.update { it.copy(shouldFinishToCaller = false) }
     }
 
     fun openGallery(mediaCaptureManager: MediaCaptureManager, targetUri: Uri? = null) {
@@ -2774,9 +3037,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         galleryItems = items,
+                        latestMediaItem = items.firstOrNull(),
+                        lastCapturedUri = items.firstOrNull()?.uri,
                         currentGalleryIndex = initialIndex,
                         isGalleryOpen = items.isNotEmpty(),
-                        selectedQuickPhotoUri = if (items.isNotEmpty()) items[initialIndex].uri else targetUri
+                        selectedQuickPhotoUri = if (items.isNotEmpty()) items[initialIndex].uri else null
                     )
                 }
             }
@@ -2797,9 +3062,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cleanupEditorWatermarkTempFiles()
         _uiState.update {
             it.copy(
+                isExternalEditorLaunch = false,
                 isPhotoEditorOpen = true,
                 editingPhotoUri = uri,
+                externalEditorTempFilePath = null,
                 isEditingPhotoImported = isImported,
+                shouldFinishToCaller = false,
                 editorWatermarkTarget = null,
                 pendingEditorWatermarkResult = null
             )
@@ -2807,35 +3075,61 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closePhotoEditor() {
+        externalIntentJob?.cancel()
         cleanupEditorWatermarkTempFiles()
+        val wasExternal = _uiState.value.isExternalEditorLaunch
+        val tempPath = _uiState.value.externalEditorTempFilePath
+        deleteExternalEditorTempFile(tempPath)
         _uiState.update {
             it.copy(
                 isPhotoEditorOpen = false,
+                isExternalEditorLaunch = false,
                 editingPhotoUri = null,
+                externalEditorTempFilePath = null,
                 isEditingPhotoImported = false,
                 editorWatermarkTarget = null,
-                pendingEditorWatermarkResult = null
+                pendingEditorWatermarkResult = null,
+                shouldFinishToCaller = wasExternal
             )
         }
     }
 
     fun onPhotoEdited(mediaCaptureManager: MediaCaptureManager, savedCopyUri: Uri) {
+        externalIntentJob?.cancel()
         cleanupEditorWatermarkTempFiles()
+        val wasExternal = _uiState.value.isExternalEditorLaunch
+        val tempPath = _uiState.value.externalEditorTempFilePath
         viewModelScope.launch(Dispatchers.IO) {
+            deleteExternalEditorTempFile(tempPath)
             val items = mediaCaptureManager.getAllMedia()
             val newIdx = items.indexOfFirst { it.uri == savedCopyUri }.coerceAtLeast(0)
+            val latestItem = items.firstOrNull()
             withContext(Dispatchers.Main) {
+                if (wasExternal) {
+                    try {
+                        android.widget.Toast.makeText(
+                            appContext,
+                            "Photo saved to Gallery",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Throwable) {}
+                }
                 _uiState.update {
                     it.copy(
                         galleryItems = items,
+                        latestMediaItem = latestItem,
                         currentGalleryIndex = newIdx,
-                        lastCapturedUri = savedCopyUri,
+                        lastCapturedUri = latestItem?.uri ?: savedCopyUri,
                         isPhotoEditorOpen = false,
+                        isExternalEditorLaunch = false,
                         editingPhotoUri = null,
+                        externalEditorTempFilePath = null,
                         isEditingPhotoImported = false,
                         editorWatermarkTarget = null,
                         pendingEditorWatermarkResult = null,
-                        userMessage = "Photo saved as copy"
+                        shouldFinishToCaller = wasExternal,
+                        galleryMediaRevision = it.galleryMediaRevision + 1L,
+                        userMessage = if (wasExternal) null else "Photo saved as copy"
                     )
                 }
             }
@@ -2876,6 +3170,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     privateOriginalStorage.unlinkGalleryUri(item.uri)
                     portraitSidecarStorage.unlinkGalleryUri(item.uri)
                     val updatedItems = mediaCaptureManager.getAllMedia()
+                    val latestValid = updatedItems.firstOrNull()
                     val updatedBin = recycleBinManager.getBinItems()
                     val nextIndex = if (updatedItems.isEmpty()) {
                         0
@@ -2886,10 +3181,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _uiState.update {
                             it.copy(
                                 galleryItems = updatedItems,
+                                latestMediaItem = latestValid,
                                 currentGalleryIndex = nextIndex,
                                 isGalleryOpen = updatedItems.isNotEmpty(),
                                 selectedQuickPhotoUri = if (updatedItems.isNotEmpty()) updatedItems[nextIndex].uri else null,
-                                lastCapturedUri = updatedItems.firstOrNull()?.uri,
+                                lastCapturedUri = latestValid?.uri,
                                 binItems = updatedBin,
                                 binCount = updatedBin.size,
                                 galleryMediaRevision = it.galleryMediaRevision + 1L,
@@ -2966,10 +3262,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val refreshedMedia = mediaCaptureManager.getAllMedia()
                     val refreshedBin = recycleBinManager.getBinItems()
                     withContext(Dispatchers.Main) {
+                        val newestItem = refreshedMedia.firstOrNull()
                         _uiState.update {
                             it.copy(
                                 galleryItems = refreshedMedia,
-                                lastCapturedUri = refreshedMedia.firstOrNull()?.uri ?: it.lastCapturedUri,
+                                latestMediaItem = newestItem,
+                                lastCapturedUri = newestItem?.uri,
                                 binItems = refreshedBin,
                                 binCount = refreshedBin.size,
                                 galleryMediaRevision = it.galleryMediaRevision + 1L,
@@ -3047,7 +3345,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         try {
             activeCameraControl?.setExposureCompensationIndex(clamped)
         } catch (_: Exception) {}
-        _uiState.update { it.copy(exposureIndex = clamped) }
+        _uiState.update { it.copy(exposureIndex = clamped, isFocusRingDimmed = false) }
     }
 
     fun toggleExposureSlider() {
@@ -3290,6 +3588,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     name.startsWith("studo_clean_export_") ||
                         name.startsWith("studo_wm_export_") ||
                         name.startsWith("studo_portrait_export_") ||
+                        name.startsWith("studo_ext_edit_") ||
                         name.startsWith("studo_proc_") ||
                         name.startsWith("mmap_in_") ||
                         name.startsWith("mmap_out_") ||
@@ -4625,6 +4924,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         recordingTimerJob?.cancel()
         countdownJob?.cancel()
         galleryRefreshJob?.cancel()
+        mediaObserverJob?.cancel()
+        externalIntentJob?.cancel()
+        mediaStoreObserver?.let { obs ->
+            try {
+                appContext.contentResolver.unregisterContentObserver(obs)
+            } catch (_: Throwable) {}
+        }
+        mediaStoreObserver = null
+        deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
         nightCaptureJob?.cancel()
         if (_uiState.value.isRecordingVideo || activeRecording != null) {
             try {

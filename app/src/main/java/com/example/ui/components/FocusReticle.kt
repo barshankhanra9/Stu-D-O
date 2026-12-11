@@ -1,16 +1,18 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -25,27 +27,40 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.StuDOFocusYellow
+import com.example.ui.theme.LiquidGlassSurfaceFill
 import com.example.ui.theme.StuDOWhite
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -59,183 +74,416 @@ fun FocusReticle(
     isExposureSupported: Boolean,
     onExposureChanged: (Int) -> Unit,
     onInteraction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDimmed: Boolean = false,
+    exposureResetTrigger: Long = 0L,
+    containerSize: IntSize = IntSize.Zero,
+    onDragStateChanged: (Boolean) -> Unit = {}
 ) {
     if (!visible) return
 
     val density = LocalDensity.current
-    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    val coroutineScope = rememberCoroutineScope()
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
 
-    val scaleAnim = remember { Animatable(1.35f) }
-    val alphaAnim = remember { Animatable(0f) }
-
-    LaunchedEffect(point) {
-        scaleAnim.snapTo(1.35f)
-        alphaAnim.snapTo(1f)
-        scaleAnim.animateTo(
-            targetValue = 1.0f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-        )
+    val containerWidthPx = if (containerSize.width > 0) {
+        containerSize.width.toFloat()
+    } else {
+        with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    }
+    val containerHeightPx = if (containerSize.height > 0) {
+        containerSize.height.toFloat()
+    } else {
+        with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
     }
 
-    val reticleSize = 70.dp
-    val halfSize = with(density) { (reticleSize / 2).toPx() }
+    val reticleSize = 64.dp
+    val reticleSizePx = with(density) { reticleSize.toPx() }
+    val halfReticlePx = reticleSizePx / 2f
 
-    val sliderHeight = 110.dp
+    val sliderHeight = 140.dp
+    val sliderWidth = 38.dp
     val sliderHeightPx = with(density) { sliderHeight.toPx() }
+    val sliderWidthPx = with(density) { sliderWidth.toPx() }
+    val handleSize = 28.dp
+    val handleSizePx = with(density) { handleSize.toPx() }
+    val verticalTrackPaddingPx = with(density) { 10.dp.toPx() }
+    val trackTravelPx = (sliderHeightPx - handleSizePx - verticalTrackPaddingPx * 2f).coerceAtLeast(1f)
+    val sliderGapPx = with(density) { 14.dp.toPx() }
+    val edgeMarginPx = with(density) { 12.dp.toPx() }
 
-    // Place slider on the right unless point is near right edge
-    val isNearRightEdge = point.x > (screenWidthPx - with(density) { 90.dp.toPx() })
-    val sliderOffsetX = if (isNearRightEdge) -with(density) { 56.dp.toPx() } else halfSize + with(density) { 14.dp.toPx() }
+    val scaleAnim = remember { Animatable(1.28f) }
+    val sliderFloatAnim = remember { Animatable(exposureIndex.toFloat()) }
+    var isDragging by remember { mutableStateOf(false) }
+    var lastTapPoint by remember { mutableStateOf<Offset?>(null) }
+
+    val currentExposureIndex by rememberUpdatedState(exposureIndex)
+    val currentOnExposureChanged by rememberUpdatedState(onExposureChanged)
+    val currentOnInteraction by rememberUpdatedState(onInteraction)
+    val currentOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
+
+    // Pop-in spring animation on every tap-to-focus coordinate change
+    LaunchedEffect(point) {
+        val isNewTap = lastTapPoint != point
+        lastTapPoint = point
+        if (isNewTap) {
+            if (!isDragging) {
+                sliderFloatAnim.snapTo(currentExposureIndex.toFloat())
+            }
+            scaleAnim.snapTo(1.28f)
+            scaleAnim.animateTo(
+                targetValue = 1.0f,
+                animationSpec = spring(
+                    dampingRatio = 0.70f,
+                    stiffness = 420f
+                )
+            )
+        }
+    }
+
+    // Spring-animate the Sun slider back to 0.0 EV on double-tap reset (or external EV update)
+    LaunchedEffect(exposureResetTrigger, exposureIndex) {
+        if (!isDragging) {
+            val target = exposureIndex.toFloat().coerceIn(
+                minExposureIndex.toFloat(),
+                maxExposureIndex.coerceAtLeast(minExposureIndex).toFloat()
+            )
+            if (abs(sliderFloatAnim.value - target) > 0.005f) {
+                sliderFloatAnim.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = 0.68f,
+                        stiffness = 300f
+                    )
+                )
+            }
+        }
+    }
+
+    // Fade to 30% opacity after 2s idle while keeping full brightness during interaction/drag
+    val idleAlpha by animateFloatAsState(
+        targetValue = if (isDimmed && !isDragging) 0.30f else 1.0f,
+        animationSpec = tween(durationMillis = 280),
+        label = "focus_reticle_idle_alpha"
+    )
+
+    // Flip Liquid Glass slider to the left side of the 64dp reticle when tapped near the right edge
+    val spaceNeededOnRightPx = halfReticlePx + sliderGapPx + sliderWidthPx + edgeMarginPx
+    val isNearRightEdge = (point.x + spaceNeededOnRightPx) > containerWidthPx
+    val sliderOffsetXPx = if (isNearRightEdge) {
+        -(sliderGapPx + sliderWidthPx)
+    } else {
+        reticleSizePx + sliderGapPx
+    }
+
+    // Clamp slider vertically so it remains completely inside the viewfinder bounds near top/bottom taps
+    val reticleTopPx = (point.y - halfReticlePx).coerceIn(
+        edgeMarginPx,
+        (containerHeightPx - reticleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    )
+    val reticleLeftPx = (point.x - halfReticlePx).coerceIn(
+        edgeMarginPx,
+        (containerWidthPx - reticleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    )
+    val idealSliderTopInBox = halfReticlePx - (sliderHeightPx / 2f)
+    val minSliderTopInBox = edgeMarginPx - reticleTopPx
+    val maxSliderTopInBox = (containerHeightPx - sliderHeightPx - edgeMarginPx) - reticleTopPx
+    val clampedSliderTopInBox = if (maxSliderTopInBox >= minSliderTopInBox) {
+        idealSliderTopInBox.coerceIn(minSliderTopInBox, maxSliderTopInBox)
+    } else {
+        idealSliderTopInBox
+    }
 
     val totalRange = (maxExposureIndex - minExposureIndex).coerceAtLeast(1)
-    val fraction = ((exposureIndex - minExposureIndex).toFloat() / totalRange.toFloat()).coerceIn(0f, 1f)
-    // Invert fraction for vertical axis (higher value moves up)
-    val sunYOffsetPx = (1f - fraction) * (sliderHeightPx - with(density) { 28.dp.toPx() })
-
-    // Accumulator for vertical drag deltas
-    var dragAccumulator by remember { mutableFloatStateOf(0f) }
+    val continuousFloat = sliderFloatAnim.value.coerceIn(
+        minExposureIndex.toFloat(),
+        maxExposureIndex.coerceAtLeast(minExposureIndex).toFloat()
+    )
+    val continuousFraction = ((continuousFloat - minExposureIndex.toFloat()) / totalRange.toFloat()).coerceIn(0f, 1f)
+    val zeroFraction = ((0f - minExposureIndex.toFloat()) / totalRange.toFloat()).coerceIn(0f, 1f)
+    val sunCenterYPx = verticalTrackPaddingPx + (handleSizePx / 2f) + (1f - continuousFraction) * trackTravelPx
+    val sunTopYPx = sunCenterYPx - (handleSizePx / 2f)
+    val zeroCenterYPx = verticalTrackPaddingPx + (handleSizePx / 2f) + (1f - zeroFraction) * trackTravelPx
 
     Box(
         modifier = modifier
             .offset {
                 IntOffset(
-                    x = (point.x - halfSize).roundToInt(),
-                    y = (point.y - halfSize).roundToInt()
+                    x = reticleLeftPx.roundToInt(),
+                    y = reticleTopPx.roundToInt()
                 )
             }
-            .size(width = reticleSize + 80.dp, height = reticleSize + 40.dp)
+            .graphicsLayer {
+                alpha = idleAlpha
+            }
             .testTag("camera_focus_reticle")
     ) {
-        // Main Focus Reticle (brackets + center dot)
-        Canvas(modifier = Modifier.size(reticleSize)) {
-            val strokeWidth = 1.8.dp.toPx()
-            val bracketLength = 13.dp.toPx()
-            val color = StuDOFocusYellow
+        // 1. Champagne Gold (#E2B144) Rounded-Square Precision Focus Reticle (64dp)
+        Canvas(
+            modifier = Modifier
+                .size(reticleSize)
+                .graphicsLayer {
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                }
+        ) {
             val w = size.width
             val h = size.height
+            val cornerRadius = 14.dp.toPx()
+            val frameStroke = 1.65.dp.toPx()
+            val accentStroke = 2.4.dp.toPx()
+            val tickLen = 7.dp.toPx()
 
-            // Top-Left corner
-            drawLine(color, Offset(0f, 0f), Offset(bracketLength, 0f), strokeWidth)
-            drawLine(color, Offset(0f, 0f), Offset(0f, bracketLength), strokeWidth)
-
-            // Top-Right corner
-            drawLine(color, Offset(w, 0f), Offset(w - bracketLength, 0f), strokeWidth)
-            drawLine(color, Offset(w, 0f), Offset(w, bracketLength), strokeWidth)
-
-            // Bottom-Left corner
-            drawLine(color, Offset(0f, h), Offset(bracketLength, h), strokeWidth)
-            drawLine(color, Offset(0f, h), Offset(0f, h - bracketLength), strokeWidth)
-
-            // Bottom-Right corner
-            drawLine(color, Offset(w, h), Offset(w - bracketLength, h), strokeWidth)
-            drawLine(color, Offset(w, h), Offset(w, h - bracketLength), strokeWidth)
-
-            // Subtle center focal dot
-            drawCircle(
-                color = color.copy(alpha = 0.85f),
-                radius = 2.dp.toPx(),
-                center = Offset(w / 2f, h / 2f)
+            // Outer rounded-square frame
+            drawRoundRect(
+                color = ChampagneGold.copy(alpha = 0.92f),
+                topLeft = Offset(frameStroke / 2f, frameStroke / 2f),
+                size = Size(w - frameStroke, h - frameStroke),
+                cornerRadius = CornerRadius(cornerRadius, cornerRadius),
+                style = Stroke(width = frameStroke)
             )
 
-            // Faint outer precision ring
-            drawCircle(
-                color = color.copy(alpha = 0.3f),
-                radius = (w / 2f) - 2.dp.toPx(),
+            // Subtle inner Champagne Gold optical halo
+            drawRoundRect(
+                color = ChampagneGold.copy(alpha = 0.22f),
+                topLeft = Offset(3.5.dp.toPx(), 3.5.dp.toPx()),
+                size = Size(w - 7.dp.toPx(), h - 7.dp.toPx()),
+                cornerRadius = CornerRadius((cornerRadius - 3.dp.toPx()).coerceAtLeast(4f)),
                 style = Stroke(width = 0.8.dp.toPx())
+            )
+
+            // Precision edge reticle ticks (top, bottom, left, right midpoints)
+            drawLine(ChampagneGold, Offset(w / 2f, 0f), Offset(w / 2f, tickLen), accentStroke, StrokeCap.Round)
+            drawLine(ChampagneGold, Offset(w / 2f, h), Offset(w / 2f, h - tickLen), accentStroke, StrokeCap.Round)
+            drawLine(ChampagneGold, Offset(0f, h / 2f), Offset(tickLen, h / 2f), accentStroke, StrokeCap.Round)
+            drawLine(ChampagneGold, Offset(w, h / 2f), Offset(w - tickLen, h / 2f), accentStroke, StrokeCap.Round)
+
+            // Crisp center focal point
+            drawCircle(
+                color = ChampagneGold,
+                radius = 2.2.dp.toPx(),
+                center = Offset(w / 2f, h / 2f)
             )
         }
 
-        // On-Focus Vertical Exposure Slider (Pixel / Flagship Camera style)
+        // 2. Floating Vertical Liquid Glass Sun Exposure Slider (140dp tall, continuous drag)
         if (isExposureSupported && maxExposureIndex > minExposureIndex) {
+            var lastDispatchedStep by remember { mutableIntStateOf(exposureIndex) }
+            LaunchedEffect(exposureIndex, isDragging) {
+                if (!isDragging) {
+                    lastDispatchedStep = exposureIndex
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            x = sliderOffsetX.roundToInt(),
-                            y = (halfSize - (sliderHeightPx / 2f)).roundToInt()
+                            x = sliderOffsetXPx.roundToInt(),
+                            y = clampedSliderTopInBox.roundToInt()
                         )
                     }
-                    .width(44.dp)
+                    .width(sliderWidth)
                     .height(sliderHeight)
-                    .pointerInput(exposureIndex, minExposureIndex, maxExposureIndex) {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                dragAccumulator = 0f
-                                onInteraction()
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                onInteraction()
-                                // Drag up decreases Y (increases exposure)
-                                dragAccumulator -= dragAmount
-                                val stepPx = sliderHeightPx / totalRange.toFloat()
-                                if (kotlin.math.abs(dragAccumulator) >= stepPx) {
-                                    val steps = (dragAccumulator / stepPx).toInt()
-                                    if (steps != 0) {
-                                        val newIndex = (exposureIndex + steps).coerceIn(minExposureIndex, maxExposureIndex)
-                                        if (newIndex != exposureIndex) {
-                                            onExposureChanged(newIndex)
-                                        }
-                                        dragAccumulator %= stepPx
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    .testTag("on_focus_exposure_slider")
             ) {
-                // Vertical track line
-                Canvas(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .width(2.dp)
-                        .height(sliderHeight - 16.dp)
-                ) {
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.35f),
-                        start = Offset(size.width / 2f, 0f),
-                        end = Offset(size.width / 2f, size.height),
-                        strokeWidth = 1.5.dp.toPx()
-                    )
-                }
-
-                // Sun Drag Handle
+                // Interactive Liquid Glass Vertical Track Capsule
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(x = 8.dp.roundToPx(), y = sunYOffsetPx.roundToInt()) }
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.dp, StuDOFocusYellow.copy(alpha = 0.8f), CircleShape),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.Center)
+                        .width(sliderWidth)
+                        .height(sliderHeight)
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(19.dp),
+                            cornerRadius = 19.dp,
+                            topColor = LiquidGlassSurfaceFill,
+                            bottomColor = GlassObsidianBottom.copy(alpha = 0.62f),
+                            borderWidth = 1.dp,
+                            coolHighlightAlpha = 0.30f,
+                            warmHighlightAlpha = 0.08f,
+                            specularSheenAlpha = 0.16f,
+                            activeGlowColor = if (isDragging || exposureIndex != 0) ChampagneGold else null,
+                            enableLiveBackdropBlur = false
+                        )
+                        // Key strictly on static hardware bounds so active drag NEVER resets mid-gesture
+                        .pointerInput(minExposureIndex, maxExposureIndex, isExposureSupported) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    isDragging = true
+                                    lastDispatchedStep = currentExposureIndex
+                                    currentOnDragStateChanged(true)
+                                    currentOnInteraction()
+                                },
+                                onDragEnd = {
+                                    isDragging = false
+                                    currentOnDragStateChanged(false)
+                                    currentOnInteraction()
+                                    val target = lastDispatchedStep.toFloat()
+                                    coroutineScope.launch {
+                                        sliderFloatAnim.animateTo(
+                                            targetValue = target,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.72f,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    currentOnDragStateChanged(false)
+                                    currentOnInteraction()
+                                    val target = lastDispatchedStep.toFloat()
+                                    coroutineScope.launch {
+                                        sliderFloatAnim.animateTo(
+                                            targetValue = target,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.72f,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    currentOnDragStateChanged(true)
+                                    currentOnInteraction()
+                                    val evDelta = (-dragAmount / trackTravelPx) * totalRange.toFloat()
+                                    val nextFloat = (sliderFloatAnim.value + evDelta).coerceIn(
+                                        minExposureIndex.toFloat(),
+                                        maxExposureIndex.toFloat()
+                                    )
+                                    coroutineScope.launch {
+                                        sliderFloatAnim.snapTo(nextFloat)
+                                    }
+                                    val snappedInt = nextFloat.roundToInt()
+                                        .coerceIn(minExposureIndex, maxExposureIndex)
+                                    if (snappedInt != lastDispatchedStep) {
+                                        lastDispatchedStep = snappedInt
+                                        haptic.tick()
+                                        currentOnExposureChanged(snappedInt)
+                                    }
+                                }
+                            )
+                        }
+                        .testTag("on_focus_exposure_slider")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.WbSunny,
-                        contentDescription = "Exposure slider",
-                        tint = StuDOFocusYellow,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
+                    // Inner track line, 0.0 EV center detent tick, and continuous Champagne Gold fill bar
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val centerX = size.width / 2f
+                        val topY = verticalTrackPaddingPx + (handleSizePx / 2f)
+                        val bottomY = size.height - verticalTrackPaddingPx - (handleSizePx / 2f)
 
-                // Numeric EV value indicator when shifted
-                if (exposureIndex != 0) {
-                    val evValue = exposureIndex * (if (exposureStep > 0f) exposureStep else 0.5f)
-                    val formattedEv = if (evValue > 0) "+${String.format(Locale.US, "%.1f", evValue)}" else String.format(Locale.US, "%.1f", evValue)
+                        // Subtle translucent base track
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.24f),
+                            start = Offset(centerX, topY),
+                            end = Offset(centerX, bottomY),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
 
+                        // Center 0.0 EV horizontal reference tick
+                        val tickHalfWidth = 5.5.dp.toPx()
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.55f),
+                            start = Offset(centerX - tickHalfWidth, zeroCenterYPx),
+                            end = Offset(centerX + tickHalfWidth, zeroCenterYPx),
+                            strokeWidth = 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+
+                        // Active EV fill segment from 0.0 EV center to the continuous Sun thumb position
+                        if (abs(sunCenterYPx - zeroCenterYPx) > 1f) {
+                            drawLine(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        ChampagneGold,
+                                        ChampagneGold.copy(alpha = 0.78f)
+                                    )
+                                ),
+                                start = Offset(centerX, zeroCenterYPx),
+                                end = Offset(centerX, sunCenterYPx),
+                                strokeWidth = 3.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
+                    // Glowing Sun Handle moving pixel-continuously during drag and springing back on reset
                     Box(
                         modifier = Modifier
-                            .align(if (isNearRightEdge) Alignment.CenterStart else Alignment.CenterEnd)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.75f))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .align(Alignment.TopCenter)
+                            .offset { IntOffset(x = 0, y = sunTopYPx.roundToInt()) }
+                            .size(handleSize)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFF28241C).copy(alpha = 0.92f),
+                                        Color(0xFF14151A).copy(alpha = 0.96f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = if (isDragging) 1.6.dp else 1.2.dp,
+                                color = ChampagneGold,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WbSunny,
+                            contentDescription = "Exposure Brightness Slider",
+                            tint = ChampagneGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Live EV Value Readout Badge beside the slider
+                val evDisplayFloat = continuousFloat * (if (exposureStep > 0f) exposureStep else 0.5f)
+                val showBadge = isDragging || exposureIndex != 0 || abs(evDisplayFloat) >= 0.05f
+                AnimatedVisibility(
+                    visible = showBadge,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset {
+                            val badgeOffsetX = if (isNearRightEdge) {
+                                -with(density) { 54.dp.roundToPx() }
+                            } else {
+                                sliderWidthPx.roundToInt() + with(density) { 8.dp.roundToPx() }
+                            }
+                            val badgeY = (sunTopYPx + (handleSizePx - with(density) { 22.dp.toPx() }) / 2f)
+                                .roundToInt()
+                            IntOffset(x = badgeOffsetX, y = badgeY)
+                        }
+                ) {
+                    val formattedEv = when {
+                        abs(evDisplayFloat) < 0.05f -> "0.0"
+                        evDisplayFloat > 0f -> "+${String.format(Locale.US, "%.1f", evDisplayFloat)}"
+                        else -> String.format(Locale.US, "%.1f", evDisplayFloat)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF111216).copy(alpha = 0.84f))
+                            .border(
+                                width = 0.8.dp,
+                                color = ChampagneGold.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = formattedEv,
                             color = StuDOWhite,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }

@@ -111,4 +111,6 @@
     <string name="spot_photo_saved">Spot Color photo saved</string>
     <string name="spot_video_saved">Spot Color video saved</string>
     <string name="spot_video_saving">Finalizing Spot Video…</string>
+    <string name="editor_open_studo_camera">Open STU•D•O Camera</string>
+    <string name="editor_loading_external_photo">Opening image…</string>
 </resources>

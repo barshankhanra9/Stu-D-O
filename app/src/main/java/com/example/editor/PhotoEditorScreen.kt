@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,9 +73,11 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.components.adaptiveLiquidGlassPanel
 import com.example.ui.components.liquidGlassChipSurface
 import com.example.ui.components.rememberLiquidGlassVisualTier
@@ -124,6 +127,8 @@ fun PhotoEditorScreen(
     onOpenWatermarkStudio: (PhotoEditSnapshot) -> Unit = {},
     isImportedPhoto: Boolean = false,
     isSaveLocationEnabled: Boolean = true,
+    isExternalSession: Boolean = false,
+    onSwitchToCamera: (() -> Unit)? = null,
     pendingWatermarkResult: com.example.model.PendingEditorWatermarkResult? = null,
     onConsumeWatermarkResult: (Long) -> Unit = {},
     modifier: Modifier = Modifier
@@ -451,7 +456,8 @@ fun PhotoEditorScreen(
         val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val isCompactHeight = maxHeight < 460.dp
 
-        val topToolbarClearance = safeTopPadding + 68.dp
+        val hasExternalSwitchPill = isExternalSession && onSwitchToCamera != null
+        val topToolbarClearance = safeTopPadding + if (hasExternalSwitchPill) 114.dp else 68.dp
         val availableBodyHeight = (maxHeight - topToolbarClearance - 88.dp).coerceAtLeast(120.dp)
 
         // Bottom sheet detents: COLLAPSED (handle + 6 nav tabs), PARTIAL (split workspace), EXPANDED (tall editor)
@@ -1039,52 +1045,92 @@ fun PhotoEditorScreen(
             }
         }
 
-        // SLOT 2: Floating Top Toolbar
-        PhotoEditorTopToolbar(
-            visualTier = visualTier,
-            canUndo = undoStack.isNotEmpty(),
-            canRedo = redoStack.isNotEmpty(),
-            canReset = currentSnapshot != PhotoEditSnapshot(),
-            isComparing = isComparingOriginal,
-            isExporting = isExporting,
-            onClose = {
-                if (undoStack.isNotEmpty() || currentSnapshot != PhotoEditSnapshot()) {
-                    showDiscardDialog = true
-                } else {
-                    onDismiss()
-                }
-            },
-            onUndo = { performUndo() },
-            onRedo = { performRedo() },
-            onComparePress = { isComparingOriginal = true },
-            onCompareRelease = { isComparingOriginal = false },
-            onReset = { performResetAll() },
-            onSave = {
-                if (!isExporting) {
-                    if (pendingBaselineSnapshot != null) commitContinuousEdit()
-                    isExporting = true
-                    scope.launch {
-                        val savedUri = PhotoProcessingEngine.exportFullResolutionEditedImage(
-                            context = context,
-                            sourceUri = sourceUri,
-                            snapshot = currentSnapshot,
-                            isImportedPhoto = isImportedPhoto,
-                            preserveLocationMetadata = isSaveLocationEnabled
-                        )
-                        isExporting = false
-                        if (savedUri != null) {
-                            onSaveSuccess(savedUri)
-                        } else {
-                            exportError = "Failed to export high-resolution image copy."
-                        }
-                    }
-                }
-            },
+        // SLOT 2: Floating Top Toolbar (+ optional Open STU•D•O Camera pill when launched externally)
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PhotoEditorTopToolbar(
+                visualTier = visualTier,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                canReset = currentSnapshot != PhotoEditSnapshot(),
+                isComparing = isComparingOriginal,
+                isExporting = isExporting,
+                onClose = {
+                    if (undoStack.isNotEmpty() || currentSnapshot != PhotoEditSnapshot()) {
+                        showDiscardDialog = true
+                    } else {
+                        onDismiss()
+                    }
+                },
+                onUndo = { performUndo() },
+                onRedo = { performRedo() },
+                onComparePress = { isComparingOriginal = true },
+                onCompareRelease = { isComparingOriginal = false },
+                onReset = { performResetAll() },
+                onSave = {
+                    if (!isExporting) {
+                        if (pendingBaselineSnapshot != null) commitContinuousEdit()
+                        isExporting = true
+                        scope.launch {
+                            val savedUri = PhotoProcessingEngine.exportFullResolutionEditedImage(
+                                context = context,
+                                sourceUri = sourceUri,
+                                snapshot = currentSnapshot,
+                                isImportedPhoto = isImportedPhoto,
+                                preserveLocationMetadata = isSaveLocationEnabled
+                            )
+                            isExporting = false
+                            if (savedUri != null) {
+                                onSaveSuccess(savedUri)
+                            } else {
+                                exportError = "Failed to export high-resolution image copy."
+                            }
+                        }
+                    }
+                }
+            )
+
+            if (hasExternalSwitchPill && onSwitchToCamera != null) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            cornerRadius = 18.dp,
+                            isActive = false
+                        )
+                        .clickable { onSwitchToCamera() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("editor_open_camera_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoCamera,
+                            contentDescription = null,
+                            tint = StuDOFocusYellow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.editor_open_studo_camera),
+                            color = StuDOWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp
+                        )
+                    }
+                }
+            }
+        }
 
         // Discard Changes Confirmation Dialog
         if (showDiscardDialog) {

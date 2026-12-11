@@ -389,6 +389,8 @@ fun CameraViewfinder(
     onTapToFocus: (MeteringPointFactory, Float, Float) -> Unit,
     onExposureChanged: (Int) -> Unit = {},
     onKeepFocusActive: () -> Unit = {},
+    onDoubleTapResetFocusAndExposure: (Float, Float) -> Unit = { _, _ -> },
+    onFocusDragStateChanged: (Boolean) -> Unit = {},
     onResolutionConfigured: ((android.util.Size) -> Unit)? = null,
     onCameraError: (String, Boolean) -> Unit = { _, _ -> },
     onTargetRotationChanged: (Int) -> Unit = {},
@@ -437,6 +439,10 @@ fun CameraViewfinder(
     var lastObservedCameraKey by remember { mutableStateOf<Pair<Int, String?>?>(null) }
 
     val latestUiState by rememberUpdatedState(uiState)
+    val latestOnTapToFocus by rememberUpdatedState(onTapToFocus)
+    val latestOnDoubleTapResetFocusAndExposure by rememberUpdatedState(onDoubleTapResetFocusAndExposure)
+    val latestOnFocusDragStateChanged by rememberUpdatedState(onFocusDragStateChanged)
+    val viewfinderHaptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
     val latestOnCameraBound by rememberUpdatedState(onCameraBound)
     val latestOnStreamStateChanged by rememberUpdatedState(onStreamStateChanged)
     val latestOnResolutionConfigured by rememberUpdatedState(onResolutionConfigured)
@@ -1099,26 +1105,34 @@ fun CameraViewfinder(
                     }
                 }
                 .pointerInput(uiState.lensFacing, isVideoMode, activeAspectRatio, uiState.isSpotColorMode) {
-                    detectTapGestures { offset ->
-                        if (!session.isGestureBlocked.get()) {
-                            if (viewfinderSizePx.width > 0 && viewfinderSizePx.height > 0) {
-                                val nx = (offset.x / viewfinderSizePx.width.toFloat()).coerceIn(0f, 1f)
-                                val ny = (offset.y / viewfinderSizePx.height.toFloat()).coerceIn(0f, 1f)
-                                if (latestUiState.isSpotColorMode) {
-                                    glSpotColorViewInstance?.sampleColorAtNormalizedPoint(nx, ny) { sample ->
-                                        if (sample != null) {
-                                            latestOnSpotColorSampled(sample, nx, ny)
+                    detectTapGestures(
+                        onTap = { offset ->
+                            if (!session.isGestureBlocked.get()) {
+                                if (viewfinderSizePx.width > 0 && viewfinderSizePx.height > 0) {
+                                    val nx = (offset.x / viewfinderSizePx.width.toFloat()).coerceIn(0f, 1f)
+                                    val ny = (offset.y / viewfinderSizePx.height.toFloat()).coerceIn(0f, 1f)
+                                    if (latestUiState.isSpotColorMode) {
+                                        glSpotColorViewInstance?.sampleColorAtNormalizedPoint(nx, ny) { sample ->
+                                            if (sample != null) {
+                                                latestOnSpotColorSampled(sample, nx, ny)
+                                            }
                                         }
+                                        return@detectTapGestures
                                     }
-                                    return@detectTapGestures
+                                    latestOnNormalizedFocusPoint?.invoke(nx, ny)
                                 }
-                                latestOnNormalizedFocusPoint?.invoke(nx, ny)
+                                previewViewInstance?.let { pv ->
+                                    latestOnTapToFocus(pv.meteringPointFactory, offset.x, offset.y)
+                                }
                             }
-                            previewViewInstance?.let { pv ->
-                                onTapToFocus(pv.meteringPointFactory, offset.x, offset.y)
+                        },
+                        onDoubleTap = { offset ->
+                            if (!session.isGestureBlocked.get() && !latestUiState.isSpotColorMode) {
+                                viewfinderHaptic.contextClick()
+                                latestOnDoubleTapResetFocusAndExposure(offset.x, offset.y)
                             }
                         }
-                    }
+                    )
                 }
                 .testTag("camera_viewfinder_frame")
         ) {
@@ -1492,13 +1506,19 @@ fun CameraViewfinder(
                     FocusReticle(
                         point = uiState.focusPoint,
                         visible = uiState.showFocusRing,
+                        isDimmed = uiState.isFocusRingDimmed,
                         exposureIndex = uiState.exposureIndex,
                         minExposureIndex = uiState.minExposureIndex,
                         maxExposureIndex = uiState.maxExposureIndex,
                         exposureStep = uiState.exposureStep,
                         isExposureSupported = uiState.isExposureSupported,
+                        exposureResetTrigger = uiState.exposureResetTrigger,
+                        containerSize = viewfinderSizePx,
                         onExposureChanged = onExposureChanged,
-                        onInteraction = onKeepFocusActive
+                        onInteraction = onKeepFocusActive,
+                        onDragStateChanged = { dragging ->
+                            latestOnFocusDragStateChanged(dragging)
+                        }
                     )
                 }
             }

@@ -718,20 +718,51 @@ class MediaCaptureManager(private val context: Context) {
         }
     }
 
+    fun isMediaUriValid(uri: Uri): Boolean {
+        if (uri == Uri.EMPTY) return false
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val path = uri.path ?: return false
+            val file = java.io.File(path)
+            return file.exists() && file.length() > 0L
+        }
+        return try {
+            val resolver = context.contentResolver
+            var statBytes: Long = -2L
+            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                statBytes = pfd.statSize
+            }
+            when {
+                statBytes > 0L -> true
+                statBytes == 0L -> false
+                else -> {
+                    // Virtual or pipe-backed descriptor: verify at least 1 readable byte
+                    resolver.openInputStream(uri)?.use { stream ->
+                        stream.read() >= 0
+                    } ?: false
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun getAllMedia(): List<MediaItem> {
         val items = mutableListOf<MediaItem>()
 
         // 1. Query Images
         try {
-            val imgProjection = arrayOf(
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.MIME_TYPE,
-                MediaStore.Images.Media.SIZE,
-                MediaStore.Images.Media.WIDTH,
-                MediaStore.Images.Media.HEIGHT
-            )
+            val imgProjection = buildList {
+                add(MediaStore.Images.Media._ID)
+                add(MediaStore.Images.Media.DISPLAY_NAME)
+                add(MediaStore.Images.Media.DATE_ADDED)
+                add(MediaStore.Images.Media.MIME_TYPE)
+                add(MediaStore.Images.Media.SIZE)
+                add(MediaStore.Images.Media.WIDTH)
+                add(MediaStore.Images.Media.HEIGHT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.MediaColumns.IS_PENDING)
+                }
+            }.toTypedArray()
             val imgUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
 
@@ -743,14 +774,21 @@ class MediaCaptureManager(private val context: Context) {
                 val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
                 val widthCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
                 val heightCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+                val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
 
                 while (cursor.moveToNext()) {
+                    if (pendingCol >= 0 && cursor.getInt(pendingCol) == 1) continue
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(imgUri, id)
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    if (!isMediaUriValid(uri)) continue
                     val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "Photo" else "Photo"
                     val date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "image/jpeg" else "image/jpeg"
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                     val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
                     val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
 
@@ -773,16 +811,19 @@ class MediaCaptureManager(private val context: Context) {
 
         // 2. Query Videos
         try {
-            val vidProjection = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.DATE_ADDED,
-                MediaStore.Video.Media.MIME_TYPE,
-                MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.WIDTH,
-                MediaStore.Video.Media.HEIGHT,
-                MediaStore.Video.Media.DURATION
-            )
+            val vidProjection = buildList {
+                add(MediaStore.Video.Media._ID)
+                add(MediaStore.Video.Media.DISPLAY_NAME)
+                add(MediaStore.Video.Media.DATE_ADDED)
+                add(MediaStore.Video.Media.MIME_TYPE)
+                add(MediaStore.Video.Media.SIZE)
+                add(MediaStore.Video.Media.WIDTH)
+                add(MediaStore.Video.Media.HEIGHT)
+                add(MediaStore.Video.Media.DURATION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.MediaColumns.IS_PENDING)
+                }
+            }.toTypedArray()
             val vidUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
@@ -795,14 +836,21 @@ class MediaCaptureManager(private val context: Context) {
                 val widthCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
                 val heightCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
                 val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
 
                 while (cursor.moveToNext()) {
+                    if (pendingCol >= 0 && cursor.getInt(pendingCol) == 1) continue
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(vidUri, id)
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    if (!isMediaUriValid(uri)) continue
                     val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "Video" else "Video"
                     val date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "video/mp4" else "video/mp4"
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                     val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
                     val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
                     val dur = if (durCol >= 0) cursor.getLong(durCol) else 0L
@@ -827,6 +875,122 @@ class MediaCaptureManager(private val context: Context) {
 
         // Sort both photos and videos newest first
         return items.sortedByDescending { it.dateAdded }
+    }
+
+    /**
+     * Queries MediaStore Images & Videos ordered by DATE_ADDED DESC and returns the single most recent
+     * verified existing, non-empty media item (never returning a deleted or 0-byte ghost file).
+     */
+    fun getLatestValidMediaItem(): MediaItem? {
+        var latestImage: MediaItem? = null
+        try {
+            val imgProjection = buildList {
+                add(MediaStore.Images.Media._ID)
+                add(MediaStore.Images.Media.DISPLAY_NAME)
+                add(MediaStore.Images.Media.DATE_ADDED)
+                add(MediaStore.Images.Media.MIME_TYPE)
+                add(MediaStore.Images.Media.SIZE)
+                add(MediaStore.Images.Media.WIDTH)
+                add(MediaStore.Images.Media.HEIGHT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.MediaColumns.IS_PENDING)
+                }
+            }.toTypedArray()
+            val imgUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            context.contentResolver.query(imgUri, imgProjection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+                val widthCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+                val heightCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+                val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
+                while (cursor.moveToNext()) {
+                    if (pendingCol >= 0 && cursor.getInt(pendingCol) == 1) continue
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(imgUri, id)
+                    if (!isMediaUriValid(uri)) continue
+                    latestImage = MediaItem(
+                        id = id,
+                        uri = uri,
+                        isVideo = false,
+                        displayName = if (nameCol >= 0) cursor.getString(nameCol) ?: "Photo" else "Photo",
+                        dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L,
+                        mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "image/jpeg" else "image/jpeg",
+                        sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                        width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
+                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                    )
+                    break
+                }
+            }
+        } catch (_: Exception) {}
+
+        var latestVideo: MediaItem? = null
+        try {
+            val vidProjection = buildList {
+                add(MediaStore.Video.Media._ID)
+                add(MediaStore.Video.Media.DISPLAY_NAME)
+                add(MediaStore.Video.Media.DATE_ADDED)
+                add(MediaStore.Video.Media.MIME_TYPE)
+                add(MediaStore.Video.Media.SIZE)
+                add(MediaStore.Video.Media.WIDTH)
+                add(MediaStore.Video.Media.HEIGHT)
+                add(MediaStore.Video.Media.DURATION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.MediaColumns.IS_PENDING)
+                }
+            }.toTypedArray()
+            val vidUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            context.contentResolver.query(vidUri, vidProjection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                val widthCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                val heightCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
+                while (cursor.moveToNext()) {
+                    if (pendingCol >= 0 && cursor.getInt(pendingCol) == 1) continue
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(vidUri, id)
+                    if (!isMediaUriValid(uri)) continue
+                    latestVideo = MediaItem(
+                        id = id,
+                        uri = uri,
+                        isVideo = true,
+                        displayName = if (nameCol >= 0) cursor.getString(nameCol) ?: "Video" else "Video",
+                        dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L,
+                        mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "video/mp4" else "video/mp4",
+                        sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                        width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
+                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0,
+                        durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                    )
+                    break
+                }
+            }
+        } catch (_: Exception) {}
+
+        return when {
+            latestImage != null && latestVideo != null ->
+                if (latestImage.dateAdded >= latestVideo.dateAdded) latestImage else latestVideo
+            latestImage != null -> latestImage
+            else -> latestVideo
+        }
     }
 
     fun getMediaDetails(item: MediaItem): PhotoDetails {
@@ -867,8 +1031,7 @@ class MediaCaptureManager(private val context: Context) {
     }
 
     fun getLatestPhotoUri(): Uri? {
-        val all = getAllMedia()
-        return all.firstOrNull()?.uri
+        return getLatestValidMediaItem()?.uri
     }
 
     fun getMediaDimensionsAndSize(uri: Uri): Triple<Int, Int, Long> {

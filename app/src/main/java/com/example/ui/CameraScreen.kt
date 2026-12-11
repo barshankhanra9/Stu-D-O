@@ -23,12 +23,15 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -297,10 +300,8 @@ fun CameraScreen(
                 ) == PackageManager.PERMISSION_GRANTED
                 if (hasCamera != viewModel.uiState.value.hasPermission) {
                     viewModel.onPermissionResult(isGranted = hasCamera)
-                    if (hasCamera) {
-                        viewModel.loadGallery(mediaCaptureManager)
-                    }
                 }
+                viewModel.refreshLatestMedia(mediaCaptureManager)
             } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 restoreScreenFlashBrightness()
                 viewModel.dismissScreenFlash()
@@ -487,7 +488,53 @@ fun CameraScreen(
                 liveGlassBackdropHolder.rootHeightPx = size.height.toFloat()
             }
     ) {
-        if (!hasCameraPermission) {
+        if (uiState.isExternalEditorLaunch) {
+            if (uiState.editingPhotoUri != null) {
+                com.example.editor.PhotoEditorScreen(
+                    sourceUri = uiState.editingPhotoUri!!,
+                    onSaveSuccess = { savedCopyUri ->
+                        viewModel.onPhotoEdited(mediaCaptureManager, savedCopyUri)
+                    },
+                    onDismiss = { viewModel.closePhotoEditor() },
+                    onOpenWatermarkStudio = { snapshot ->
+                        viewModel.openWatermarkStudioFromEditor(snapshot)
+                    },
+                    isImportedPhoto = uiState.isEditingPhotoImported,
+                    isSaveLocationEnabled = uiState.isSaveLocationEnabled,
+                    isExternalSession = true,
+                    onSwitchToCamera = { viewModel.switchFromExternalEditorToCamera() },
+                    pendingWatermarkResult = uiState.pendingEditorWatermarkResult,
+                    onConsumeWatermarkResult = { eventId ->
+                        viewModel.consumePendingEditorWatermarkResult(eventId)
+                    }
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(StuDOBlack)
+                        .testTag("external_editor_loading"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = com.example.ui.theme.ChampagneGold,
+                            strokeWidth = 2.5.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.editor_loading_external_photo),
+                            color = StuDOWhite,
+                            fontSize = 13.sp,
+                            fontFamily = PlusJakartaSansFontFamily
+                        )
+                    }
+                }
+            }
+            WatermarkStudioOverlayHost(viewModel = viewModel)
+        } else if (!hasCameraPermission) {
             PermissionScreen(
                 permanentlyDenied = uiState.permissionPermanentlyDenied,
                 onRequestPermission = {
@@ -506,6 +553,8 @@ fun CameraScreen(
             val onTapToFocus = remember(viewModel) { { factory: androidx.camera.core.MeteringPointFactory, x: Float, y: Float -> viewModel.triggerTapToFocus(factory, x, y) } }
             val onExposureChanged = remember(viewModel) { { ev: Int -> viewModel.setExposureIndex(ev) } }
             val onKeepFocusActive = remember(viewModel) { { viewModel.keepFocusRingActive() } }
+            val onDoubleTapResetFocusAndExposure = remember(viewModel) { { x: Float, y: Float -> viewModel.resetFocusAndExposure(x, y) } }
+            val onFocusDragStateChanged = remember(viewModel) { { dragging: Boolean -> viewModel.keepFocusRingActive(isActivelyDragging = dragging) } }
             val onResolutionConfigured = remember(viewModel) { { size: android.util.Size -> viewModel.onResolutionConfigured(size) } }
             val onCameraError = remember(viewModel) { { msg: String, fatal: Boolean -> viewModel.onCameraHardwareError(msg, fatal) } }
             val onTargetRotationChanged = remember(viewModel) { { rot: Int -> viewModel.onTargetRotationChanged(rot) } }
@@ -656,6 +705,8 @@ fun CameraScreen(
                 onTapToFocus = onTapToFocus,
                 onExposureChanged = onExposureChanged,
                 onKeepFocusActive = onKeepFocusActive,
+                onDoubleTapResetFocusAndExposure = onDoubleTapResetFocusAndExposure,
+                onFocusDragStateChanged = onFocusDragStateChanged,
                 onResolutionConfigured = onResolutionConfigured,
                 onCameraError = onCameraError,
                 onTargetRotationChanged = onTargetRotationChanged,

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -18,6 +19,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -274,8 +276,32 @@ fun CameraBottomBar(
                         )
                     }
                 } else {
-                    // Left: Recent capture thumbnail in Liquid Glass container
-                    val galleryClickable = (uiState.lastCapturedUri != null || uiState.galleryItems.isNotEmpty()) &&
+                    // Left: Recent capture thumbnail in Liquid Glass container (synced with MediaStore)
+                    val displayItem = uiState.latestMediaItem
+                        ?: uiState.galleryItems.firstOrNull {
+                            it.uri == uiState.lastCapturedUri ||
+                                (uiState.lastCapturedUri != null && it.uri.lastPathSegment != null && it.uri.lastPathSegment == uiState.lastCapturedUri.lastPathSegment)
+                        }
+                        ?: uiState.galleryItems.firstOrNull()
+                        ?: uiState.lastCapturedUri?.let { uri ->
+                            val isLikelyVideo = isVideoMode ||
+                                uiState.cameraMode == CameraMode.TIMELAPSE ||
+                                uri.toString().contains("video")
+                            MediaItem(
+                                id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                                uri = uri,
+                                isVideo = isLikelyVideo,
+                                displayName = if (isLikelyVideo) "Video" else "Photo",
+                                dateAdded = System.currentTimeMillis() / 1000,
+                                mimeType = if (isLikelyVideo) "video/mp4" else "image/jpeg",
+                                sizeBytes = 0L,
+                                width = 0,
+                                height = 0,
+                                durationMs = 0L
+                            )
+                        }
+                    val targetThumbUri = displayItem?.uri
+                    val galleryClickable = (targetThumbUri != null || uiState.galleryItems.isNotEmpty()) &&
                         !uiState.isRecordingVideo &&
                         !uiState.isNightCapturing
                     Box(
@@ -292,59 +318,55 @@ fun CameraBottomBar(
                                 specularSheenAlpha = 0.14f
                             )
                             .liquidTactileClickable(enabled = galleryClickable) {
-                                val targetUri = uiState.lastCapturedUri ?: uiState.galleryItems.firstOrNull()?.uri
-                                targetUri?.let { uri -> onThumbnailClick(uri) }
+                                val resolvedUri = targetThumbUri ?: uiState.galleryItems.firstOrNull()?.uri
+                                resolvedUri?.let { uri -> onThumbnailClick(uri) }
                             }
                             .testTag("gallery_thumbnail_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        val displayItem = uiState.galleryItems.firstOrNull {
-                            it.uri == uiState.lastCapturedUri ||
-                                (uiState.lastCapturedUri != null && it.uri.lastPathSegment != null && it.uri.lastPathSegment == uiState.lastCapturedUri.lastPathSegment)
-                        } ?: uiState.galleryItems.firstOrNull()
-                            ?: uiState.lastCapturedUri?.let { uri ->
-                                val isLikelyVideo = isVideoMode ||
-                                    uiState.cameraMode == CameraMode.TIMELAPSE ||
-                                    uri.toString().contains("video")
-                                MediaItem(
-                                    id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
-                                    uri = uri,
-                                    isVideo = isLikelyVideo,
-                                    displayName = if (isLikelyVideo) "Video" else "Photo",
-                                    dateAdded = System.currentTimeMillis() / 1000,
-                                    mimeType = if (isLikelyVideo) "video/mp4" else "image/jpeg",
-                                    sizeBytes = 0L,
-                                    width = 0,
-                                    height = 0,
-                                    durationMs = 0L
-                                )
-                            }
-
-                        if (displayItem != null) {
-                            MediaThumbnailView(
-                                item = displayItem,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .border(
-                                        width = 0.9.dp,
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.28f),
-                                                Color.White.copy(alpha = 0.06f)
-                                            )
+                        AnimatedContent(
+                            targetState = displayItem,
+                            contentKey = { item -> item?.uri?.toString() ?: "empty_media" },
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(durationMillis = 260)) togetherWith
+                                    fadeOut(animationSpec = tween(durationMillis = 220))
+                            },
+                            label = "recent_thumbnail_crossfade"
+                        ) { animatedItem ->
+                            if (animatedItem != null) {
+                                MediaThumbnailView(
+                                    item = animatedItem,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .border(
+                                            width = 0.9.dp,
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = 0.28f),
+                                                    Color.White.copy(alpha = 0.06f)
+                                                )
+                                            ),
+                                            shape = RoundedCornerShape(15.dp)
                                         ),
-                                        shape = RoundedCornerShape(15.dp)
-                                    ),
-                                mediaRevision = uiState.galleryMediaRevision
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.PhotoLibrary,
-                                contentDescription = "Gallery",
-                                tint = StuDOSilver,
-                                modifier = Modifier.size(23.dp)
-                            )
+                                    mediaRevision = uiState.galleryMediaRevision
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .testTag("gallery_thumbnail_empty_icon"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhotoLibrary,
+                                        contentDescription = "No photos or videos",
+                                        tint = StuDOSilver.copy(alpha = 0.68f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
 
                         if (uiState.isSavingMedia) {
