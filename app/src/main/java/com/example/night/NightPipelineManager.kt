@@ -120,8 +120,8 @@ class NightPipelineManager(context: Context) {
                 val nightSelector = extManager.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.NIGHT)
                 val latencyMs = try {
                     val range = extManager.getEstimatedCaptureLatencyRange(
-                        nightSelector,
-                        ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                        baseSelector,
+                        ExtensionMode.NIGHT
                     )
                     if (range != null) {
                         ((range.lower + range.upper) / 2L).coerceIn(800L, 6000L)

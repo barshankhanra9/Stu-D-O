@@ -88,20 +88,21 @@ fun ProAssistOverlay(
                 }
                 if (size.width <= 0f || size.height <= 0f) return@Canvas
 
-                val scale = maxOf(
-                    size.width / activeFrame.frameWidth.toFloat(),
-                    size.height / activeFrame.frameHeight.toFloat()
+                val (srcOffset, srcSize, dstOffset, dstSize) = computeAlignedCropAndFillTransform(
+                    frameWidth = activeFrame.frameWidth,
+                    frameHeight = activeFrame.frameHeight,
+                    previewAspectRatio = activeFrame.previewAspectRatio,
+                    viewWidth = size.width,
+                    viewHeight = size.height
                 )
-                val drawW = (activeFrame.frameWidth * scale).roundToInt().coerceAtLeast(1)
-                val drawH = (activeFrame.frameHeight * scale).roundToInt().coerceAtLeast(1)
-                val offsetX = ((size.width - drawW) * 0.5f).roundToInt()
-                val offsetY = ((size.height - drawH) * 0.5f).roundToInt()
 
                 // 1. Draw the highlight-clipped alpha mask aligned identically to PreviewView FILL_CENTER
                 drawImage(
                     image = mask,
-                    dstOffset = IntOffset(offsetX, offsetY),
-                    dstSize = IntSize(drawW, drawH),
+                    srcOffset = srcOffset,
+                    srcSize = srcSize,
+                    dstOffset = dstOffset,
+                    dstSize = dstSize,
                     filterQuality = FilterQuality.None
                 )
 
@@ -124,8 +125,8 @@ fun ProAssistOverlay(
 
                 drawRect(
                     brush = stripeBrush,
-                    topLeft = Offset(offsetX.toFloat(), offsetY.toFloat()),
-                    size = Size(drawW.toFloat(), drawH.toFloat()),
+                    topLeft = Offset(dstOffset.x.toFloat(), dstOffset.y.toFloat()),
+                    size = Size(dstSize.width.toFloat(), dstSize.height.toFloat()),
                     blendMode = BlendMode.SrcIn
                 )
             }
@@ -145,22 +146,75 @@ fun ProAssistOverlay(
                 }
                 if (size.width <= 0f || size.height <= 0f) return@Canvas
 
-                val scale = maxOf(
-                    size.width / activeFrame.frameWidth.toFloat(),
-                    size.height / activeFrame.frameHeight.toFloat()
+                val (srcOffset, srcSize, dstOffset, dstSize) = computeAlignedCropAndFillTransform(
+                    frameWidth = activeFrame.frameWidth,
+                    frameHeight = activeFrame.frameHeight,
+                    previewAspectRatio = activeFrame.previewAspectRatio,
+                    viewWidth = size.width,
+                    viewHeight = size.height
                 )
-                val drawW = (activeFrame.frameWidth * scale).roundToInt().coerceAtLeast(1)
-                val drawH = (activeFrame.frameHeight * scale).roundToInt().coerceAtLeast(1)
-                val offsetX = ((size.width - drawW) * 0.5f).roundToInt()
-                val offsetY = ((size.height - drawH) * 0.5f).roundToInt()
 
                 drawImage(
                     image = peakingImg,
-                    dstOffset = IntOffset(offsetX, offsetY),
-                    dstSize = IntSize(drawW, drawH),
+                    srcOffset = srcOffset,
+                    srcSize = srcSize,
+                    dstOffset = dstOffset,
+                    dstSize = dstSize,
                     filterQuality = FilterQuality.Low
                 )
             }
         }
     }
+}
+
+private data class ProOverlayTransform(
+    val srcOffset: IntOffset,
+    val srcSize: IntSize,
+    val dstOffset: IntOffset,
+    val dstSize: IntSize
+)
+
+private fun computeAlignedCropAndFillTransform(
+    frameWidth: Int,
+    frameHeight: Int,
+    previewAspectRatio: Float,
+    viewWidth: Float,
+    viewHeight: Float
+): ProOverlayTransform {
+    val frameAspect = frameWidth.toFloat() / frameHeight.toFloat()
+    val targetPreviewAspect = if (previewAspectRatio.isFinite() && previewAspectRatio > 0.05f) {
+        previewAspectRatio
+    } else {
+        frameAspect
+    }
+
+    var srcLeft = 0
+    var srcTop = 0
+    var srcW = frameWidth
+    var srcH = frameHeight
+    if (kotlin.math.abs(targetPreviewAspect - frameAspect) > 0.02f) {
+        if (targetPreviewAspect < frameAspect) {
+            srcW = (frameHeight.toFloat() * targetPreviewAspect).roundToInt().coerceIn(1, frameWidth)
+            srcLeft = ((frameWidth - srcW) * 0.5f).roundToInt().coerceIn(0, frameWidth - srcW)
+        } else {
+            srcH = (frameWidth.toFloat() / targetPreviewAspect).roundToInt().coerceIn(1, frameHeight)
+            srcTop = ((frameHeight - srcH) * 0.5f).roundToInt().coerceIn(0, frameHeight - srcH)
+        }
+    }
+
+    val scale = maxOf(
+        viewWidth / srcW.toFloat(),
+        viewHeight / srcH.toFloat()
+    )
+    val drawW = (srcW * scale).roundToInt().coerceAtLeast(1)
+    val drawH = (srcH * scale).roundToInt().coerceAtLeast(1)
+    val offsetX = ((viewWidth - drawW) * 0.5f).roundToInt()
+    val offsetY = ((viewHeight - drawH) * 0.5f).roundToInt()
+
+    return ProOverlayTransform(
+        srcOffset = IntOffset(srcLeft, srcTop),
+        srcSize = IntSize(srcW, srcH),
+        dstOffset = IntOffset(offsetX, offsetY),
+        dstSize = IntSize(drawW, drawH)
+    )
 }

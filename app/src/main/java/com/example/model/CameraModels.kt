@@ -955,13 +955,226 @@ enum class ProAssistPopover {
     ZEBRA
 }
 
-enum class ProWhitebalanceMode(val displayName: String, val camera2Mode: Int, val kelvinText: String) {
-    AUTO("Auto", 1, "Auto"),
-    DAYLIGHT("Daylight", 5, "5500K"),
-    CLOUDY("Cloudy", 6, "6500K"),
-    SHADE("Shade", 8, "7500K"),
-    INCANDESCENT("Tungsten", 2, "3000K"),
-    FLUORESCENT("Fluorescent", 3, "4000K")
+enum class ProWhitebalanceMode(
+    val displayName: String,
+    val camera2Mode: Int,
+    val kelvinText: String,
+    val defaultKelvin: Int? = null
+) {
+    AUTO("Auto", 1, "Auto", null),
+    DAYLIGHT("Daylight", 5, "5500K", 5500),
+    CLOUDY("Cloudy", 6, "6500K", 6500),
+    SHADE("Shade", 8, "7500K", 7500),
+    INCANDESCENT("Tungsten", 2, "3000K", 3000),
+    FLUORESCENT("Fluorescent", 3, "4000K", 4000)
+}
+
+/**
+ * Generates exact hardware-bounded 1/3-stop photographic ranges for Pro Mode dials.
+ */
+object ProHardwareRanges {
+    private val STANDARD_ISO_THIRD_STOPS = listOf(
+        25, 32, 40, 50, 64, 80,
+        100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600,
+        2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000,
+        25600, 32000, 40000, 51200, 64000, 80000, 102400
+    )
+
+    // Standard photographic 1/3-stop shutter speeds from 1/32000s up to 32s (in nanoseconds), strictly ascending (fastest -> slowest).
+    private val STANDARD_SHUTTER_STOPS_NANOS: List<Long> = listOf(
+        1_000_000_000L / 32000L,
+        1_000_000_000L / 25000L,
+        1_000_000_000L / 20000L,
+        1_000_000_000L / 16000L,
+        1_000_000_000L / 12000L,
+        1_000_000_000L / 8000L,
+        1_000_000_000L / 6400L,
+        1_000_000_000L / 5000L,
+        1_000_000_000L / 4000L,
+        1_000_000_000L / 3200L,
+        1_000_000_000L / 2500L,
+        1_000_000_000L / 2000L,
+        1_000_000_000L / 1600L,
+        1_000_000_000L / 1250L,
+        1_000_000_000L / 1000L,
+        1_000_000_000L / 800L,
+        1_000_000_000L / 640L,
+        1_000_000_000L / 500L,
+        1_000_000_000L / 400L,
+        1_000_000_000L / 320L,
+        1_000_000_000L / 250L,
+        1_000_000_000L / 200L,
+        1_000_000_000L / 160L,
+        1_000_000_000L / 125L,
+        1_000_000_000L / 100L,
+        1_000_000_000L / 80L,
+        1_000_000_000L / 60L,
+        1_000_000_000L / 50L,
+        1_000_000_000L / 40L,
+        1_000_000_000L / 30L,
+        1_000_000_000L / 25L,
+        1_000_000_000L / 20L,
+        1_000_000_000L / 15L,
+        1_000_000_000L / 13L,
+        1_000_000_000L / 10L,
+        1_000_000_000L / 8L,
+        1_000_000_000L / 6L,
+        1_000_000_000L / 5L,
+        1_000_000_000L / 4L,
+        1_000_000_000L / 3L,
+        400_000_000L,
+        500_000_000L,
+        600_000_000L,
+        800_000_000L,
+        1_000_000_000L,
+        1_300_000_000L,
+        1_600_000_000L,
+        2_000_000_000L,
+        2_500_000_000L,
+        3_200_000_000L,
+        4_000_000_000L,
+        5_000_000_000L,
+        6_000_000_000L,
+        8_000_000_000L,
+        10_000_000_000L,
+        13_000_000_000L,
+        15_000_000_000L,
+        20_000_000_000L,
+        25_000_000_000L,
+        30_000_000_000L,
+        32_000_000_000L
+    )
+
+    fun generateIsoStops(minIso: Int, maxIso: Int): List<Int> {
+        val safeMin = minIso.coerceAtLeast(1)
+        val safeMax = maxIso.coerceAtLeast(safeMin)
+        if (safeMin == safeMax) return listOf(safeMin)
+
+        val result = mutableListOf(safeMin)
+        for (std in STANDARD_ISO_THIRD_STOPS) {
+            if (std > safeMin && std < safeMax) {
+                val prev = result.last()
+                if (std >= (prev * 1.08f).toInt() && std <= (safeMax * 0.93f).toInt()) {
+                    result.add(std)
+                }
+            }
+        }
+        if (result.last() != safeMax) {
+            result.add(safeMax)
+        }
+        return result
+    }
+
+    fun generateShutterStopsNanos(minShutterNanos: Long, maxShutterNanos: Long): List<Long> {
+        val safeMin = minShutterNanos.coerceAtLeast(1L)
+        val safeMax = maxShutterNanos.coerceAtLeast(safeMin)
+        if (safeMin == safeMax) return listOf(safeMin)
+
+        val result = mutableListOf<Long>()
+        val firstStd = STANDARD_SHUTTER_STOPS_NANOS.firstOrNull { it in safeMin..safeMax }
+        if (firstStd == null || safeMin < (firstStd * 0.94).toLong()) {
+            result.add(safeMin)
+        }
+        for (std in STANDARD_SHUTTER_STOPS_NANOS) {
+            if (std in safeMin..safeMax) {
+                val prev = result.lastOrNull()
+                if (prev == null || std >= (prev * 1.06).toLong()) {
+                    result.add(std)
+                }
+            }
+        }
+        val last = result.lastOrNull()
+        if (last == null) {
+            result.add(safeMax)
+        } else if (last < safeMax) {
+            if (safeMax <= (last * 1.06).toLong() && result.size > 1) {
+                result[result.lastIndex] = safeMax
+            } else {
+                result.add(safeMax)
+            }
+        }
+        return result
+    }
+}
+
+/**
+ * Pure Kotlin Kelvin-to-RGGB color temperature gain mapper for Camera2 manual white balance
+ * (`COLOR_CORRECTION_MODE_TRANSFORM_MATRIX` + `RggbChannelVector`).
+ */
+object ProWhiteBalanceMapper {
+    const val MIN_KELVIN = 2000
+    const val MAX_KELVIN = 8000
+    const val KELVIN_STEP = 100
+
+    fun snapKelvin(kelvin: Int, minK: Int = MIN_KELVIN, maxK: Int = MAX_KELVIN, stepK: Int = KELVIN_STEP): Int {
+        val safeMin = minK.coerceAtLeast(1000)
+        val safeMax = maxK.coerceAtLeast(safeMin)
+        val safeStep = stepK.coerceAtLeast(1)
+        val clamped = kelvin.coerceIn(safeMin, safeMax)
+        val steps = kotlin.math.round((clamped - safeMin).toDouble() / safeStep.toDouble()).toInt()
+        return (safeMin + steps * safeStep).coerceIn(safeMin, safeMax)
+    }
+
+    /**
+     * Computes balanced (Red, Blue) gains with Green = 1.0f for a given color temperature in Kelvin.
+     *
+     * Physical behavior:
+     * - Low Kelvin (e.g. 2000K-3200K warm tungsten): boosts Blue, lowers Red to neutralize warm light.
+     * - Neutral Daylight (~5500K-6500K): near balanced R/G/B reference gains.
+     * - High Kelvin (e.g. 7000K-8000K cool shade): boosts Red, lowers Blue to warm cool light.
+     */
+    fun kelvinToRedBlueGains(kelvin: Int): Pair<Float, Float> {
+        val k = kelvin.coerceIn(MIN_KELVIN, MAX_KELVIN).toDouble()
+        val ill5500 = illuminantRgb(5500.0)
+        val illTarget = illuminantRgb(k)
+
+        // Normalized inverse of illuminant normalized to green relative to neutral 5500K daylight
+        val refInvR = ill5500.second / ill5500.first
+        val refInvB = ill5500.second / ill5500.third
+
+        val rawR = (illTarget.second / illTarget.first) / refInvR
+        val rawB = (illTarget.second / illTarget.third) / refInvB
+
+        // Compress extreme low-K blue ratio gracefully so Camera2 ISP stays natural and unclipped
+        val redGain = rawR.toFloat().coerceIn(0.65f, 2.40f)
+        val blueGain = Math.pow(rawB.coerceIn(0.25, 4.5), 0.72).toFloat().coerceIn(0.55f, 3.20f)
+        return redGain to blueGain
+    }
+
+    fun toRggbChannelVector(kelvin: Int): android.hardware.camera2.params.RggbChannelVector {
+        val (r, b) = kelvinToRedBlueGains(kelvin)
+        return android.hardware.camera2.params.RggbChannelVector(r, 1.0f, 1.0f, b)
+    }
+
+    fun defaultColorSpaceTransform(): android.hardware.camera2.params.ColorSpaceTransform {
+        return android.hardware.camera2.params.ColorSpaceTransform(
+            intArrayOf(
+                1, 1, 0, 1, 0, 1,
+                0, 1, 1, 1, 0, 1,
+                0, 1, 0, 1, 1, 1
+            )
+        )
+    }
+
+    private fun illuminantRgb(kelvin: Double): Triple<Double, Double, Double> {
+        val temp = kelvin / 100.0
+        val r = if (temp <= 66.0) {
+            255.0
+        } else {
+            (329.698727446 * Math.pow(temp - 60.0, -0.1332047592)).coerceIn(20.0, 255.0)
+        }
+        val g = if (temp <= 66.0) {
+            (99.4708025861 * kotlin.math.ln(temp) - 161.1195681661).coerceIn(20.0, 255.0)
+        } else {
+            (288.1221695283 * Math.pow(temp - 60.0, -0.0755148492)).coerceIn(20.0, 255.0)
+        }
+        val b = when {
+            temp >= 66.0 -> 255.0
+            temp <= 19.0 -> 20.0
+            else -> (138.5177312231 * kotlin.math.ln(temp - 10.0) - 305.0447927307).coerceIn(20.0, 255.0)
+        }
+        return Triple(r, g, b)
+    }
 }
 
 @Immutable
@@ -971,15 +1184,28 @@ data class ProCameraSettings(
     val evCompensation: Int = 0,
     val focusDistance: Float? = null,
     val whiteBalance: ProWhitebalanceMode = ProWhitebalanceMode.AUTO,
-    val isManualFocus: Boolean = false
+    val isManualFocus: Boolean = false,
+    val wbKelvin: Int? = null
 ) {
     val isAuto: Boolean
-        get() = iso == null && shutterSpeedNanos == null && evCompensation == 0 && !isManualFocus && whiteBalance == ProWhitebalanceMode.AUTO
+        get() = iso == null &&
+            shutterSpeedNanos == null &&
+            evCompensation == 0 &&
+            !isManualFocus &&
+            whiteBalance == ProWhitebalanceMode.AUTO &&
+            wbKelvin == null
+
+    val effectiveWbKelvin: Int?
+        get() = wbKelvin ?: whiteBalance.defaultKelvin
+
+    fun formatWhiteBalance(): String {
+        return wbKelvin?.let { "${it}K" } ?: whiteBalance.kelvinText
+    }
 
     fun formatShutter(): String {
         val s = shutterSpeedNanos ?: return "AUTO"
         return if (s < 1_000_000_000L) {
-            val denom = Math.round(1_000_000_000.0 / s)
+            val denom = Math.round(1_000_000_000.0 / s).coerceAtLeast(1L)
             "1/${denom}s"
         } else {
             String.format(java.util.Locale.US, "%.1fs", s / 1_000_000_000.0)
@@ -992,30 +1218,24 @@ data class ProCameraCapabilities(
     val isProSupported: Boolean = true,
     val minIso: Int = 100,
     val maxIso: Int = 3200,
-    val supportedIsos: List<Int> = listOf(100, 200, 400, 800, 1600, 3200),
+    val supportedIsos: List<Int> = ProHardwareRanges.generateIsoStops(100, 3200),
     val minShutterNanos: Long = 100_000L,
     val maxShutterNanos: Long = 1_000_000_000L,
-    val supportedShutterSpeeds: List<Long> = listOf(
-        1_000_000_000L / 1000,
-        1_000_000_000L / 500,
-        1_000_000_000L / 250,
-        1_000_000_000L / 125,
-        1_000_000_000L / 60,
-        1_000_000_000L / 30,
-        1_000_000_000L / 15,
-        1_000_000_000L / 8,
-        1_000_000_000L / 4,
-        1_000_000_000L / 2,
-        1_000_000_000L
-    ),
+    val supportedShutterSpeeds: List<Long> = ProHardwareRanges.generateShutterStopsNanos(100_000L, 1_000_000_000L),
     val minFocusDistance: Float = 0f,
     val maxFocusDistance: Float = 10f,
     val isManualFocusSupported: Boolean = true,
     val minEv: Int = -4,
     val maxEv: Int = 4,
     val evStep: Float = 0.5f,
-    val supportedAwbModes: List<ProWhitebalanceMode> = ProWhitebalanceMode.values().toList()
-)
+    val supportedAwbModes: List<ProWhitebalanceMode> = ProWhitebalanceMode.values().toList(),
+    val minKelvin: Int = ProWhiteBalanceMapper.MIN_KELVIN,
+    val maxKelvin: Int = ProWhiteBalanceMapper.MAX_KELVIN,
+    val kelvinStep: Int = ProWhiteBalanceMapper.KELVIN_STEP
+) {
+    val supportedKelvins: List<Int>
+        get() = (minKelvin..maxKelvin step kelvinStep.coerceAtLeast(1)).toList()
+}
 
 enum class HardwareLensType(val displayName: String) {
     ULTRA_WIDE("Ultra-Wide"),

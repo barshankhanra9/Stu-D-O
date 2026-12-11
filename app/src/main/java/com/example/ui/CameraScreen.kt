@@ -633,6 +633,11 @@ fun CameraScreen(
                     viewModel.onExposureTelemetry(exposureNs, iso)
                 }
             }
+            val onColorTransformTelemetry = remember(viewModel) {
+                { transform: android.hardware.camera2.params.ColorSpaceTransform? ->
+                    viewModel.onColorTransformTelemetry(transform)
+                }
+            }
             val onProAssistFrame = remember(viewModel) {
                 { frame: com.example.util.ProAssistOverlayFrame? ->
                     viewModel.updateProAssistFrame(frame)
@@ -668,6 +673,7 @@ fun CameraScreen(
                 nightPipelineManager = viewModel.nightPipelineManager,
                 onNightBindingChanged = onNightBindingChanged,
                 onExposureTelemetry = onExposureTelemetry,
+                onColorTransformTelemetry = onColorTransformTelemetry,
                 onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider },
                 onFrameCaptureProviderReady = { provider -> viewModel.setFrameSnapshotProvider(provider) },
                 onHudBackdropBitmap = { bmp ->
@@ -907,6 +913,7 @@ fun CameraScreen(
                         onEvChanged = { viewModel.setProEv(it) },
                         onFocusChanged = { dist, isManual -> viewModel.setProFocus(dist, isManual) },
                         onWhiteBalanceChanged = { viewModel.setProWhiteBalance(it) },
+                        onWhiteBalanceKelvinChanged = { viewModel.setProWhiteBalanceKelvin(it) },
                         onResetAll = { viewModel.resetProSettings() },
                         onToggleFocusPeaking = { viewModel.toggleFocusPeaking() },
                         onToggleZebraStripes = { viewModel.toggleZebraStripes() },

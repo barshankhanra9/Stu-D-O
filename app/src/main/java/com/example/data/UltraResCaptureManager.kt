@@ -79,6 +79,9 @@ class UltraResCaptureManager(private val context: Context) {
         oemAdapter: com.example.oem.OemCameraAdapter? = null,
         isHdrEnabled: Boolean = false,
         proSettings: com.example.model.ProCameraSettings? = null,
+        defaultAutoIso: Int = 100,
+        defaultAutoShutterNanos: Long = 16_666_666L,
+        defaultColorTransform: android.hardware.camera2.params.ColorSpaceTransform? = null,
         isSaveLocation: Boolean = false,
         targetRotation: Int = android.view.Surface.ROTATION_0,
         activeFocalLengthMm: Float? = null,
@@ -474,33 +477,67 @@ class UltraResCaptureManager(private val context: Context) {
 
                                             // Apply Pro manual controls if supplied
                                             if (proSettings != null) {
-                                                if (proSettings.iso != null) {
+                                                val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                                                val expRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                                                val maxFocusDist = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                                                val aeCompRange = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+
+                                                if (proSettings.iso != null || proSettings.shutterSpeedNanos != null) {
+                                                    val minIso = isoRange?.lower ?: 100
+                                                    val maxIso = (isoRange?.upper ?: 3200).coerceAtLeast(minIso)
+                                                    val minShutter = expRange?.lower ?: 100_000L
+                                                    val maxShutter = (expRange?.upper ?: 1_000_000_000L).coerceAtLeast(minShutter)
+                                                    val resolvedIso = (proSettings.iso ?: defaultAutoIso.takeIf { it > 0 } ?: 100)
+                                                        .coerceIn(minIso, maxIso)
+                                                    val resolvedShutter = (proSettings.shutterSpeedNanos ?: defaultAutoShutterNanos.takeIf { it > 0L } ?: 16_666_666L)
+                                                        .coerceIn(minShutter, maxShutter)
                                                     captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                                                    captureBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, proSettings.iso)
-                                                }
-                                                if (proSettings.shutterSpeedNanos != null) {
-                                                    captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                                                    captureBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, proSettings.shutterSpeedNanos)
-                                                }
-                                                if (proSettings.iso == null && proSettings.shutterSpeedNanos == null) {
+                                                    captureBuilder.set(CaptureRequest.SENSOR_SENSITIVITY, resolvedIso)
+                                                    captureBuilder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, resolvedShutter)
+                                                } else {
                                                     captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                                    if (proSettings.evCompensation != 0) {
-                                                        captureBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, proSettings.evCompensation)
+                                                    val clampedEv = if (aeCompRange != null) {
+                                                        proSettings.evCompensation.coerceIn(aeCompRange.lower, aeCompRange.upper)
+                                                    } else {
+                                                        proSettings.evCompensation
+                                                    }
+                                                    if (clampedEv != 0) {
+                                                        captureBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clampedEv)
                                                     }
                                                 }
-                                                if (proSettings.isManualFocus && proSettings.focusDistance != null) {
+                                                if (proSettings.isManualFocus && proSettings.focusDistance != null && maxFocusDist > 0f) {
                                                     captureBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                                                    captureBuilder.set(CaptureRequest.LENS_FOCUS_DISTANCE, proSettings.focusDistance)
+                                                    captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                                                    captureBuilder.set(
+                                                        CaptureRequest.LENS_FOCUS_DISTANCE,
+                                                        proSettings.focusDistance.coerceIn(0f, maxFocusDist)
+                                                    )
                                                 } else {
                                                     captureBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                                    captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                                                 }
-                                                if (proSettings.whiteBalance != com.example.model.ProWhitebalanceMode.AUTO) {
-                                                    captureBuilder.set(CaptureRequest.CONTROL_AWB_MODE, proSettings.whiteBalance.camera2Mode)
+                                                val targetKelvin = proSettings.effectiveWbKelvin
+                                                if (targetKelvin != null) {
+                                                    captureBuilder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+                                                    captureBuilder.set(
+                                                        CaptureRequest.COLOR_CORRECTION_MODE,
+                                                        CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                                                    )
+                                                    captureBuilder.set(
+                                                        CaptureRequest.COLOR_CORRECTION_GAINS,
+                                                        com.example.model.ProWhiteBalanceMapper.toRggbChannelVector(targetKelvin)
+                                                    )
+                                                    captureBuilder.set(
+                                                        CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                                                        defaultColorTransform ?: com.example.model.ProWhiteBalanceMapper.defaultColorSpaceTransform()
+                                                    )
                                                 } else {
                                                     captureBuilder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                                                    captureBuilder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
                                                 }
                                             } else {
                                                 captureBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                                captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                                                 captureBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                                             }
 

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -36,11 +37,14 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,12 +86,13 @@ import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOSilver
 import com.example.ui.theme.StuDOSilverMuted
 import com.example.ui.theme.StuDOWhite
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 
-private const val MANUAL_FOCUS_DIAL_STEPS = 32
+private const val MANUAL_FOCUS_DIAL_STEPS = 40
 
 @Composable
 fun ProControlsBar(
@@ -99,6 +104,7 @@ fun ProControlsBar(
     onFocusChanged: (Float?, Boolean) -> Unit,
     onWhiteBalanceChanged: (ProWhitebalanceMode) -> Unit,
     onResetAll: () -> Unit,
+    onWhiteBalanceKelvinChanged: (Int?) -> Unit = {},
     onToggleFocusPeaking: () -> Unit = {},
     onToggleZebraStripes: () -> Unit = {},
     onSelectAssistPopover: (ProAssistPopover) -> Unit = {},
@@ -249,8 +255,17 @@ fun ProControlsBar(
                         }
                         val selectedIdx = remember(proSettings.iso, proCaps.supportedIsos) {
                             val iso = proSettings.iso
-                            if (iso == null) 0
-                            else (proCaps.supportedIsos.indexOf(iso).takeIf { it >= 0 } ?: 0) + 1
+                            if (iso == null) {
+                                0
+                            } else {
+                                val exact = proCaps.supportedIsos.indexOf(iso)
+                                val resolved = if (exact >= 0) {
+                                    exact
+                                } else {
+                                    proCaps.supportedIsos.indices.minByOrNull { abs(proCaps.supportedIsos[it] - iso) } ?: 0
+                                }
+                                resolved + 1
+                            }
                         }
                         val readout = proSettings.iso?.let { "ISO $it" } ?: "AUTO"
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -264,18 +279,20 @@ fun ProControlsBar(
                                 }
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            ProPrecisionRotaryDial(
-                                labels = labels,
-                                selectedIndex = selectedIdx,
-                                hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                                onSelectIndex = { idx ->
-                                    if (idx == 0) onIsoChanged(null)
-                                    else proCaps.supportedIsos.getOrNull(idx - 1)?.let(onIsoChanged)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pro_rotary_dial_iso")
-                            )
+                            key(ProControlTab.ISO) {
+                                ProPrecisionRotaryDial(
+                                    labels = labels,
+                                    selectedIndex = selectedIdx,
+                                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                                    onSelectIndex = { idx ->
+                                        if (idx == 0) onIsoChanged(null)
+                                        else proCaps.supportedIsos.getOrNull(idx - 1)?.let(onIsoChanged)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pro_rotary_dial_iso")
+                                )
+                            }
                         }
                     }
 
@@ -285,8 +302,19 @@ fun ProControlsBar(
                         }
                         val selectedIdx = remember(proSettings.shutterSpeedNanos, proCaps.supportedShutterSpeeds) {
                             val speed = proSettings.shutterSpeedNanos
-                            if (speed == null) 0
-                            else (proCaps.supportedShutterSpeeds.indexOf(speed).takeIf { it >= 0 } ?: 0) + 1
+                            if (speed == null) {
+                                0
+                            } else {
+                                val exact = proCaps.supportedShutterSpeeds.indexOf(speed)
+                                val resolved = if (exact >= 0) {
+                                    exact
+                                } else {
+                                    proCaps.supportedShutterSpeeds.indices.minByOrNull {
+                                        abs(proCaps.supportedShutterSpeeds[it] - speed)
+                                    } ?: 0
+                                }
+                                resolved + 1
+                            }
                         }
                         val readout = proSettings.formatShutter()
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -300,36 +328,45 @@ fun ProControlsBar(
                                 }
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            ProPrecisionRotaryDial(
-                                labels = labels,
-                                selectedIndex = selectedIdx,
-                                hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                                onSelectIndex = { idx ->
-                                    if (idx == 0) onShutterChanged(null)
-                                    else proCaps.supportedShutterSpeeds.getOrNull(idx - 1)?.let(onShutterChanged)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pro_rotary_dial_shutter")
-                            )
+                            key(ProControlTab.SHUTTER) {
+                                ProPrecisionRotaryDial(
+                                    labels = labels,
+                                    selectedIndex = selectedIdx,
+                                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                                    onSelectIndex = { idx ->
+                                        if (idx == 0) onShutterChanged(null)
+                                        else proCaps.supportedShutterSpeeds.getOrNull(idx - 1)?.let(onShutterChanged)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pro_rotary_dial_shutter")
+                                )
+                            }
                         }
                     }
 
                     ProControlTab.EV -> {
                         val evSteps = remember(proCaps.minEv, proCaps.maxEv) {
-                            (proCaps.minEv..proCaps.maxEv).toList()
+                            (proCaps.minEv..proCaps.maxEv.coerceAtLeast(proCaps.minEv)).toList()
                         }
                         val labels = remember(evSteps, proCaps.evStep) {
                             evSteps.map { step ->
-                                if (step == 0) "0.0"
-                                else String.format(Locale.US, "%+.1f", step * proCaps.evStep)
+                                val valEv = step * proCaps.evStep
+                                if (step == 0 || abs(valEv) < 0.05f) "0.0"
+                                else String.format(Locale.US, "%+.1f", valEv)
                             }
                         }
                         val selectedIdx = remember(proSettings.evCompensation, evSteps) {
-                            evSteps.indexOf(proSettings.evCompensation).coerceAtLeast(0)
+                            evSteps.indexOf(proSettings.evCompensation).let { idx ->
+                                if (idx >= 0) idx else evSteps.indexOf(0).coerceAtLeast(0)
+                            }
                         }
                         val evVal = proSettings.evCompensation * proCaps.evStep
-                        val readout = String.format(Locale.US, "%+.1f EV", evVal)
+                        val readout = if (proSettings.evCompensation == 0 || abs(evVal) < 0.05f) {
+                            "0.0 EV"
+                        } else {
+                            String.format(Locale.US, "%+.1f EV", evVal)
+                        }
 
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ProDialHeaderRow(
@@ -342,17 +379,19 @@ fun ProControlsBar(
                                 }
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            ProPrecisionRotaryDial(
-                                labels = labels,
-                                selectedIndex = selectedIdx,
-                                hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                                onSelectIndex = { idx ->
-                                    evSteps.getOrNull(idx)?.let(onEvChanged)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pro_rotary_dial_ev")
-                            )
+                            key(ProControlTab.EV) {
+                                ProPrecisionRotaryDial(
+                                    labels = labels,
+                                    selectedIndex = selectedIdx,
+                                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                                    onSelectIndex = { idx ->
+                                        evSteps.getOrNull(idx)?.let(onEvChanged)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pro_rotary_dial_ev")
+                                )
+                            }
                         }
                     }
 
@@ -381,7 +420,9 @@ fun ProControlsBar(
                                         enabled = isManualFocusSupported,
                                         onClick = {
                                             haptic.tick()
-                                            onFocusChanged(proSettings.focusDistance ?: 2.0f, true)
+                                            val defaultDiopter = (proSettings.focusDistance ?: (maxFocus * 0.25f))
+                                                .coerceIn(0f, maxFocus)
+                                            onFocusChanged(defaultDiopter, true)
                                         },
                                         modifier = Modifier.testTag("pro_focus_mf_pill")
                                     )
@@ -396,10 +437,18 @@ fun ProControlsBar(
                                         modifier = Modifier.testTag("pro_focus_fixed_hint")
                                     )
                                 } else if (proSettings.isManualFocus) {
-                                    val dist = proSettings.focusDistance ?: 0f
-                                    val distText = if (dist <= 0.05f) "∞ Inf" else String.format(Locale.US, "%.2fm", 1.0f / dist)
+                                    val dist = (proSettings.focusDistance ?: 0f).coerceIn(0f, maxFocus)
+                                    val distText = formatFocusHeaderReadout(dist, maxFocus)
                                     Text(
                                         text = distText,
+                                        color = ChampagneGold,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    Text(
+                                        text = "AF",
                                         color = ChampagneGold,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 12.sp,
@@ -408,65 +457,100 @@ fun ProControlsBar(
                                 }
                             }
 
-                            if (isManualFocusSupported && proSettings.isManualFocus) {
+                            if (isManualFocusSupported) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 val labels = remember(maxFocus) {
-                                    (0..MANUAL_FOCUS_DIAL_STEPS).map { step ->
+                                    listOf("AF") + (0..MANUAL_FOCUS_DIAL_STEPS).map { step ->
                                         val diopters = (step.toFloat() / MANUAL_FOCUS_DIAL_STEPS.toFloat()) * maxFocus
-                                        if (diopters <= 0.05f) "∞"
-                                        else String.format(Locale.US, "%.1fm", 1.0f / diopters)
+                                        when {
+                                            diopters <= 0.05f -> "∞"
+                                            step == MANUAL_FOCUS_DIAL_STEPS -> "Macro"
+                                            else -> formatFocusDialLabel(diopters)
+                                        }
                                     }
                                 }
-                                val currentDist = (proSettings.focusDistance ?: 0f).coerceIn(0f, maxFocus)
-                                val selectedIdx = ((currentDist / maxFocus) * MANUAL_FOCUS_DIAL_STEPS)
-                                    .roundToInt()
-                                    .coerceIn(0, MANUAL_FOCUS_DIAL_STEPS)
-                                ProPrecisionRotaryDial(
-                                    labels = labels,
-                                    selectedIndex = selectedIdx,
-                                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                                    onSelectIndex = { idx ->
-                                        val diopters = (idx.toFloat() / MANUAL_FOCUS_DIAL_STEPS.toFloat()) * maxFocus
-                                        onFocusChanged(diopters, true)
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("pro_rotary_dial_focus")
-                                )
+                                val selectedIdx = remember(proSettings.isManualFocus, proSettings.focusDistance, maxFocus) {
+                                    if (!proSettings.isManualFocus) {
+                                        0
+                                    } else {
+                                        val currentDist = (proSettings.focusDistance ?: 0f).coerceIn(0f, maxFocus)
+                                        1 + ((currentDist / maxFocus) * MANUAL_FOCUS_DIAL_STEPS)
+                                            .roundToInt()
+                                            .coerceIn(0, MANUAL_FOCUS_DIAL_STEPS)
+                                    }
+                                }
+                                key(ProControlTab.FOCUS) {
+                                    ProPrecisionRotaryDial(
+                                        labels = labels,
+                                        selectedIndex = selectedIdx,
+                                        hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                                        onSelectIndex = { idx ->
+                                            if (idx <= 0) {
+                                                onFocusChanged(null, false)
+                                            } else {
+                                                val step = (idx - 1).coerceIn(0, MANUAL_FOCUS_DIAL_STEPS)
+                                                val diopters = (step.toFloat() / MANUAL_FOCUS_DIAL_STEPS.toFloat()) * maxFocus
+                                                onFocusChanged(diopters, true)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("pro_rotary_dial_focus")
+                                    )
+                                }
                             }
                         }
                     }
 
                     ProControlTab.WB -> {
-                        val modes = proCaps.supportedAwbModes
-                        val labels = remember(modes) {
-                            modes.map { mode -> mode.kelvinText }
+                        val kelvins = remember(proCaps.minKelvin, proCaps.maxKelvin, proCaps.kelvinStep) {
+                            proCaps.supportedKelvins
                         }
-                        val selectedIdx = remember(proSettings.whiteBalance, modes) {
-                            modes.indexOf(proSettings.whiteBalance).coerceAtLeast(0)
+                        val labels = remember(kelvins) {
+                            listOf("AUTO") + kelvins.map { "${it}K" }
                         }
+                        val activeKelvin = proSettings.effectiveWbKelvin
+                        val selectedIdx = remember(activeKelvin, kelvins) {
+                            if (activeKelvin == null) {
+                                0
+                            } else {
+                                val closest = kelvins.indices.minByOrNull { abs(kelvins[it] - activeKelvin) } ?: 0
+                                closest + 1
+                            }
+                        }
+                        val isModified = proSettings.wbKelvin != null || proSettings.whiteBalance != ProWhitebalanceMode.AUTO
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ProDialHeaderRow(
                                 title = "WHITE BALANCE",
-                                value = "${proSettings.whiteBalance.displayName} ${proSettings.whiteBalance.kelvinText}",
-                                actionLabel = if (proSettings.whiteBalance != ProWhitebalanceMode.AUTO) "AUTO" else null,
+                                value = proSettings.formatWhiteBalance(),
+                                actionLabel = if (isModified) "AUTO" else null,
                                 onActionClick = {
                                     haptic.tick()
+                                    onWhiteBalanceKelvinChanged(null)
                                     onWhiteBalanceChanged(ProWhitebalanceMode.AUTO)
                                 }
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            ProPrecisionRotaryDial(
-                                labels = labels,
-                                selectedIndex = selectedIdx,
-                                hapticsEnabled = uiState.isHapticFeedbackEnabled,
-                                onSelectIndex = { idx ->
-                                    modes.getOrNull(idx)?.let(onWhiteBalanceChanged)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pro_rotary_dial_wb")
-                            )
+                            key(ProControlTab.WB) {
+                                ProPrecisionRotaryDial(
+                                    labels = labels,
+                                    selectedIndex = selectedIdx,
+                                    hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                                    onSelectIndex = { idx ->
+                                        if (idx <= 0) {
+                                            onWhiteBalanceKelvinChanged(null)
+                                            onWhiteBalanceChanged(ProWhitebalanceMode.AUTO)
+                                        } else {
+                                            kelvins.getOrNull(idx - 1)?.let { k ->
+                                                onWhiteBalanceKelvinChanged(k)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pro_rotary_dial_wb")
+                                )
+                            }
                         }
                     }
 
@@ -536,7 +620,11 @@ fun ProControlsBar(
 
                 // EV Cell
                 val evVal = proSettings.evCompensation * proCaps.evStep
-                val evText = if (proSettings.evCompensation == 0) "0.0" else String.format(Locale.US, "%+.1f", evVal)
+                val evText = if (proSettings.evCompensation == 0 || abs(evVal) < 0.05f) {
+                    "0.0"
+                } else {
+                    String.format(Locale.US, "%+.1f", evVal)
+                }
                 ProTabCell(
                     title = "EV",
                     value = evText,
@@ -578,12 +666,13 @@ fun ProControlsBar(
                 ProBarVerticalDivider(widthDp = onePxWidth)
 
                 // WB Cell
-                val wbText = proSettings.whiteBalance.kelvinText
+                val wbText = proSettings.formatWhiteBalance()
+                val isWbModified = proSettings.wbKelvin != null || proSettings.whiteBalance != ProWhitebalanceMode.AUTO
                 ProTabCell(
                     title = "WB",
                     value = wbText,
                     isActive = uiState.activeProTab == ProControlTab.WB,
-                    isModified = proSettings.whiteBalance != ProWhitebalanceMode.AUTO,
+                    isModified = isWbModified,
                     onClick = {
                         haptic.tick()
                         val next = if (uiState.activeProTab == ProControlTab.WB) ProControlTab.NONE else ProControlTab.WB
@@ -681,23 +770,42 @@ private fun ProPrecisionRotaryDial(
     if (labels.isEmpty()) return
 
     val haptic = rememberStuDOHaptic(hapticsEnabled)
-    val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val coroutineScope = rememberCoroutineScope()
     val clampedIdx = selectedIndex.coerceIn(0, labels.lastIndex)
 
-    var isDragging by remember { mutableStateOf(false) }
-    var dragIndexFloat by remember { mutableFloatStateOf(clampedIdx.toFloat()) }
-    var lastHapticIndex by remember { mutableIntStateOf(clampedIdx) }
+    // Keep live references inside pointerInput so updating selectedIndex mid-drag NEVER cancels or resets gestures
+    val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val latestSelectedIdx by rememberUpdatedState(clampedIdx)
+    val latestLastIndex by rememberUpdatedState(labels.lastIndex)
 
-    val animatedIndex by animateFloatAsState(
-        targetValue = if (isDragging) dragIndexFloat else clampedIdx.toFloat(),
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-        label = "pro_rotary_dial_index"
-    )
-    val activeFloatIndex = if (isDragging) dragIndexFloat else animatedIndex
+    val dialPosition = remember(labels) { Animatable(clampedIdx.toFloat()) }
+    var isDragging by remember(labels) { mutableStateOf(false) }
+    var lastHapticIndex by remember(labels) { mutableIntStateOf(clampedIdx) }
+
+    LaunchedEffect(clampedIdx, isDragging, labels) {
+        if (!isDragging) {
+            val target = clampedIdx.toFloat()
+            if (abs(dialPosition.value - target) > 0.001f) {
+                dialPosition.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                )
+            } else {
+                dialPosition.snapTo(target)
+            }
+            lastHapticIndex = clampedIdx
+        }
+    }
 
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val stepSpacingPx = with(density) { 46.dp.toPx() }
+    val stepSpacingPx = with(density) {
+        when {
+            labels.size > 45 -> 40.dp.toPx()
+            labels.size > 24 -> 42.dp.toPx()
+            else -> 46.dp.toPx()
+        }
+    }
     val subTicksPerStep = 4
 
     val activeLabelStyle = remember {
@@ -717,7 +825,7 @@ private fun ProPrecisionRotaryDial(
 
     Box(
         modifier = modifier
-            .height(54.dp)
+            .height(58.dp)
             .liquidGlassRecessedTrack(
                 shape = RoundedCornerShape(14.dp),
                 cornerRadius = 14.dp,
@@ -725,30 +833,48 @@ private fun ProPrecisionRotaryDial(
                 warmHighlightAlpha = 0.05f,
                 enableLiveBackdropBlur = false
             )
-            .pointerInput(labels.size, clampedIdx) {
+            .pointerInput(labels, stepSpacingPx) {
                 detectTapGestures { offset ->
                     val centerX = size.width / 2f
-                    val targetIdx = (clampedIdx + ((offset.x - centerX) / stepSpacingPx).roundToInt())
-                        .coerceIn(0, labels.lastIndex)
-                    if (targetIdx != clampedIdx) {
+                    val curIdx = latestSelectedIdx
+                    val targetIdx = (curIdx + ((offset.x - centerX) / stepSpacingPx).roundToInt())
+                        .coerceIn(0, latestLastIndex)
+                    if (targetIdx != curIdx) {
                         haptic.tick()
                         lastHapticIndex = targetIdx
                         latestOnSelect(targetIdx)
                     }
                 }
             }
-            .pointerInput(labels.size, clampedIdx) {
+            .pointerInput(labels, stepSpacingPx) {
+                var dragStartPos = 0f
+                var accumulatedDragPx = 0f
                 detectHorizontalDragGestures(
                     onDragStart = {
                         isDragging = true
-                        dragIndexFloat = clampedIdx.toFloat()
-                        lastHapticIndex = clampedIdx
+                        dragStartPos = dialPosition.value.coerceIn(0f, latestLastIndex.toFloat())
+                        accumulatedDragPx = 0f
+                        lastHapticIndex = latestSelectedIdx
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        dragIndexFloat = (dragIndexFloat - dragAmount / stepSpacingPx)
-                            .coerceIn(0f, labels.lastIndex.toFloat())
-                        val snapped = dragIndexFloat.roundToInt().coerceIn(0, labels.lastIndex)
+                        val maxIdx = latestLastIndex.toFloat().coerceAtLeast(0f)
+                        val countGain = when {
+                            latestLastIndex >= 50 -> if (abs(dragAmount) >= 5f) 2.8f else 1.25f
+                            latestLastIndex >= 28 -> if (abs(dragAmount) >= 5f) 1.9f else 1.15f
+                            else -> 1.15f
+                        }
+                        accumulatedDragPx += dragAmount * countGain
+                        val unclampedPos = dragStartPos - (accumulatedDragPx / stepSpacingPx)
+                        val clampedPos = unclampedPos.coerceIn(0f, maxIdx)
+                        // Keep accumulatedDragPx locked inside valid bounds so reversing direction has zero deadzone
+                        accumulatedDragPx = (dragStartPos - clampedPos) * stepSpacingPx
+
+                        coroutineScope.launch {
+                            dialPosition.snapTo(clampedPos)
+                        }
+
+                        val snapped = clampedPos.roundToInt().coerceIn(0, latestLastIndex)
                         if (snapped != lastHapticIndex) {
                             lastHapticIndex = snapped
                             haptic.tick()
@@ -756,26 +882,48 @@ private fun ProPrecisionRotaryDial(
                         }
                     },
                     onDragEnd = {
+                        val maxIdx = latestLastIndex.coerceAtLeast(0)
+                        val finalSnapped = dialPosition.value.roundToInt().coerceIn(0, maxIdx)
                         isDragging = false
-                        val snapped = dragIndexFloat.roundToInt().coerceIn(0, labels.lastIndex)
-                        latestOnSelect(snapped)
+                        haptic.tick()
+                        lastHapticIndex = finalSnapped
+                        coroutineScope.launch {
+                            dialPosition.animateTo(
+                                targetValue = finalSnapped.toFloat(),
+                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                            )
+                        }
+                        latestOnSelect(finalSnapped)
                     },
                     onDragCancel = {
+                        val maxIdx = latestLastIndex.coerceAtLeast(0)
+                        val finalSnapped = dialPosition.value.roundToInt().coerceIn(0, maxIdx)
                         isDragging = false
+                        lastHapticIndex = finalSnapped
+                        coroutineScope.launch {
+                            dialPosition.animateTo(
+                                targetValue = finalSnapped.toFloat(),
+                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                            )
+                        }
+                        latestOnSelect(finalSnapped)
                     }
                 )
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Strictly center horizontal scroll coordinate on containerWidth / 2f
             val centerX = size.width / 2f
-            val baseArcY = size.height * 0.56f
-            val arcLiftPx = 7.dp.toPx()
+            val activeFloatIndex = dialPosition.value
+            val activeSnappedStep = activeFloatIndex.roundToInt().coerceIn(0, labels.lastIndex)
+            val baseArcY = size.height * 0.58f
+            val arcLiftPx = 6.dp.toPx()
 
             // Soft Champagne Gold radial highlight behind center needle
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        ChampagneGold.copy(alpha = 0.20f),
+                        ChampagneGold.copy(alpha = 0.22f),
                         ChampagneGold.copy(alpha = 0.04f),
                         Color.Transparent
                     ),
@@ -787,7 +935,7 @@ private fun ProPrecisionRotaryDial(
             )
 
             // Draw tick marks and labels curving slightly upward at edges like a physical rotary ring
-            val visibleRadiusSteps = (size.width / 2f / stepSpacingPx) + 1.2f
+            val visibleRadiusSteps = (centerX / stepSpacingPx) + 1.4f
             val firstSubTick = ((activeFloatIndex - visibleRadiusSteps) * subTicksPerStep).toInt()
                 .coerceAtLeast(0)
             val lastSubTick = ((activeFloatIndex + visibleRadiusSteps) * subTicksPerStep).toInt()
@@ -797,21 +945,22 @@ private fun ProPrecisionRotaryDial(
                 val indexPos = subIdx.toFloat() / subTicksPerStep.toFloat()
                 val deltaSteps = indexPos - activeFloatIndex
                 val x = centerX + deltaSteps * stepSpacingPx
-                if (x < -16f || x > size.width + 16f) continue
+                if (x < -20f || x > size.width + 20f) continue
 
-                val edgeNorm = ((x - centerX) / (size.width / 2f)).coerceIn(-1f, 1f)
+                val edgeNorm = ((x - centerX) / centerX.coerceAtLeast(1f)).coerceIn(-1f, 1f)
                 val curveOffset = (1f - cos(edgeNorm * 1.15f)) * arcLiftPx
                 val fade = (1f - abs(edgeNorm) * 0.72f).coerceIn(0.15f, 1f)
 
                 val isMajor = subIdx % subTicksPerStep == 0
+                val stepIndex = subIdx / subTicksPerStep
                 val distPx = abs(x - centerX)
-                val isSelectedStop = isMajor && distPx < stepSpacingPx * 0.35f
+                val isSelectedStop = isMajor && stepIndex == activeSnappedStep && distPx < stepSpacingPx * 0.45f
 
                 val tickTop = baseArcY + curveOffset - (if (isMajor) 9.dp.toPx() else 4.5.dp.toPx())
                 val tickBottom = baseArcY + curveOffset + (if (isMajor) 4.dp.toPx() else 2.5.dp.toPx())
                 val tickColor = when {
                     isSelectedStop -> ChampagneGold
-                    isMajor -> Color.White.copy(alpha = 0.68f * fade)
+                    isMajor -> Color.White.copy(alpha = 0.70f * fade)
                     else -> Color.White.copy(alpha = 0.26f * fade)
                 }
 
@@ -819,19 +968,18 @@ private fun ProPrecisionRotaryDial(
                     color = tickColor,
                     start = Offset(x, tickTop),
                     end = Offset(x, tickBottom),
-                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                    strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.dp.toPx(),
                     cap = StrokeCap.Round
                 )
 
                 if (isMajor) {
-                    val stepIndex = subIdx / subTicksPerStep
                     val labelText = labels[stepIndex]
                     val measured = textMeasurer.measure(
                         text = labelText,
                         style = if (isSelectedStop) activeLabelStyle else inactiveLabelStyle
                     )
-                    val labelX = (x - measured.size.width / 2f)
-                    val labelY = (baseArcY + curveOffset - 23.dp.toPx()).coerceAtLeast(3.dp.toPx())
+                    val labelX = x - (measured.size.width / 2f)
+                    val labelY = (baseArcY + curveOffset - 25.dp.toPx()).coerceAtLeast(3.dp.toPx())
                     if (labelX + measured.size.width > 4f && labelX < size.width - 4f) {
                         drawText(
                             textLayoutResult = measured,
@@ -842,8 +990,8 @@ private fun ProPrecisionRotaryDial(
                 }
             }
 
-            // Center precision needle + Champagne Gold top index triangle
-            val needleTop = size.height * 0.44f
+            // Stationary Champagne Gold (#E2B144) center indicator needle dead-center at containerWidth / 2f
+            val needleTop = size.height * 0.43f
             val needleBottom = size.height * 0.86f
             drawLine(
                 color = ChampagneGold,
@@ -865,9 +1013,45 @@ private fun ProPrecisionRotaryDial(
 
 private fun formatShutterDialLabel(speedNanos: Long): String {
     return if (speedNanos < 1_000_000_000L) {
-        "1/${Math.round(1_000_000_000.0 / speedNanos)}"
+        when (speedNanos) {
+            400_000_000L -> "0.4s"
+            600_000_000L -> "0.6s"
+            800_000_000L -> "0.8s"
+            else -> "1/${Math.round(1_000_000_000.0 / speedNanos).coerceAtLeast(1L)}"
+        }
     } else {
-        String.format(Locale.US, "%.1fs", speedNanos / 1_000_000_000.0)
+        val sec = speedNanos / 1_000_000_000.0
+        val roundedInt = sec.roundToInt()
+        if (abs(sec - roundedInt) < 0.05 && roundedInt >= 2) {
+            "${roundedInt}s"
+        } else {
+            String.format(Locale.US, "%.1fs", sec)
+        }
+    }
+}
+
+private fun formatFocusDialLabel(diopters: Float): String {
+    if (diopters <= 0.05f) return "∞"
+    val meters = 1.0f / diopters
+    return if (meters < 1.0f) {
+        "${(meters * 100f).roundToInt().coerceAtLeast(1)}cm"
+    } else {
+        String.format(Locale.US, "%.1fm", meters)
+    }
+}
+
+private fun formatFocusHeaderReadout(diopters: Float, maxFocus: Float): String {
+    if (diopters <= 0.05f) return "∞ Inf"
+    val meters = 1.0f / diopters
+    val distLabel = if (meters < 1.0f) {
+        "${(meters * 100f).roundToInt().coerceAtLeast(1)}cm"
+    } else {
+        String.format(Locale.US, "%.2fm", meters)
+    }
+    return if (diopters >= maxFocus * 0.96f) {
+        "Macro · $distLabel"
+    } else {
+        distLabel
     }
 }
 

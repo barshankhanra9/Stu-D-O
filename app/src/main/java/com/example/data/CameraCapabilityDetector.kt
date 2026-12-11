@@ -751,32 +751,92 @@ class CameraCapabilityDetector(private val context: Context) {
         )
     }
 
+    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+    fun detectProCapabilitiesFromCameraInfo(
+        cameraInfo: androidx.camera.core.CameraInfo,
+        fallbackCapability: CameraSensorCapability? = null
+    ): com.example.model.ProCameraCapabilities {
+        val c2Info = try {
+            androidx.camera.camera2.interop.Camera2CameraInfo.from(cameraInfo)
+        } catch (_: Throwable) {
+            null
+        }
+        val camId = try {
+            c2Info?.cameraId
+        } catch (_: Throwable) {
+            null
+        } ?: fallbackCapability?.cameraId
+
+        val fallbackChars = if (camId != null) {
+            try {
+                cameraManager.getCameraCharacteristics(camId)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+
+        fun <T> charOrFallback(key: CameraCharacteristics.Key<T>): T? {
+            val fromInfo = try {
+                c2Info?.getCameraCharacteristic(key)
+            } catch (_: Throwable) {
+                null
+            }
+            if (fromInfo != null) return fromInfo
+            return try {
+                fallbackChars?.get(key)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        val isoRange = charOrFallback(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val expRange = charOrFallback(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val minFocusDist = charOrFallback(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
+        val aeRange = charOrFallback(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        val aeStepRational = charOrFallback(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+        val availableAwb = charOrFallback(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+
+        val expState = try {
+            cameraInfo.exposureState
+        } catch (_: Throwable) {
+            null
+        }
+        val effectiveAeRange = aeRange
+            ?: expState?.exposureCompensationRange?.takeIf { it.lower < it.upper }
+        val effectiveAeStep = if (aeStepRational != null && aeStepRational.denominator != 0) {
+            aeStepRational.numerator.toFloat() / aeStepRational.denominator.toFloat()
+        } else {
+            expState?.exposureCompensationStep?.toFloat()?.takeIf { it > 0f }
+                ?: fallbackCapability?.proCapabilities?.evStep
+                ?: 0.5f
+        }
+
+        val base = fallbackCapability?.proCapabilities
+        return buildProCapabilities(
+            minIso = isoRange?.lower ?: base?.minIso ?: 100,
+            maxIso = isoRange?.upper ?: base?.maxIso ?: 3200,
+            minShutter = expRange?.lower ?: base?.minShutterNanos ?: 100_000L,
+            maxShutter = expRange?.upper ?: base?.maxShutterNanos ?: 1_000_000_000L,
+            maxFocusDist = minFocusDist ?: base?.maxFocusDistance ?: 10f,
+            minEv = effectiveAeRange?.lower ?: base?.minEv ?: -4,
+            maxEv = effectiveAeRange?.upper ?: base?.maxEv ?: 4,
+            evStep = effectiveAeStep,
+            availableAwb = availableAwb
+        )
+    }
+
     private fun parseProCapabilities(chars: CameraCharacteristics): com.example.model.ProCameraCapabilities {
         val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val minIso = isoRange?.lower ?: 100
         val maxIso = isoRange?.upper ?: 3200
-        val isoSteps = mutableListOf<Int>()
-        var curIso = minIso
-        while (curIso <= maxIso) {
-            isoSteps.add(curIso)
-            curIso = when {
-                curIso < 200 -> 200
-                curIso < 400 -> 400
-                curIso < 800 -> 800
-                curIso < 1600 -> 1600
-                curIso < 3200 -> 3200
-                curIso < 6400 -> 6400
-                else -> curIso * 2
-            }
-        }
-        if (isoSteps.isEmpty()) isoSteps.addAll(listOf(100, 200, 400, 800, 1600, 3200))
 
         val expTimeRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val minShutter = expTimeRange?.lower ?: 100_000L
         val maxShutter = expTimeRange?.upper ?: 1_000_000_000L
 
         val maxFocusDist = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10f
-        val isManualFocusSupported = maxFocusDist > 0f
 
         val aeRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
         val aeStepRational = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
@@ -784,24 +844,60 @@ class CameraCapabilityDetector(private val context: Context) {
             aeStepRational.numerator.toFloat() / aeStepRational.denominator.toFloat()
         } else 0.5f
 
-        val availableAwb = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: intArrayOf()
+        val availableAwb = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+
+        return buildProCapabilities(
+            minIso = minIso,
+            maxIso = maxIso,
+            minShutter = minShutter,
+            maxShutter = maxShutter,
+            maxFocusDist = maxFocusDist,
+            minEv = aeRange?.lower ?: -4,
+            maxEv = aeRange?.upper ?: 4,
+            evStep = aeStep,
+            availableAwb = availableAwb
+        )
+    }
+
+    private fun buildProCapabilities(
+        minIso: Int,
+        maxIso: Int,
+        minShutter: Long,
+        maxShutter: Long,
+        maxFocusDist: Float,
+        minEv: Int,
+        maxEv: Int,
+        evStep: Float,
+        availableAwb: IntArray?
+    ): com.example.model.ProCameraCapabilities {
+        val safeMinIso = minIso.coerceAtLeast(1)
+        val safeMaxIso = maxIso.coerceAtLeast(safeMinIso)
+        val isoSteps = com.example.model.ProHardwareRanges.generateIsoStops(safeMinIso, safeMaxIso)
+
+        val safeMinShutter = minShutter.coerceAtLeast(1L)
+        val safeMaxShutter = maxShutter.coerceAtLeast(safeMinShutter)
+        val shutterSteps = com.example.model.ProHardwareRanges.generateShutterStopsNanos(safeMinShutter, safeMaxShutter)
+
+        val isManualFocusSupported = maxFocusDist > 0f
+        val awbModes = availableAwb ?: intArrayOf()
         val supportedAwb = com.example.model.ProWhitebalanceMode.values().filter { mode ->
-            mode == com.example.model.ProWhitebalanceMode.AUTO || availableAwb.contains(mode.camera2Mode)
+            mode == com.example.model.ProWhitebalanceMode.AUTO || awbModes.contains(mode.camera2Mode)
         }
 
         return com.example.model.ProCameraCapabilities(
             isProSupported = true,
-            minIso = minIso,
-            maxIso = maxIso,
-            supportedIsos = isoSteps.distinct(),
-            minShutterNanos = minShutter,
-            maxShutterNanos = maxShutter,
+            minIso = safeMinIso,
+            maxIso = safeMaxIso,
+            supportedIsos = isoSteps,
+            minShutterNanos = safeMinShutter,
+            maxShutterNanos = safeMaxShutter,
+            supportedShutterSpeeds = shutterSteps,
             minFocusDistance = 0f,
-            maxFocusDistance = maxFocusDist,
+            maxFocusDistance = maxFocusDist.coerceAtLeast(0f),
             isManualFocusSupported = isManualFocusSupported,
-            minEv = aeRange?.lower ?: -4,
-            maxEv = aeRange?.upper ?: 4,
-            evStep = aeStep,
+            minEv = minEv,
+            maxEv = maxEv.coerceAtLeast(minEv),
+            evStep = evStep.takeIf { it.isFinite() && it > 0f } ?: 0.5f,
             supportedAwbModes = if (supportedAwb.isNotEmpty()) supportedAwb else com.example.model.ProWhitebalanceMode.values().toList()
         )
     }

@@ -114,6 +114,7 @@ import com.example.portrait.PortraitLiveBlurGLSurfaceView
 import com.example.portrait.PortraitPipelineManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -210,7 +211,7 @@ private class ViewfinderSessionHolder {
     var boundVideoCapture: VideoCapture<*>? = null
     var boundImageAnalysis: ImageAnalysis? = null
     var boundConfig: CameraBindingRequest? = null
-    var analysisExecutor: ExecutorService? = null
+    var analysisExecutor: java.util.concurrent.Executor? = null
     var cameraStateObserver: Observer<CameraState>? = null
     var boundCameraStateLiveData: androidx.lifecycle.LiveData<CameraState>? = null
     var orientationEventListener: OrientationEventListener? = null
@@ -253,9 +254,12 @@ private class ViewfinderSessionHolder {
         try {
             boundImageAnalysis?.clearAnalyzer()
         } catch (_: Throwable) {}
-        try {
-            analysisExecutor?.shutdownNow()
-        } catch (_: Throwable) {}
+        val exec = analysisExecutor
+        if (exec is ExecutorService) {
+            try {
+                exec.shutdownNow()
+            } catch (_: Throwable) {}
+        }
         analysisExecutor = null
         boundImageAnalysis = null
     }
@@ -402,6 +406,7 @@ fun CameraViewfinder(
     nightPipelineManager: NightPipelineManager? = null,
     onNightBindingChanged: (Boolean, Long?) -> Unit = { _, _ -> },
     onExposureTelemetry: ((Long, Int) -> Unit)? = null,
+    onColorTransformTelemetry: ((android.hardware.camera2.params.ColorSpaceTransform?) -> Unit)? = null,
     orientationState: kotlinx.coroutines.flow.StateFlow<com.example.model.DeviceOrientationState>? = null,
     proAssistFrameState: kotlinx.coroutines.flow.StateFlow<com.example.util.ProAssistOverlayFrame?>? = null,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {},
@@ -451,6 +456,7 @@ fun CameraViewfinder(
     val latestNightPipelineManager by rememberUpdatedState(nightPipelineManager)
     val latestOnNightBindingChanged by rememberUpdatedState(onNightBindingChanged)
     val latestOnExposureTelemetry by rememberUpdatedState(onExposureTelemetry)
+    val latestOnColorTransformTelemetry by rememberUpdatedState(onColorTransformTelemetry)
     val latestOnProAssistFrame by rememberUpdatedState(onProAssistFrame)
     val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
     val latestOnFrameCaptureProviderReady by rememberUpdatedState(onFrameCaptureProviderReady)
@@ -1567,6 +1573,7 @@ fun CameraViewfinder(
             isAnalysisNeeded = !isVideoMode && !isDualMode && !isSpotColorMode && (
                 uiState.isHistogramEnabled ||
                     uiState.cameraMode == CameraMode.PORTRAIT ||
+                    uiState.cameraMode == CameraMode.PRO ||
                     isProAssistWanted ||
                     (activeAspectRatio != CaptureAspectRatio.RATIO_FULL && !isLowRamDevice)
                 )
@@ -1892,6 +1899,11 @@ fun CameraViewfinder(
                         onExposureTelemetry = { exposureNs, iso ->
                             if (!session.isDisposed.get()) {
                                 latestOnExposureTelemetry?.invoke(exposureNs, iso)
+                            }
+                        },
+                        onColorTransformTelemetry = { transform ->
+                            if (!session.isDisposed.get()) {
+                                latestOnColorTransformTelemetry?.invoke(transform)
                             }
                         }
                     )
@@ -2632,6 +2644,11 @@ fun CameraViewfinder(
                                             if (!session.isDisposed.get()) {
                                                 latestOnExposureTelemetry?.invoke(exposureNs, iso)
                                             }
+                                        },
+                                        onColorTransformTelemetry = { transform ->
+                                            if (!session.isDisposed.get()) {
+                                                latestOnColorTransformTelemetry?.invoke(transform)
+                                            }
                                         }
                                     )
                                     hsPreviewBuilder.build()
@@ -2832,7 +2849,8 @@ private fun attachActiveLensCaptureCallback(
     session: ViewfinderSessionHolder,
     onFocalChanged: (Float?, String?) -> Unit,
     onLowLightChanged: (Boolean) -> Unit,
-    onExposureTelemetry: ((Long, Int) -> Unit)? = null
+    onExposureTelemetry: ((Long, Int) -> Unit)? = null,
+    onColorTransformTelemetry: ((android.hardware.camera2.params.ColorSpaceTransform?) -> Unit)? = null
 ) {
     var hasReportedInitial = false
     var lastFocalMm: Float? = null
@@ -2869,18 +2887,29 @@ private fun attachActiveLensCaptureCallback(
                         }
                     }
 
-                    // Evaluate AE state & exposure telemetry for Screen Flash Auto & Night duration estimate
+                    // Evaluate AE state, AWB color transform, & exposure telemetry
                     if (!session.isScreenFlashOverlayActive.get()) {
                         val aeState = result.get(android.hardware.camera2.CaptureResult.CONTROL_AE_STATE)
                         val exposureNs = result.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                         val iso = result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY) ?: 0
                         val nowNs = System.nanoTime()
-                        if (onExposureTelemetry != null && (exposureNs > 0L || iso > 0) &&
-                            (nowNs - lastTelemetryReportNs >= 750_000_000L)
+                        if ((onExposureTelemetry != null || onColorTransformTelemetry != null) &&
+                            (nowNs - lastTelemetryReportNs >= 200_000_000L)
                         ) {
                             lastTelemetryReportNs = nowNs
+                            val awbMode = result.get(android.hardware.camera2.CaptureResult.CONTROL_AWB_MODE)
+                            val colorTransform = if (awbMode == android.hardware.camera2.CaptureResult.CONTROL_AWB_MODE_AUTO) {
+                                result.get(android.hardware.camera2.CaptureResult.COLOR_CORRECTION_TRANSFORM)
+                            } else {
+                                null
+                            }
                             mainExecutor.execute {
-                                onExposureTelemetry(exposureNs, iso)
+                                if (exposureNs > 0L || iso > 0) {
+                                    onExposureTelemetry?.invoke(exposureNs, iso)
+                                }
+                                if (colorTransform != null) {
+                                    onColorTransformTelemetry?.invoke(colorTransform)
+                                }
                             }
                         }
                         val frameLowLight = aeState == android.hardware.camera2.CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
@@ -3390,22 +3419,16 @@ private fun buildPortraitImageAnalysis(
 private fun buildCombinedImageAnalysis(
     mainExecutor: java.util.concurrent.Executor,
     session: ViewfinderSessionHolder,
-    aspectRatio: CaptureAspectRatio,
+    @Suppress("UNUSED_PARAMETER") aspectRatio: CaptureAspectRatio,
     onHistogramData: (List<Float>) -> Unit,
     onHistogramSampled: (com.example.model.HistogramData) -> Unit,
     onBackdropBitmap: (Bitmap) -> Unit,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {}
-): Pair<ImageAnalysis, ExecutorService> {
-    val exec = Executors.newSingleThreadExecutor()
-    val is16_9 = (aspectRatio == CaptureAspectRatio.RATIO_16_9 || aspectRatio == CaptureAspectRatio.RATIO_FULL)
-    val analysisSize = if (is16_9) android.util.Size(640, 360) else android.util.Size(640, 480)
-    val aspectStrategy = if (is16_9) {
-        androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-    } else {
-        androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-    }
+): Pair<ImageAnalysis, java.util.concurrent.Executor> {
+    val exec = Dispatchers.Default.asExecutor()
+    val analysisSize = android.util.Size(640, 480)
     val analysisRes = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-        .setAspectRatioStrategy(aspectStrategy)
+        .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
         .setResolutionStrategy(
             androidx.camera.core.resolutionselector.ResolutionStrategy(
                 analysisSize,
@@ -3431,7 +3454,7 @@ private fun buildCombinedImageAnalysis(
                 val wantBackdrop = session.isBackdropActive.get() && (nowNs - lastBackdropNs >= 260_000_000L)
                 val wantPeaking = session.isProPeakingActive.get()
                 val wantZebra = session.isProZebraActive.get()
-                val wantProAssist = (wantPeaking || wantZebra) && (nowNs - lastProAssistNs >= 33_000_000L)
+                val wantProAssist = (wantPeaking || wantZebra) && (nowNs - lastProAssistNs >= 16_000_000L)
 
                 if (wantHistogram) {
                     lastHistogramNs = nowNs
@@ -3445,6 +3468,22 @@ private fun buildCombinedImageAnalysis(
 
                 if (wantProAssist) {
                     lastProAssistNs = nowNs
+                    val previewAspect = try {
+                        val info = session.boundPreview?.resolutionInfo
+                        if (info != null) {
+                            val crop = info.cropRect
+                            val rw = crop.width().takeIf { it > 0 } ?: info.resolution.width
+                            val rh = crop.height().takeIf { it > 0 } ?: info.resolution.height
+                            val rot = ((info.rotationDegrees % 360) + 360) % 360
+                            val uw = if (rot == 90 || rot == 270) rh else rw
+                            val uh = if (rot == 90 || rot == 270) rw else rh
+                            if (uw > 0 && uh > 0) uw.toFloat() / uh.toFloat() else 0f
+                        } else {
+                            0f
+                        }
+                    } catch (_: Throwable) {
+                        0f
+                    }
                     val frame = proAssistAnalyzer.analyzeImageProxy(
                         imageProxy = imageProxy,
                         isFrontCamera = session.isFrontCamera.get(),
@@ -3452,7 +3491,8 @@ private fun buildCombinedImageAnalysis(
                         peakingColorArgb = session.proPeakingColorArgb.get(),
                         peakingThreshold = session.proPeakingThreshold.get(),
                         enableZebra = wantZebra,
-                        zebraLumaThreshold = session.proZebraLumaThreshold.get()
+                        zebraLumaThreshold = session.proZebraLumaThreshold.get(),
+                        previewAspectRatio = previewAspect
                     )
                     mainExecutor.execute {
                         if (!session.isDisposed.get() &&

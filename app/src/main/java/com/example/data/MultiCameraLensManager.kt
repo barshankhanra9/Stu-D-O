@@ -663,7 +663,18 @@ object MultiCameraLensManager {
             newCapabilities.maxEv.coerceAtLeast(newCapabilities.minEv)
         )
 
-        val reconciledWb = if (newCapabilities.supportedAwbModes.contains(currentSettings.whiteBalance)) {
+        val reconciledWbKelvin = currentSettings.wbKelvin?.let { k ->
+            com.example.model.ProWhiteBalanceMapper.snapKelvin(
+                kelvin = k,
+                minK = newCapabilities.minKelvin,
+                maxK = newCapabilities.maxKelvin,
+                stepK = newCapabilities.kelvinStep
+            )
+        }
+
+        val reconciledWb = if (reconciledWbKelvin != null) {
+            currentSettings.whiteBalance
+        } else if (newCapabilities.supportedAwbModes.contains(currentSettings.whiteBalance)) {
             currentSettings.whiteBalance
         } else {
             ProWhitebalanceMode.AUTO
@@ -675,7 +686,8 @@ object MultiCameraLensManager {
             evCompensation = reconciledEv,
             focusDistance = reconciledFocusDist,
             whiteBalance = reconciledWb,
-            isManualFocus = reconciledManualFocus
+            isManualFocus = reconciledManualFocus,
+            wbKelvin = reconciledWbKelvin
         )
     }
 

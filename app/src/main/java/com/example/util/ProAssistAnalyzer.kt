@@ -16,7 +16,8 @@ data class ProAssistOverlayFrame(
     val zebraMaskBitmap: ImageBitmap? = null,
     val hasPeakingEdges: Boolean = false,
     val hasZebraHighlights: Boolean = false,
-    val frameSequence: Long = 0L
+    val frameSequence: Long = 0L,
+    val previewAspectRatio: Float = 0f
 )
 
 /**
@@ -56,7 +57,8 @@ class ProAssistAnalyzer(
         peakingColorArgb: Int,
         peakingThreshold: Int,
         enableZebra: Boolean,
-        zebraLumaThreshold: Int
+        zebraLumaThreshold: Int,
+        previewAspectRatio: Float = 0f
     ): ProAssistOverlayFrame? {
         if (!enablePeaking && !enableZebra) return null
         val planes = imageProxy.planes
@@ -65,6 +67,7 @@ class ProAssistAnalyzer(
         val h = imageProxy.height
         if (w <= 2 || h <= 2) return null
 
+        val crop = imageProxy.cropRect
         val yPlane = planes[0]
         return analyzeFromYPlane(
             width = w,
@@ -78,7 +81,12 @@ class ProAssistAnalyzer(
             peakingColorArgb = peakingColorArgb,
             peakingThreshold = peakingThreshold,
             enableZebra = enableZebra,
-            zebraLumaThreshold = zebraLumaThreshold
+            zebraLumaThreshold = zebraLumaThreshold,
+            cropLeft = crop.left,
+            cropTop = crop.top,
+            cropRight = crop.right,
+            cropBottom = crop.bottom,
+            previewAspectRatio = previewAspectRatio
         )
     }
 
@@ -94,15 +102,28 @@ class ProAssistAnalyzer(
         peakingColorArgb: Int,
         peakingThreshold: Int,
         enableZebra: Boolean,
-        zebraLumaThreshold: Int
+        zebraLumaThreshold: Int,
+        cropLeft: Int = 0,
+        cropTop: Int = 0,
+        cropRight: Int = width,
+        cropBottom: Int = height,
+        previewAspectRatio: Float = 0f
     ): ProAssistOverlayFrame? {
         if ((!enablePeaking && !enableZebra) || width <= 2 || height <= 2 || yPixelStride <= 0) {
             return null
         }
 
+        val cLeft = cropLeft.coerceIn(0, width - 1)
+        val cTop = cropTop.coerceIn(0, height - 1)
+        val cRight = cropRight.coerceIn(cLeft + 1, width)
+        val cBottom = cropBottom.coerceIn(cTop + 1, height)
+        val cropW = cRight - cLeft
+        val cropH = cBottom - cTop
+        if (cropW <= 2 || cropH <= 2) return null
+
         val step = subsampleStep.coerceAtLeast(1)
-        val subW = (width + step - 1) / step
-        val subH = (height + step - 1) / step
+        val subW = (cropW + step - 1) / step
+        val subH = (cropH + step - 1) / step
         if (subW < 3 || subH < 3) return null
 
         val normalizedRot = ((rotationDegrees % 360) + 360) % 360
@@ -114,20 +135,20 @@ class ProAssistAnalyzer(
         ensureBuffers(outW, outH, totalPixels)
 
         val yLimit = yBuffer.limit()
-        val maxSrcX = width - 1
-        val maxSrcY = height - 1
+        val maxSrcX = cRight - 1
+        val maxSrcY = cBottom - 1
         val grid = lumaGrid
 
-        // 1. Subsample & orient Y plane into contiguous upright luma grid (pure integer math)
+        // 1. Subsample & orient cropped Y plane into contiguous upright luma grid (pure integer math)
         when (normalizedRot) {
             90 -> {
                 for (oy in 0 until outH) {
-                    val sx = (oy * step).coerceIn(0, maxSrcX)
+                    val sx = (cLeft + oy * step).coerceIn(cLeft, maxSrcX)
                     val sxOffset = sx * yPixelStride
                     val rowBase = oy * outW
                     for (ox in 0 until outW) {
                         val mx = if (isFrontCamera) (outW - 1 - ox) else ox
-                        val sy = ((outW - 1 - mx) * step).coerceIn(0, maxSrcY)
+                        val sy = (cTop + (outW - 1 - mx) * step).coerceIn(cTop, maxSrcY)
                         val idx = sy * yRowStride + sxOffset
                         grid[rowBase + ox] = if (idx in 0 until yLimit) (yBuffer.get(idx).toInt() and 0xFF) else 0
                     }
@@ -135,12 +156,12 @@ class ProAssistAnalyzer(
             }
             180 -> {
                 for (oy in 0 until outH) {
-                    val sy = ((outH - 1 - oy) * step).coerceIn(0, maxSrcY)
+                    val sy = (cTop + (outH - 1 - oy) * step).coerceIn(cTop, maxSrcY)
                     val syOffset = sy * yRowStride
                     val rowBase = oy * outW
                     for (ox in 0 until outW) {
                         val mx = if (isFrontCamera) (outW - 1 - ox) else ox
-                        val sx = ((outW - 1 - mx) * step).coerceIn(0, maxSrcX)
+                        val sx = (cLeft + (outW - 1 - mx) * step).coerceIn(cLeft, maxSrcX)
                         val idx = syOffset + sx * yPixelStride
                         grid[rowBase + ox] = if (idx in 0 until yLimit) (yBuffer.get(idx).toInt() and 0xFF) else 0
                     }
@@ -148,12 +169,12 @@ class ProAssistAnalyzer(
             }
             270 -> {
                 for (oy in 0 until outH) {
-                    val sx = ((outH - 1 - oy) * step).coerceIn(0, maxSrcX)
+                    val sx = (cLeft + (outH - 1 - oy) * step).coerceIn(cLeft, maxSrcX)
                     val sxOffset = sx * yPixelStride
                     val rowBase = oy * outW
                     for (ox in 0 until outW) {
                         val mx = if (isFrontCamera) (outW - 1 - ox) else ox
-                        val sy = (mx * step).coerceIn(0, maxSrcY)
+                        val sy = (cTop + mx * step).coerceIn(cTop, maxSrcY)
                         val idx = sy * yRowStride + sxOffset
                         grid[rowBase + ox] = if (idx in 0 until yLimit) (yBuffer.get(idx).toInt() and 0xFF) else 0
                     }
@@ -161,12 +182,12 @@ class ProAssistAnalyzer(
             }
             else -> {
                 for (oy in 0 until outH) {
-                    val sy = (oy * step).coerceIn(0, maxSrcY)
+                    val sy = (cTop + oy * step).coerceIn(cTop, maxSrcY)
                     val syOffset = sy * yRowStride
                     val rowBase = oy * outW
                     for (ox in 0 until outW) {
                         val mx = if (isFrontCamera) (outW - 1 - ox) else ox
-                        val sx = (mx * step).coerceIn(0, maxSrcX)
+                        val sx = (cLeft + mx * step).coerceIn(cLeft, maxSrcX)
                         val idx = syOffset + sx * yPixelStride
                         grid[rowBase + ox] = if (idx in 0 until yLimit) (yBuffer.get(idx).toInt() and 0xFF) else 0
                     }
@@ -253,17 +274,25 @@ class ProAssistAnalyzer(
                     val tc = grid[rowPrev + x]
                     val tr = grid[rowPrev + x + 1]
                     val ml = grid[rowCurr + x - 1]
+                    val centerLuma = grid[idx]
                     val mr = grid[rowCurr + x + 1]
                     val bl = grid[rowNext + x - 1]
                     val bc = grid[rowNext + x]
                     val br = grid[rowNext + x + 1]
 
+                    // 2D Laplacian isolates sharp high-frequency in-focus ridges while rejecting gradual blur ramps
+                    val laplacianMag = abs((centerLuma shl 2) - tc - bc - ml - mr)
                     val gx = -tl + tr - (ml shl 1) + (mr shl 1) - bl + br
                     val gy = -tl - (tc shl 1) - tr + bl + (bc shl 1) + br
-                    val mag = abs(gx) + abs(gy)
+                    val sobelMag = abs(gx) + abs(gy)
+                    val focusScore = if (laplacianMag < 8) 0 else (sobelMag shr 1) + laplacianMag
 
-                    if (mag >= peakingThreshold) {
-                        val alpha = (175 + ((mag - peakingThreshold) * 80) / 140).coerceIn(175, 255)
+                    // Adaptive dark-shadow noise floor suppresses false noise dots in deep shadows
+                    val shadowNoiseFloorBoost = if (centerLuma < 64) ((64 - centerLuma) * 3) shr 1 else 0
+                    val effectiveThreshold = peakingThreshold + shadowNoiseFloorBoost
+
+                    if (focusScore >= effectiveThreshold) {
+                        val alpha = (180 + ((focusScore - effectiveThreshold) * 75) / 140).coerceIn(180, 255)
                         peakArr[idx] = (alpha shl 24) or baseRgb
                         hasPeaking = true
                     } else {
@@ -298,7 +327,8 @@ class ProAssistAnalyzer(
             zebraMaskBitmap = zebraImg,
             hasPeakingEdges = hasPeaking,
             hasZebraHighlights = hasZebra,
-            frameSequence = sequence
+            frameSequence = sequence,
+            previewAspectRatio = previewAspectRatio
         )
     }
 

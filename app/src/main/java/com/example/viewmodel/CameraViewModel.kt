@@ -89,6 +89,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lastExposureTimeNs: Long = 0L
     @Volatile
     private var lastIso: Int = 0
+    @Volatile
+    private var lastAutoIso: Int = 100
+    @Volatile
+    private var lastAutoExposureTimeNs: Long = 16_666_666L
+    @Volatile
+    private var lastAutoColorTransform: android.hardware.camera2.params.ColorSpaceTransform? = null
+    private var lastBoundCameraIdForPro: String? = null
+    private var lastProPreviewApplyNs: Long = 0L
+    private var proPreviewThrottleJob: Job? = null
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -175,7 +184,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun applyProSettingsToCamera() {
-            applyProSettingsToPreview()
+            applyProSettingsToPreview(immediate = true)
         }
 
         override fun clearProSettingsFromCamera() {
@@ -464,6 +473,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val currentExpIndex = expState.exposureCompensationIndex
 
         val boundCameraId = extractCameraId(camera.cameraInfo)
+        if (boundCameraId != lastBoundCameraIdForPro) {
+            lastBoundCameraIdForPro = boundCameraId
+            lastAutoColorTransform = null
+        }
         boundCameraCharacteristicFocalLengthMm = extractCharacteristicFocalLengthMm(camera.cameraInfo)
         val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
 
@@ -628,6 +641,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun refreshProCapabilitiesFromActiveCamera(
+        fallbackCap: CameraSensorCapability?
+    ): com.example.model.ProCameraCapabilities {
+        val camInfo = activeCameraInfo
+        return if (camInfo != null) {
+            capabilityDetector.detectProCapabilitiesFromCameraInfo(camInfo, fallbackCap)
+        } else {
+            fallbackCap?.proCapabilities ?: _uiState.value.proCapabilities
+        }
+    }
+
     fun refreshLensCapabilities() {
         try {
             val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
@@ -705,10 +729,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     com.example.model.PortraitDepthSource.AI_SEGMENTATION
                 }
 
+                val liveProCaps = refreshProCapabilitiesFromActiveCamera(cap)
                 val currentPro = _uiState.value.proSettings
                 val reconciledPro = com.example.data.MultiCameraLensManager.reconcileProSettings(
                     currentSettings = currentPro,
-                    newCapabilities = cap.proCapabilities
+                    newCapabilities = liveProCaps
                 )
 
                 val supportedSlowMo = cap.supportedSlowMotionFps.ifEmpty { listOf(60) }
@@ -727,7 +752,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         uhrMegapixels = cap.maxJpegMegapixels,
                         isRawSupportedOnCurrentLens = cap.isRawSupported,
                         rawCaptureMode = effectiveRawMode,
-                        proCapabilities = cap.proCapabilities,
+                        proCapabilities = liveProCaps,
                         proSettings = reconciledPro,
                         standardSensorResolutionText = standardResText,
                         standardMaxResolutionSize = genuineMax,
@@ -764,12 +789,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 val effectiveFocalMm = resolveEffectiveFocalLengthMm(null)
                 val effectiveFocalText = com.example.util.CameraMetadataUtil.formatFocalLengthMm(effectiveFocalMm)
+                val liveProCaps = if (activeCameraInfo != null) {
+                    refreshProCapabilitiesFromActiveCamera(null)
+                } else {
+                    _uiState.value.proCapabilities
+                }
+                val currentPro = _uiState.value.proSettings
+                val reconciledPro = com.example.data.MultiCameraLensManager.reconcileProSettings(
+                    currentSettings = currentPro,
+                    newCapabilities = liveProCaps
+                )
                 _uiState.update {
                     it.copy(
                         isUhrSupportedOnCurrentLens = false,
                         uhrSize = null,
                         uhrMegapixels = 0.0,
                         isRawSupportedOnCurrentLens = false,
+                        proCapabilities = liveProCaps,
+                        proSettings = reconciledPro,
                         standardSensorResolutionText = "",
                         standardMaxResolutionSize = null,
                         availableResolutionOptions = emptyList(),
@@ -1215,8 +1252,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _proAssistFrame.value = null
             }
             if (mode == CameraMode.PRO) {
-                applyProSettingsToPreview()
+                val liveProCaps = refreshProCapabilitiesFromActiveCamera(cap)
+                val currentPro = _uiState.value.proSettings
+                val reconciledPro = com.example.data.MultiCameraLensManager.reconcileProSettings(
+                    currentSettings = currentPro,
+                    newCapabilities = liveProCaps
+                )
+                _uiState.update {
+                    it.copy(
+                        proCapabilities = liveProCaps,
+                        proSettings = reconciledPro
+                    )
+                }
+                applyProSettingsToPreview(immediate = true)
             } else if (mode != CameraMode.SLOW_MOTION) {
+                proPreviewThrottleJob?.cancel()
+                proPreviewThrottleJob = null
                 clearProSettingsFromPreview()
             }
         } else if (curState.isMoreDrawerExpanded) {
@@ -1269,8 +1320,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onExposureTelemetry(exposureNs: Long, iso: Int) {
         lastExposureTimeNs = exposureNs
         lastIso = iso
-        if (_uiState.value.cameraMode == CameraMode.NIGHT && !_uiState.value.isNightCapturing) {
+        val state = _uiState.value
+        val pro = state.proSettings
+        if (state.cameraMode != CameraMode.PRO || (pro.iso == null && pro.shutterSpeedNanos == null)) {
+            if (exposureNs > 0L) lastAutoExposureTimeNs = exposureNs
+            if (iso > 0) lastAutoIso = iso
+        }
+        if (state.cameraMode == CameraMode.NIGHT && !state.isNightCapturing) {
             recomputeNightDurationEstimate()
+        }
+    }
+
+    fun onColorTransformTelemetry(transform: android.hardware.camera2.params.ColorSpaceTransform?) {
+        if (transform == null) return
+        val state = _uiState.value
+        if (state.cameraMode != CameraMode.PRO || state.proSettings.effectiveWbKelvin == null) {
+            lastAutoColorTransform = transform
         }
     }
 
@@ -1308,6 +1373,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             pendingHardwareZoomRatio = null
             liveCaptureFocalLengthMm = null
             boundCameraCharacteristicFocalLengthMm = null
+            lastAutoColorTransform = null
+            lastBoundCameraIdForPro = null
             _histogramBins.value = emptyList()
             _histogramData.value = com.example.model.HistogramData.Empty
             _uiState.update {
@@ -1593,12 +1660,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         normalizedX: Float? = null,
         normalizedY: Float? = null
     ) {
-        val point = pointFactory.createPoint(screenX, screenY)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
-            .build()
+        val stateSnapshot = _uiState.value
+        val isProManualFocus = stateSnapshot.cameraMode == CameraMode.PRO && stateSnapshot.proSettings.isManualFocus
+        val isProManualExposure = stateSnapshot.cameraMode == CameraMode.PRO &&
+            (stateSnapshot.proSettings.iso != null || stateSnapshot.proSettings.shutterSpeedNanos != null)
 
-        activeCameraControl?.startFocusAndMetering(action)
+        val meteringFlags = when {
+            isProManualFocus && isProManualExposure -> 0
+            isProManualFocus -> FocusMeteringAction.FLAG_AE
+            isProManualExposure -> FocusMeteringAction.FLAG_AF
+            else -> FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        }
+
+        if (meteringFlags != 0) {
+            val point = pointFactory.createPoint(screenX, screenY)
+            val action = FocusMeteringAction.Builder(point, meteringFlags)
+                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                .build()
+            activeCameraControl?.startFocusAndMetering(action)
+        }
+
+        if (isProManualFocus && !isProManualExposure) {
+            applyProSettingsToPreview(immediate = true)
+        }
 
         _uiState.update {
             val normFocus = if (normalizedX != null && normalizedY != null) {
@@ -1730,15 +1814,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val isUhrRequested = _uiState.value.photoResolution == PhotoResolution.ULTRA_RES
         val isRawRequested = _uiState.value.rawCaptureMode != com.example.model.RawCaptureMode.OFF
         val isProMode = _uiState.value.cameraMode == CameraMode.PRO
-        val isProManual = isProMode && !_uiState.value.proSettings.isAuto
         val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
         val cap = getActiveLensCapability(isFront)
+
+        if (isProMode) {
+            // Flush any pending throttled Pro dial change immediately before capture
+            applyProSettingsToPreview(immediate = true)
+        }
 
         if (cap != null) {
             if ((isUhrRequested && _uiState.value.isUhrSupportedOnCurrentLens) ||
                 (isRawRequested && _uiState.value.isRawSupportedOnCurrentLens) ||
-                isProManual ||
-                (isProMode && isRawRequested)) {
+                (isProMode && isRawRequested && _uiState.value.isRawSupportedOnCurrentLens)) {
                 captureUltraHighResolutionPhoto(mediaCaptureManager, cap)
                 return
             }
@@ -2096,6 +2183,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 oemAdapter = oemAdapter,
                 isHdrEnabled = _uiState.value.isHdrEnabled,
                 proSettings = currentProSettings,
+                defaultAutoIso = lastAutoIso,
+                defaultAutoShutterNanos = lastAutoExposureTimeNs,
+                defaultColorTransform = lastAutoColorTransform,
                 isSaveLocation = _uiState.value.isSaveLocationEnabled,
                 targetRotation = currentTargetRotation,
                 activeFocalLengthMm = _uiState.value.activeFocalLengthMm,
@@ -2214,6 +2304,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         // Ensure ImageCapture carries latest hardware or Screen Flash mode before capture begins
         syncImageCaptureFlashMode(imageCapture)
+        if (_uiState.value.cameraMode == CameraMode.PRO) {
+            applyProSettingsToPreview(immediate = true)
+        }
 
         val isPortraitMode = _uiState.value.cameraMode == CameraMode.PORTRAIT
         val isOemBokeh = isPortraitMode && isOemBokehExtensionActive
@@ -4017,25 +4110,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setProIso(iso: Int?) {
+        val caps = _uiState.value.proCapabilities
+        val clampedIso = iso?.coerceIn(caps.minIso, caps.maxIso.coerceAtLeast(caps.minIso))
         _uiState.update { current ->
-            current.copy(proSettings = current.proSettings.copy(iso = iso))
+            current.copy(proSettings = current.proSettings.copy(iso = clampedIso))
         }
         applyProSettingsToPreview()
     }
 
     fun setProShutter(nanos: Long?) {
+        val caps = _uiState.value.proCapabilities
+        val clampedShutter = nanos?.coerceIn(caps.minShutterNanos, caps.maxShutterNanos.coerceAtLeast(caps.minShutterNanos))
         _uiState.update { current ->
-            current.copy(proSettings = current.proSettings.copy(shutterSpeedNanos = nanos))
+            current.copy(proSettings = current.proSettings.copy(shutterSpeedNanos = clampedShutter))
         }
         applyProSettingsToPreview()
     }
 
     fun setProEv(ev: Int) {
+        val caps = _uiState.value.proCapabilities
+        val clampedEv = ev.coerceIn(caps.minEv, caps.maxEv.coerceAtLeast(caps.minEv))
         _uiState.update { current ->
-            current.copy(proSettings = current.proSettings.copy(evCompensation = ev))
+            current.copy(proSettings = current.proSettings.copy(evCompensation = clampedEv))
         }
         try {
-            activeCameraControl?.setExposureCompensationIndex(ev)
+            activeCameraControl?.setExposureCompensationIndex(clampedEv)
         } catch (_: Exception) {}
         applyProSettingsToPreview()
     }
@@ -4056,12 +4155,54 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setProWhiteBalance(wb: com.example.model.ProWhitebalanceMode) {
         _uiState.update { current ->
-            current.copy(proSettings = current.proSettings.copy(whiteBalance = wb))
+            current.copy(
+                proSettings = current.proSettings.copy(
+                    whiteBalance = wb,
+                    wbKelvin = wb.defaultKelvin
+                )
+            )
+        }
+        applyProSettingsToPreview()
+    }
+
+    fun setProWhiteBalanceKelvin(kelvin: Int?) {
+        val caps = _uiState.value.proCapabilities
+        if (kelvin == null) {
+            _uiState.update { current ->
+                current.copy(
+                    proSettings = current.proSettings.copy(
+                        whiteBalance = com.example.model.ProWhitebalanceMode.AUTO,
+                        wbKelvin = null
+                    )
+                )
+            }
+        } else {
+            val snapped = com.example.model.ProWhiteBalanceMapper.snapKelvin(
+                kelvin = kelvin,
+                minK = caps.minKelvin,
+                maxK = caps.maxKelvin,
+                stepK = caps.kelvinStep
+            )
+            val closestMode = com.example.model.ProWhitebalanceMode.values()
+                .filter { it.defaultKelvin != null }
+                .minByOrNull { abs((it.defaultKelvin ?: 5500) - snapped) }
+                ?: com.example.model.ProWhitebalanceMode.DAYLIGHT
+            _uiState.update { current ->
+                current.copy(
+                    proSettings = current.proSettings.copy(
+                        whiteBalance = closestMode,
+                        wbKelvin = snapped
+                    )
+                )
+            }
         }
         applyProSettingsToPreview()
     }
 
     fun resetProSettings() {
+        proPreviewThrottleJob?.cancel()
+        proPreviewThrottleJob = null
+        lastProPreviewApplyNs = 0L
         _uiState.update { current ->
             current.copy(
                 proSettings = com.example.model.ProCameraSettings(),
@@ -4069,69 +4210,137 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 activeProAssistPopover = com.example.model.ProAssistPopover.NONE
             )
         }
+        try {
+            activeCameraControl?.setExposureCompensationIndex(0)
+        } catch (_: Exception) {}
         clearProSettingsFromPreview()
+        if (_uiState.value.cameraMode == CameraMode.PRO) {
+            applyProSettingsToPreview(immediate = true)
+        }
     }
 
-    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
-    fun applyProSettingsToPreview() {
+    fun applyProSettingsToPreview(immediate: Boolean = false) {
         val control = activeCameraControl ?: return
         if (_uiState.value.cameraMode != CameraMode.PRO) return
 
+        val nowNs = System.nanoTime()
+        if (immediate || (nowNs - lastProPreviewApplyNs) >= PRO_PREVIEW_APPLY_INTERVAL_NS) {
+            proPreviewThrottleJob?.cancel()
+            proPreviewThrottleJob = null
+            lastProPreviewApplyNs = nowNs
+            applyProSettingsToPreviewNow(control)
+        } else if (proPreviewThrottleJob?.isActive != true) {
+            val waitMs = ((PRO_PREVIEW_APPLY_INTERVAL_NS - (nowNs - lastProPreviewApplyNs)) / 1_000_000L)
+                .coerceIn(1L, 34L)
+            proPreviewThrottleJob = viewModelScope.launch {
+                delay(waitMs)
+                val latestControl = activeCameraControl ?: return@launch
+                if (_uiState.value.cameraMode == CameraMode.PRO) {
+                    lastProPreviewApplyNs = System.nanoTime()
+                    applyProSettingsToPreviewNow(latestControl)
+                }
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+    private fun applyProSettingsToPreviewNow(control: CameraControl) {
         try {
             val c2Control = androidx.camera.camera2.interop.Camera2CameraControl.from(control)
             val builder = androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
-            val pro = _uiState.value.proSettings
+            val state = _uiState.value
+            val pro = state.proSettings
+            val caps = state.proCapabilities
 
-            // Manual Exposure / ISO / Shutter
+            // Manual Exposure / ISO / Shutter: whenever either is manual, lock AE_MODE_OFF and
+            // provide valid hardware-clamped values for BOTH ISO & ExposureTime so HAL never ignores
+            // or drifts exposure during live preview or still ImageCapture.
             if (pro.iso != null || pro.shutterSpeedNanos != null) {
+                val safeMaxIso = caps.maxIso.coerceAtLeast(caps.minIso)
+                val safeMaxShutter = caps.maxShutterNanos.coerceAtLeast(caps.minShutterNanos)
+                val resolvedIso = (pro.iso ?: lastAutoIso.takeIf { it > 0 } ?: 100)
+                    .coerceIn(caps.minIso, safeMaxIso)
+                val resolvedShutter = (pro.shutterSpeedNanos ?: lastAutoExposureTimeNs.takeIf { it > 0L } ?: 16_666_666L)
+                    .coerceIn(caps.minShutterNanos, safeMaxShutter)
+
                 builder.setCaptureRequestOption(
                     android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE,
                     android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_OFF
                 )
-                if (pro.iso != null) {
-                    builder.setCaptureRequestOption(
-                        android.hardware.camera2.CaptureRequest.SENSOR_SENSITIVITY,
-                        pro.iso
-                    )
-                }
-                if (pro.shutterSpeedNanos != null) {
-                    builder.setCaptureRequestOption(
-                        android.hardware.camera2.CaptureRequest.SENSOR_EXPOSURE_TIME,
-                        pro.shutterSpeedNanos
-                    )
-                }
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.SENSOR_SENSITIVITY,
+                    resolvedIso
+                )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.SENSOR_EXPOSURE_TIME,
+                    resolvedShutter
+                )
             } else {
                 builder.setCaptureRequestOption(
                     android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE,
                     android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_ON
                 )
+                val clampedEv = pro.evCompensation.coerceIn(caps.minEv, caps.maxEv.coerceAtLeast(caps.minEv))
                 try {
-                    control.setExposureCompensationIndex(pro.evCompensation)
+                    control.setExposureCompensationIndex(clampedEv)
                 } catch (_: Exception) {}
             }
 
-            // Manual Focus
-            if (pro.isManualFocus && pro.focusDistance != null) {
+            // Manual Focus: lock AF_MODE_OFF + AF_TRIGGER_IDLE + LENS_FOCUS_DISTANCE so ImageCapture
+            // never runs pre-capture AF or moves the lens on shutter press.
+            if (pro.isManualFocus && pro.focusDistance != null && caps.isManualFocusSupported) {
                 builder.setCaptureRequestOption(
                     android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE,
                     android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_OFF
                 )
                 builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.CONTROL_AF_TRIGGER,
+                    android.hardware.camera2.CaptureRequest.CONTROL_AF_TRIGGER_IDLE
+                )
+                builder.setCaptureRequestOption(
                     android.hardware.camera2.CaptureRequest.LENS_FOCUS_DISTANCE,
-                    pro.focusDistance
+                    pro.focusDistance.coerceIn(0f, caps.maxFocusDistance.coerceAtLeast(0.01f))
                 )
             } else {
                 builder.setCaptureRequestOption(
                     android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE,
                     android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.CONTROL_AF_TRIGGER,
+                    android.hardware.camera2.CaptureRequest.CONTROL_AF_TRIGGER_IDLE
+                )
             }
 
-            // White Balance
-            builder.setCaptureRequestOption(
-                android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE,
-                pro.whiteBalance.camera2Mode
-            )
+            // Manual White Balance: full 2000K..8000K Kelvin gain matrix or clean AWB AUTO restore
+            val targetKelvin = pro.effectiveWbKelvin
+            if (targetKelvin != null) {
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE,
+                    android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE_OFF
+                )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_MODE,
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_GAINS,
+                    com.example.model.ProWhiteBalanceMapper.toRggbChannelVector(targetKelvin)
+                )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                    lastAutoColorTransform ?: com.example.model.ProWhiteBalanceMapper.defaultColorSpaceTransform()
+                )
+            } else {
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE,
+                    android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE_AUTO
+                )
+                builder.setCaptureRequestOption(
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_MODE,
+                    android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_MODE_FAST
+                )
+            }
 
             c2Control.setCaptureRequestOptions(builder.build())
         } catch (e: Exception) {
@@ -4141,11 +4350,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
     fun clearProSettingsFromPreview() {
+        proPreviewThrottleJob?.cancel()
+        proPreviewThrottleJob = null
         val control = activeCameraControl ?: return
         try {
             val c2Control = androidx.camera.camera2.interop.Camera2CameraControl.from(control)
             c2Control.clearCaptureRequestOptions()
         } catch (_: Exception) {}
+    }
+
+    private companion object {
+        private const val PRO_PREVIEW_APPLY_INTERVAL_NS = 33_000_000L
     }
 
     fun setOemEnhancementMode(mode: com.example.model.OemEnhancementMode) {
