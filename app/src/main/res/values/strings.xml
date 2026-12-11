@@ -97,7 +97,7 @@
     <string name="dual_swap_cd">Swap primary and secondary cameras</string>
     <string name="dual_split_axis_cd">Toggle split orientation</string>
     <string name="dual_unsupported_title">Concurrent Dual Camera Unavailable</string>
-    <string name="dual_unsupported_body">Your device camera hardware does not support simultaneous front and rear streams.</string>
+    <string name="dual_unsupported_body">Dual Capture is not supported on this hardware.</string>
     <string name="dual_return_to_photo">Return to Photo</string>
     <string name="dual_drag_hint">Drag window to reposition</string>
     <string name="dual_split_horizontal">SIDE</string>

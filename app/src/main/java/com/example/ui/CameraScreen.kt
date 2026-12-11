@@ -677,6 +677,15 @@ fun CameraScreen(
                 onDualCameraSupportChanged = { supported, msg ->
                     viewModel.setDualCameraSupportStatus(supported, msg)
                 },
+                onDualCameraBindRequested = { provider, owner, glView, rot ->
+                    viewModel.bindDualCaptureSession(provider, owner, glView, rot)
+                },
+                onDualCameraReleaseRequested = {
+                    viewModel.releaseDualCaptureSession()
+                },
+                onDualCameraReleaseImmediate = {
+                    viewModel.releaseDualCaptureSessionImmediate()
+                },
                 onDualPipOffsetChanged = { offset -> viewModel.updateDualPipOffset(offset) },
                 onSpotColorGlReady = { glView -> viewModel.attachSpotColorGlView(glView) },
                 onSpotColorSampled = { sample, nx, ny ->

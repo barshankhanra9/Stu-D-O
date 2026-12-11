@@ -9,6 +9,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.AttributeSet
 import android.util.Log
+import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.camera.core.Preview
@@ -20,6 +21,7 @@ import com.example.model.DualSplitAxis
 import com.example.util.GlVideoRecorder
 import com.example.util.RecordableEglConfigChooser
 import com.example.util.RecordedGlVideo
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -27,6 +29,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 
 /**
@@ -91,6 +95,41 @@ class DualCaptureGLSurfaceView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Acquires direct Camera2 output [Surface]s backed by the OpenGL external OES textures.
+     * Suspends until [DualCaptureRenderer.onSurfaceCreated] initializes both SurfaceTextures,
+     * or returns immediately if they are already available.
+     */
+    suspend fun acquireDirectCameraSurfaces(
+        rearSize: Size,
+        rearRotationDeg: Int,
+        frontSize: Size,
+        frontRotationDeg: Int
+    ): Pair<Surface, Surface> = suspendCancellableCoroutine { cont ->
+        renderer.attachDirectSurfaceConsumer(
+            rearSize = rearSize,
+            rearRotationDeg = rearRotationDeg,
+            frontSize = frontSize,
+            frontRotationDeg = frontRotationDeg,
+            onReady = { rearSurf, frontSurf ->
+                if (cont.isActive) {
+                    cont.resume(rearSurf to frontSurf)
+                }
+            },
+            onCancelled = { cause ->
+                if (cont.isActive) {
+                    cont.resumeWithException(cause)
+                }
+            }
+        )
+        cont.invokeOnCancellation {
+            renderer.clearPendingDirectSurfaceRequest()
+        }
+        if (!isGlPaused.get() && isSurfaceAvailable.get()) {
+            requestRender()
+        }
+    }
+
     fun captureCompositeBitmap(
         aspectRatio: CaptureAspectRatio,
         fullScreenAspectRatio: Float,
@@ -149,6 +188,7 @@ class DualCaptureGLSurfaceView @JvmOverloads constructor(
     override fun onPause() {
         if (isGlPaused.compareAndSet(false, true)) {
             super.onPause()
+            renderer.releaseSurfaceTexturesOnly()
         }
     }
 
@@ -194,6 +234,16 @@ private class DualCaptureRenderer(
     private var frontSurfaceTexture: SurfaceTexture? = null
     private var pendingRearRequest: Pair<SurfaceRequest, Executor>? = null
     private var pendingFrontRequest: Pair<SurfaceRequest, Executor>? = null
+    private var pendingDirectSurfaceRequest: PendingDirectSurfaceRequest? = null
+
+    private data class PendingDirectSurfaceRequest(
+        val rearSize: Size,
+        val rearRotationDeg: Int,
+        val frontSize: Size,
+        val frontRotationDeg: Int,
+        val onReady: (Surface, Surface) -> Unit,
+        val onCancelled: (Throwable) -> Unit
+    )
 
     private var rearResW = 1440
     private var rearResH = 1080
@@ -323,6 +373,82 @@ private class DualCaptureRenderer(
         }
     }
 
+    fun attachDirectSurfaceConsumer(
+        rearSize: Size,
+        rearRotationDeg: Int,
+        frontSize: Size,
+        frontRotationDeg: Int,
+        onReady: (Surface, Surface) -> Unit,
+        onCancelled: (Throwable) -> Unit
+    ) {
+        synchronized(lock) {
+            val rearSt = rearSurfaceTexture
+            val frontSt = frontSurfaceTexture
+            if (rearSt != null && frontSt != null) {
+                val (rSurf, fSurf) = configureDirectSurfacesLocked(
+                    rearSt = rearSt,
+                    frontSt = frontSt,
+                    rearSize = rearSize,
+                    rearRotationDeg = rearRotationDeg,
+                    frontSize = frontSize,
+                    frontRotationDeg = frontRotationDeg
+                )
+                onReady(rSurf, fSurf)
+            } else {
+                pendingDirectSurfaceRequest?.onCancelled?.invoke(
+                    java.util.concurrent.CancellationException("Replaced by newer direct surface request")
+                )
+                pendingDirectSurfaceRequest = PendingDirectSurfaceRequest(
+                    rearSize = rearSize,
+                    rearRotationDeg = rearRotationDeg,
+                    frontSize = frontSize,
+                    frontRotationDeg = frontRotationDeg,
+                    onReady = onReady,
+                    onCancelled = onCancelled
+                )
+            }
+        }
+    }
+
+    fun clearPendingDirectSurfaceRequest() {
+        synchronized(lock) {
+            pendingDirectSurfaceRequest = null
+        }
+    }
+
+    private fun configureDirectSurfacesLocked(
+        rearSt: SurfaceTexture,
+        frontSt: SurfaceTexture,
+        rearSize: Size,
+        rearRotationDeg: Int,
+        frontSize: Size,
+        frontRotationDeg: Int
+    ): Pair<Surface, Surface> {
+        val rw = rearSize.width.coerceAtLeast(1)
+        val rh = rearSize.height.coerceAtLeast(1)
+        rearSt.setDefaultBufferSize(rw, rh)
+        rearResW = rw
+        rearResH = rh
+        rearRotDeg = rearRotationDeg
+        rearFrameAvailable = false
+        try { rearSurface?.release() } catch (_: Throwable) {}
+        val rSurf = Surface(rearSt)
+        rearSurface = rSurf
+
+        val fw = frontSize.width.coerceAtLeast(1)
+        val fh = frontSize.height.coerceAtLeast(1)
+        frontSt.setDefaultBufferSize(fw, fh)
+        frontResW = fw
+        frontResH = fh
+        frontRotDeg = frontRotationDeg
+        frontFrameAvailable = false
+        try { frontSurface?.release() } catch (_: Throwable) {}
+        val fSurf = Surface(frontSt)
+        frontSurface = fSurf
+
+        return rSurf to fSurf
+    }
+
     fun setActiveRecorder(recorder: GlVideoRecorder) {
         activeRecorder = recorder
     }
@@ -382,6 +508,18 @@ private class DualCaptureRenderer(
             pendingFrontRequest?.let { (req, exec) ->
                 pendingFrontRequest = null
                 fulfillSurfaceRequestLocked(isRear = false, frontSt, req, exec)
+            }
+            pendingDirectSurfaceRequest?.let { directReq ->
+                pendingDirectSurfaceRequest = null
+                val (rSurf, fSurf) = configureDirectSurfacesLocked(
+                    rearSt = rearSt,
+                    frontSt = frontSt,
+                    rearSize = directReq.rearSize,
+                    rearRotationDeg = directReq.rearRotationDeg,
+                    frontSize = directReq.frontSize,
+                    frontRotationDeg = directReq.frontRotationDeg
+                )
+                directReq.onReady(rSurf, fSurf)
             }
         }
     }
@@ -627,6 +765,10 @@ private class DualCaptureRenderer(
             frontSurfaceTexture = null
             pendingRearRequest = null
             pendingFrontRequest = null
+            pendingDirectSurfaceRequest?.onCancelled?.invoke(
+                java.util.concurrent.CancellationException("DualCaptureGLSurfaceView textures released")
+            )
+            pendingDirectSurfaceRequest = null
         }
     }
 

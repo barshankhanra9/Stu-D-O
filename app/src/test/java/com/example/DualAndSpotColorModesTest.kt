@@ -3,6 +3,11 @@ package com.example
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.util.Size
+import android.view.Surface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -17,6 +22,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.dual.DualCaptureGLSurfaceView
+import com.example.mode.DualCameraSessionCoordinator
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.DualCaptureLayout
@@ -366,5 +373,130 @@ class DualAndSpotColorModesTest {
             "Top bar left capsule (${leftCapsule.right}) must not overlap right capsule (${rightCapsule.left})",
             leftCapsule.right <= rightCapsule.left + 0.5f
         )
+    }
+
+    @Test
+    fun `DualCameraSessionCoordinator chooses lightweight 1280x720 or 960x720 preview sizes for dual ISP bandwidth`() {
+        val fullSizes = listOf(
+            Size(4000, 3000),
+            Size(1920, 1080),
+            Size(1280, 720),
+            Size(960, 720),
+            Size(640, 480)
+        )
+        assertEquals(
+            Size(1280, 720),
+            DualCameraSessionCoordinator.chooseLightweightDualPreviewSize(fullSizes, preferCompact = false)
+        )
+        assertEquals(
+            Size(960, 720),
+            DualCameraSessionCoordinator.chooseLightweightDualPreviewSize(fullSizes, preferCompact = true)
+        )
+
+        val no720pSizes = listOf(
+            Size(1920, 1440),
+            Size(960, 720),
+            Size(640, 480)
+        )
+        assertEquals(
+            Size(960, 720),
+            DualCameraSessionCoordinator.chooseLightweightDualPreviewSize(no720pSizes, preferCompact = false)
+        )
+
+        val no960pCompact = listOf(
+            Size(1920, 1080),
+            Size(640, 480)
+        )
+        assertEquals(
+            Size(640, 480),
+            DualCameraSessionCoordinator.chooseLightweightDualPreviewSize(no960pCompact, preferCompact = true)
+        )
+    }
+
+    @Test
+    fun `DualCameraSessionCoordinator only flags true hardware concurrency errors for unsupported card`() {
+        assertTrue(
+            DualCameraSessionCoordinator.isCameraAccessConcurrencyException(
+                CameraAccessException(CameraAccessException.MAX_CAMERAS_IN_USE)
+            )
+        )
+        assertTrue(
+            DualCameraSessionCoordinator.isCameraAccessConcurrencyException(
+                CameraAccessException(CameraAccessException.CAMERA_IN_USE)
+            )
+        )
+        assertFalse(
+            DualCameraSessionCoordinator.isCameraAccessConcurrencyException(
+                CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED)
+            )
+        )
+        assertFalse(
+            DualCameraSessionCoordinator.isCameraAccessConcurrencyException(
+                CameraAccessException(CameraAccessException.CAMERA_DISABLED)
+            )
+        )
+
+        assertTrue(
+            DualCameraSessionCoordinator.isStateCallbackConcurrencyError(
+                CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
+            )
+        )
+        assertTrue(
+            DualCameraSessionCoordinator.isStateCallbackConcurrencyError(
+                CameraDevice.StateCallback.ERROR_CAMERA_IN_USE
+            )
+        )
+        assertFalse(
+            DualCameraSessionCoordinator.isStateCallbackConcurrencyError(
+                CameraDevice.StateCallback.ERROR_CAMERA_DEVICE
+            )
+        )
+        assertFalse(
+            DualCameraSessionCoordinator.isStateCallbackConcurrencyError(
+                CameraDevice.StateCallback.ERROR_CAMERA_SERVICE
+            )
+        )
+    }
+
+    @Test
+    fun `DualCameraSessionCoordinator computes relative sensor rotation for back and front sensors`() {
+        val backChars = org.robolectric.shadows.ShadowCameraCharacteristics.newCameraCharacteristics()
+        val shadowBack = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowCameraCharacteristics>(backChars)
+        shadowBack.set(CameraCharacteristics.LENS_FACING, CameraCharacteristics.LENS_FACING_BACK)
+        shadowBack.set(CameraCharacteristics.SENSOR_ORIENTATION, 90)
+
+        assertEquals(90, DualCameraSessionCoordinator.computeRelativeRotation(backChars, Surface.ROTATION_0))
+        assertEquals(0, DualCameraSessionCoordinator.computeRelativeRotation(backChars, Surface.ROTATION_90))
+
+        val frontChars = org.robolectric.shadows.ShadowCameraCharacteristics.newCameraCharacteristics()
+        val shadowFront = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowCameraCharacteristics>(frontChars)
+        shadowFront.set(CameraCharacteristics.LENS_FACING, CameraCharacteristics.LENS_FACING_FRONT)
+        shadowFront.set(CameraCharacteristics.SENSOR_ORIENTATION, 270)
+
+        assertEquals(270, DualCameraSessionCoordinator.computeRelativeRotation(frontChars, Surface.ROTATION_0))
+        assertEquals(0, DualCameraSessionCoordinator.computeRelativeRotation(frontChars, Surface.ROTATION_90))
+    }
+
+    @Test
+    fun `CameraViewModel resets unsupported flag when re-entering Dual Capture and preserves attached GL surface across Photo and Video toggle`() {
+        val vm = CameraViewModel(app)
+        val fakeGlView = DualCaptureGLSurfaceView(app)
+
+        vm.setCameraMode(CameraMode.DUAL_PHOTO)
+        vm.attachDualCaptureGlView(fakeGlView)
+        vm.setDualCameraSupportStatus(false, "Dual Capture is not supported on this hardware.")
+        assertFalse(vm.uiState.value.isDualCameraSupported)
+
+        // Switching away and back resets Dual support state for fresh two-tier check
+        vm.setCameraMode(CameraMode.PHOTO)
+        vm.setCameraMode(CameraMode.DUAL_PHOTO)
+        assertTrue(vm.uiState.value.isDualCameraSupported)
+        assertNull(vm.uiState.value.dualCameraUnsupportedMessage)
+
+        // Re-attach GL view and cycle DUAL_PHOTO -> DUAL_VIDEO -> DUAL_PHOTO without losing GL view
+        vm.attachDualCaptureGlView(fakeGlView)
+        vm.setCameraMode(CameraMode.DUAL_VIDEO)
+        vm.setCameraMode(CameraMode.DUAL_PHOTO)
+        assertTrue(vm.uiState.value.isDualCaptureMode)
     }
 }

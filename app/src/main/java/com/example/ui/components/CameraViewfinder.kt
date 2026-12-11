@@ -233,6 +233,7 @@ private class ViewfinderSessionHolder {
     val proPeakingThreshold = AtomicInteger(com.example.model.FocusPeakingSensitivity.MEDIUM.gradientThreshold)
     val proZebraLumaThreshold = AtomicInteger(com.example.model.ZebraThreshold.IRE_95.lumaThreshold)
     var isSurfaceProviderAttached: Boolean = false
+    var isDirectDualCameraActive: Boolean = false
 
     fun currentlyBoundUseCases(): List<androidx.camera.core.UseCase> {
         return listOfNotNull(boundPreview, boundSecondaryPreview, boundImageCapture, boundVideoCapture, boundImageAnalysis)
@@ -409,6 +410,9 @@ fun CameraViewfinder(
     onHudBackdropBitmap: ((Bitmap?) -> Unit)? = null,
     onDualCaptureGlReady: (DualCaptureGLSurfaceView?) -> Unit = {},
     onDualCameraSupportChanged: (Boolean, String?) -> Unit = { _, _ -> },
+    onDualCameraBindRequested: (suspend (ProcessCameraProvider, androidx.lifecycle.LifecycleOwner, DualCaptureGLSurfaceView, Int) -> com.example.mode.DualCameraBindResult)? = null,
+    onDualCameraReleaseRequested: (suspend () -> Unit)? = null,
+    onDualCameraReleaseImmediate: (() -> Unit)? = null,
     onDualPipOffsetChanged: (Offset) -> Unit = {},
     onSpotColorGlReady: (SpotColorGLSurfaceView?) -> Unit = {},
     onSpotColorSampled: (SpotColorSample, Float, Float) -> Unit = { _, _, _ -> },
@@ -453,6 +457,9 @@ fun CameraViewfinder(
     val latestOnHudBackdropBitmap by rememberUpdatedState(onHudBackdropBitmap)
     val latestOnDualCaptureGlReady by rememberUpdatedState(onDualCaptureGlReady)
     val latestOnDualCameraSupportChanged by rememberUpdatedState(onDualCameraSupportChanged)
+    val latestOnDualCameraBindRequested by rememberUpdatedState(onDualCameraBindRequested)
+    val latestOnDualCameraReleaseRequested by rememberUpdatedState(onDualCameraReleaseRequested)
+    val latestOnDualCameraReleaseImmediate by rememberUpdatedState(onDualCameraReleaseImmediate)
     val latestOnDualPipOffsetChanged by rememberUpdatedState(onDualPipOffsetChanged)
     val latestOnSpotColorGlReady by rememberUpdatedState(onSpotColorGlReady)
     val latestOnSpotColorSampled by rememberUpdatedState(onSpotColorSampled)
@@ -1640,6 +1647,10 @@ fun CameraViewfinder(
                     session.boundPreview?.setSurfaceProvider(null)
                     session.boundSecondaryPreview?.setSurfaceProvider(null)
                 } catch (_: Throwable) {}
+                try {
+                    latestOnDualCameraReleaseImmediate?.invoke()
+                } catch (_: Throwable) {}
+                session.isDirectDualCameraActive = false
                 session.isSurfaceProviderAttached = false
                 session.boundCamera = null
                 session.boundPreview = null
@@ -1667,24 +1678,56 @@ fun CameraViewfinder(
             }
         }
 
+        var isLifecycleStarted by remember(lifecycleOwner) {
+            mutableStateOf(
+                lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            )
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_START -> isLifecycleStarted = true
+                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> isLifecycleStarted = false
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+        val isDualSessionPaused = targetBindingRequest.core.isDualMode && (shouldPausePreview || !isLifecycleStarted)
+
         // Atomic CameraX binding: eliminates double unbindAll() and avoids partial mid-session UseCase mutations
-        LaunchedEffect(previewViewInstance, lifecycleOwner, targetBindingRequest, glDualViewInstance, glSpotColorViewInstance) {
+        LaunchedEffect(
+            previewViewInstance,
+            lifecycleOwner,
+            targetBindingRequest,
+            glDualViewInstance,
+            glSpotColorViewInstance,
+            isDualSessionPaused
+        ) {
             val pv = previewViewInstance ?: return@LaunchedEffect
-            if (targetBindingRequest.core.isDualMode && glDualViewInstance == null) {
+            if (targetBindingRequest.core.isDualMode && glDualViewInstance == null && !isDualSessionPaused) {
                 return@LaunchedEffect
             }
             if (targetBindingRequest.core.isSpotColorMode && glSpotColorViewInstance == null) {
                 return@LaunchedEffect
             }
             val prevConfig = session.boundConfig
-            if (prevConfig == targetBindingRequest && session.boundCamera != null) {
+            if (prevConfig == targetBindingRequest &&
+                !isDualSessionPaused &&
+                (session.boundCamera != null || session.isDirectDualCameraActive)
+            ) {
                 if (!session.isSurfaceProviderAttached) {
                     when {
                         targetBindingRequest.core.isDualMode -> {
-                            glDualViewInstance?.let { dualGl ->
-                                val mainExec = ContextCompat.getMainExecutor(context)
-                                session.boundPreview?.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExec))
-                                session.boundSecondaryPreview?.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExec))
+                            if (!session.isDirectDualCameraActive) {
+                                glDualViewInstance?.let { dualGl ->
+                                    val mainExec = ContextCompat.getMainExecutor(context)
+                                    session.boundPreview?.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExec))
+                                    session.boundSecondaryPreview?.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExec))
+                                }
                             }
                         }
                         targetBindingRequest.core.isSpotColorMode -> {
@@ -1709,6 +1752,28 @@ fun CameraViewfinder(
                         session.cameraProvider = it
                     }
                 if (session.isDisposed.get()) return@LaunchedEffect
+
+                if (prevConfig?.core?.isDualMode == true || session.isDirectDualCameraActive || isDualSessionPaused) {
+                    try {
+                        latestOnDualCameraReleaseRequested?.invoke()
+                    } catch (_: Throwable) {}
+                    session.isDirectDualCameraActive = false
+                }
+
+                if (isDualSessionPaused) {
+                    try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                    session.clearCameraStateObserver()
+                    session.clearAnalysis()
+                    session.isSurfaceProviderAttached = false
+                    session.boundCamera = null
+                    session.boundPreview = null
+                    session.boundSecondaryPreview = null
+                    session.boundImageCapture = null
+                    session.boundVideoCapture = null
+                    session.boundConfig = null
+                    return@LaunchedEffect
+                }
+
                 awaitViewAttachedAndLaidOut(pv)
                 if (session.isDisposed.get()) return@LaunchedEffect
 
@@ -1840,85 +1905,89 @@ fun CameraViewfinder(
                 }
 
                 val boundCamera: androidx.camera.core.Camera? = if (targetBindingRequest.core.isDualMode) {
-                    // Concurrent Dual Capture: bind rear main + front selfie simultaneously via availableConcurrentCameraInfos
+                    // Two-Tier Concurrent Dual Capture via DualCaptureModeController:
+                    // Tier 1: CameraX ConcurrentCamera (Preview + ImageAnalysis at 1280x720)
+                    // Tier 2: Direct Camera2 Dual-Session fallback when availableConcurrentCameraInfos is empty
                     val dualGl = glDualViewInstance
-                    val concurrentPair = try {
-                        cameraProvider.availableConcurrentCameraInfos.firstOrNull { group ->
-                            val hasBack = group.any { it.lensFacing == CameraSelector.LENS_FACING_BACK }
-                            val hasFront = group.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
-                            hasBack && hasFront
-                        }
-                    } catch (t: Throwable) {
-                        android.util.Log.w("CameraViewfinder", "Concurrent camera query failed: ${t.message}")
+                    val bindHandler = latestOnDualCameraBindRequested
+                    if (dualGl == null) {
+                        session.isDirectDualCameraActive = false
                         null
-                    }
-
-                    if (dualGl == null || concurrentPair == null) {
-                        latestOnDualCameraSupportChanged(
-                            false,
-                            context.getString(com.example.R.string.dual_unsupported_body)
-                        )
-                        latestOnStreamStateChanged(false)
-                        null
+                    } else if (bindHandler != null) {
+                        val outcome = bindHandler(cameraProvider, lifecycleOwner, dualGl, displayRotation)
+                        session.isDirectDualCameraActive = outcome.isActive && outcome.isDirectCamera2
+                        session.isSurfaceProviderAttached = outcome.isActive
+                        outcome.primaryCamera
                     } else {
-                        try {
-                            val rearInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_BACK }
-                            val frontInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
-                            val rearId = extractCameraIdFromInfo(rearInfo)
-                            val frontId = extractCameraIdFromInfo(frontInfo)
-                            val rearSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_BACK, rearId)
-                            val frontSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_FRONT, frontId)
-
-                            val rearPreview = Preview.Builder()
-                                .setResolutionSelector(defaultAspectResolutionSelector)
-                                .setTargetRotation(displayRotation)
-                                .build()
-                            val frontPreview = Preview.Builder()
-                                .setResolutionSelector(defaultAspectResolutionSelector)
-                                .setTargetRotation(displayRotation)
-                                .build()
-
-                            rearPreview.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExecutor))
-                            frontPreview.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExecutor))
-
-                            val rearConfig = ConcurrentCamera.SingleCameraConfig(
-                                rearSelector,
-                                UseCaseGroup.Builder().addUseCase(rearPreview).build(),
-                                lifecycleOwner
-                            )
-                            val frontConfig = ConcurrentCamera.SingleCameraConfig(
-                                frontSelector,
-                                UseCaseGroup.Builder().addUseCase(frontPreview).build(),
-                                lifecycleOwner
-                            )
-
-                            val concurrentCam = cameraProvider.bindToLifecycle(listOf(rearConfig, frontConfig))
-                            session.boundPreview = rearPreview
-                            session.boundSecondaryPreview = frontPreview
-                            session.isSurfaceProviderAttached = true
-                            latestOnDualCameraSupportChanged(true, null)
-                            latestOnStreamStateChanged(true)
-
-                            val primaryCam = concurrentCam.cameras.firstOrNull {
-                                it.cameraInfo.lensFacing == CameraSelector.LENS_FACING_BACK
-                            } ?: concurrentCam.cameras.firstOrNull()
-                            if (primaryCam != null) {
-                                latestOnCameraBound(primaryCam, cameraProvider, null, null)
+                        // Standalone fallback if CameraViewfinder is rendered without ViewModel coordinator
+                        val concurrentPair = try {
+                            cameraProvider.availableConcurrentCameraInfos.firstOrNull { group ->
+                                val hasBack = group.any { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                                val hasFront = group.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                                hasBack && hasFront
                             }
-                            primaryCam
-                        } catch (concurrentErr: Throwable) {
-                            android.util.Log.w(
-                                "CameraViewfinder",
-                                "Concurrent Dual Capture bind failed: ${concurrentErr.message}",
-                                concurrentErr
-                            )
-                            try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (concurrentPair == null) {
                             latestOnDualCameraSupportChanged(
                                 false,
                                 context.getString(com.example.R.string.dual_unsupported_body)
                             )
                             latestOnStreamStateChanged(false)
                             null
+                        } else {
+                            try {
+                                val rearInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                                val frontInfo = concurrentPair.first { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                                val rearSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_BACK, extractCameraIdFromInfo(rearInfo))
+                                val frontSelector = buildTargetCameraSelector(CameraSelector.LENS_FACING_FRONT, extractCameraIdFromInfo(frontInfo))
+                                val dual720pSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                    .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                                    .setResolutionStrategy(
+                                        androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                            android.util.Size(1280, 720),
+                                            androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                        )
+                                    )
+                                    .build()
+                                val rearPreview = Preview.Builder()
+                                    .setResolutionSelector(dual720pSelector)
+                                    .setTargetRotation(displayRotation)
+                                    .build()
+                                val frontPreview = Preview.Builder()
+                                    .setResolutionSelector(dual720pSelector)
+                                    .setTargetRotation(displayRotation)
+                                    .build()
+                                rearPreview.setSurfaceProvider(dualGl.createRearSurfaceProvider(mainExecutor))
+                                frontPreview.setSurfaceProvider(dualGl.createFrontSurfaceProvider(mainExecutor))
+                                val concurrentCam = cameraProvider.bindToLifecycle(
+                                    listOf(
+                                        ConcurrentCamera.SingleCameraConfig(rearSelector, UseCaseGroup.Builder().addUseCase(rearPreview).build(), lifecycleOwner),
+                                        ConcurrentCamera.SingleCameraConfig(frontSelector, UseCaseGroup.Builder().addUseCase(frontPreview).build(), lifecycleOwner)
+                                    )
+                                )
+                                session.boundPreview = rearPreview
+                                session.boundSecondaryPreview = frontPreview
+                                session.isSurfaceProviderAttached = true
+                                latestOnDualCameraSupportChanged(true, null)
+                                latestOnStreamStateChanged(true)
+                                val primaryCam = concurrentCam.cameras.firstOrNull {
+                                    it.cameraInfo.lensFacing == CameraSelector.LENS_FACING_BACK
+                                } ?: concurrentCam.cameras.firstOrNull()
+                                if (primaryCam != null) {
+                                    latestOnCameraBound(primaryCam, cameraProvider, null, null)
+                                }
+                                primaryCam
+                            } catch (concurrentErr: Throwable) {
+                                try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                latestOnDualCameraSupportChanged(
+                                    false,
+                                    context.getString(com.example.R.string.dual_unsupported_body)
+                                )
+                                latestOnStreamStateChanged(false)
+                                null
+                            }
                         }
                     }
                 } else if (targetBindingRequest.core.isSpotColorMode) {

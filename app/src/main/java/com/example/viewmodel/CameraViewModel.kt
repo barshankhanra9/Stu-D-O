@@ -967,6 +967,72 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    suspend fun bindDualCaptureSession(
+        cameraProvider: ProcessCameraProvider,
+        lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+        glView: com.example.dual.DualCaptureGLSurfaceView,
+        displayRotation: Int
+    ): com.example.mode.DualCameraBindResult {
+        activeCamera = null
+        activeCameraControl = null
+        activeCameraInfo = null
+        activeImageCapture = null
+        activeVideoCapture = null
+        activeCameraProvider = cameraProvider
+
+        val hasFront = try {
+            cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+        } catch (_: Throwable) {
+            _uiState.value.hasFrontCamera
+        }
+        val hasBack = try {
+            cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+        } catch (_: Throwable) {
+            _uiState.value.hasBackCamera
+        }
+
+        val result = modeRegistry.dualPhotoController.bindDualCameraSession(
+            cameraProvider = cameraProvider,
+            lifecycleOwner = lifecycleOwner,
+            glView = glView,
+            displayRotation = displayRotation,
+            onSupportChanged = { supported, msg ->
+                setDualCameraSupportStatus(supported, msg)
+            },
+            onStreamStateChanged = { streaming ->
+                onStreamStateChanged(streaming)
+            },
+            onPrimaryCameraBound = { primaryCam ->
+                onCameraBound(primaryCam, cameraProvider, null, null)
+            },
+            onNonConcurrencyError = { msg, fatal ->
+                onCameraHardwareError(msg, fatal)
+            }
+        )
+
+        if (result.isActive && result.isDirectCamera2) {
+            _uiState.update {
+                it.copy(
+                    isCameraReady = true,
+                    hasFrontCamera = hasFront,
+                    hasBackCamera = hasBack,
+                    minZoomRatio = 1.0f,
+                    maxZoomRatio = 4.0f,
+                    zoomRatio = 1.0f
+                )
+            }
+        }
+        return result
+    }
+
+    suspend fun releaseDualCaptureSession() {
+        modeRegistry.dualPhotoController.releaseDualSession()
+    }
+
+    fun releaseDualCaptureSessionImmediate() {
+        modeRegistry.dualPhotoController.releaseDualSessionImmediate()
+    }
+
     fun selectSpotColorPreset(preset: com.example.model.SpotColorPreset) {
         spotLoupeAutoHideJob?.cancel()
         triggerHapticFeedback()
@@ -1132,8 +1198,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     portraitPreviewStrategy = if (enteringPortrait) com.example.model.PortraitPreviewStrategy.CHECKING else it.portraitPreviewStrategy,
                     isNightExtensionSupported = if (enteringNight) it.isNightExtensionSupported else false,
                     nightCaptureEngine = if (enteringNight) it.nightCaptureEngine else com.example.model.NightCaptureEngine.MULTI_FRAME_STACK,
-                    isDualCameraSupported = if (enteringDual) it.isDualCameraSupported else true,
-                    dualCameraUnsupportedMessage = if (enteringDual) it.dualCameraUnsupportedMessage else null,
+                    isDualCameraSupported = if (enteringDual && wasDual) it.isDualCameraSupported else true,
+                    dualCameraUnsupportedMessage = if (enteringDual && wasDual) it.dualCameraUnsupportedMessage else null,
                     spotColorLoupe = if (enteringSpotColor) it.spotColorLoupe else it.spotColorLoupe.copy(isVisible = false)
                 )
             }
@@ -1459,6 +1525,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setZoomRatio(ratio: Float) {
         val state = _uiState.value
+        if (state.isDualCaptureMode) {
+            val clamped = ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+            val camControl = activeCameraControl
+            if (camControl != null) {
+                val safeHw = clamped.coerceIn(activeBoundHwMinZoom, activeBoundHwMaxZoom)
+                camControl.setZoomRatio(safeHw)
+            } else {
+                modeRegistry.dualPhotoController.setFallbackRearZoomRatio(clamped)
+            }
+            _uiState.update { it.copy(zoomRatio = clamped) }
+            return
+        }
         if (state.lensFacing == CameraSelector.LENS_FACING_FRONT || state.availableRearLenses.isEmpty()) {
             val clamped = ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
             activeCameraControl?.setZoomRatio(clamped)
@@ -4325,6 +4403,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         frameSnapshotProvider = null
+        modeRegistry.dualPhotoController.releaseDualSessionImmediate()
         modeRegistry.releaseAll()
         dismissScreenFlash()
         focusResetJob?.cancel()

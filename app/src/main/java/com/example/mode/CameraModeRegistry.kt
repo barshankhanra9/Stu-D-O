@@ -13,8 +13,9 @@ class CameraModeRegistry(
     val panoramaController = PanoramaModeController(host)
     val timelapseController = TimelapseModeController(host)
     val slowMotionController = SlowMotionModeController(host)
-    val dualPhotoController = DualCaptureModeController(host, CameraMode.DUAL_PHOTO)
-    val dualVideoController = DualCaptureModeController(host, CameraMode.DUAL_VIDEO)
+    private val dualSessionCoordinator = DualCameraSessionCoordinator(host)
+    val dualPhotoController = DualCaptureModeController(host, CameraMode.DUAL_PHOTO, dualSessionCoordinator)
+    val dualVideoController = DualCaptureModeController(host, CameraMode.DUAL_VIDEO, dualSessionCoordinator)
     val spotColorPhotoController = SpotColorModeController(host, CameraMode.SPOT_COLOR_PHOTO)
     val spotColorVideoController = SpotColorModeController(host, CameraMode.SPOT_COLOR_VIDEO)
 
