@@ -114,9 +114,8 @@ object MultiCameraLensManager {
                 caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
             if (!isBackwardCompatible) continue
 
-            val isLogicalMultiCam = caps?.contains(
-                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
-            ) == true
+            val isLogicalMultiCam = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                caps?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
 
             val focalLengths = getCharacteristicCompat(
                 cam2Info,

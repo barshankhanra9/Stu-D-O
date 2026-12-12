@@ -4,9 +4,9 @@ import android.graphics.ColorMatrix
 import android.graphics.RectF
 import androidx.annotation.FontRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
-import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Contrast
@@ -1282,7 +1282,7 @@ enum class EditorTab(val title: String, val icon: ImageVector) {
     DRAW("Draw", Icons.Default.Edit),
     TEXT("Text", Icons.Default.TextFields),
     STICKERS("Badges", Icons.Default.Loyalty),
-    WATERMARK("Watermark", Icons.Default.BrandingWatermark)
+    WATERMARK("Watermark", Icons.AutoMirrored.Filled.BrandingWatermark)
 }
 
 /**

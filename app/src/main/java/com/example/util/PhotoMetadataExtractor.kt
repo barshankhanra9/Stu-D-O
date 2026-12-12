@@ -659,6 +659,7 @@ object PhotoMetadataExtractor {
         return "${toDms(lat, "N", "S")} · ${toDms(lon, "E", "W")}"
     }
 
+    @Suppress("DEPRECATION")
     private fun parseIsoValue(exif: ExifInterface?): Int? {
         if (exif == null) return null
         val candidates = listOf(

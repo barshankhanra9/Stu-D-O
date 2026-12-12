@@ -362,7 +362,7 @@ class NightPipelineManager(context: Context) {
                     retainedEntryId = entry?.originalId
                 }
 
-                if (hasWatermark && watermarkConfig != null) {
+                if (watermarkConfig != null && watermarkConfig.isEnabled) {
                     val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(
                         firstFrameMetadata ?: CameraMetadataUtil.fallbackMetadata(currentBmp.width, currentBmp.height),
                         activeFocalLengthMm

@@ -1322,6 +1322,7 @@ data class CameraUiState(
     val showFocusRing: Boolean = false,
     val isFocusRingDimmed: Boolean = false,
     val exposureResetTrigger: Long = 0L,
+    val exposureResetFromIndex: Int = 0,
     val isStreaming: Boolean = false,
     val galleryItems: List<MediaItem> = emptyList(),
     val currentGalleryIndex: Int = 0,

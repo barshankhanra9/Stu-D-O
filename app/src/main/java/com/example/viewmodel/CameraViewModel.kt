@@ -138,6 +138,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var recordingTimerJob: Job? = null
     private var countdownJob: Job? = null
     private var galleryRefreshJob: Job? = null
+    private var latestMediaRefreshJob: Job? = null
     private var mediaObserverJob: Job? = null
     private var externalIntentJob: Job? = null
     private var mediaStoreObserver: android.database.ContentObserver? = null
@@ -426,7 +427,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         mediaObserverJob?.cancel()
         mediaObserverJob = viewModelScope.launch {
             delay(180L)
-            refreshLatestMediaNow(mediaCaptureManager)
+            refreshLatestMedia(mediaCaptureManager)
         }
     }
 
@@ -1738,6 +1739,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 focusPoint = Offset(screenX, screenY),
                 showFocusRing = true,
                 isFocusRingDimmed = false,
+                exposureResetFromIndex = it.exposureIndex,
                 portraitFocusPointNormalized = normFocus
             )
         }
@@ -1799,6 +1801,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 current.proSettings.shutterSpeedNanos == null
             current.copy(
                 exposureIndex = resetEv,
+                exposureResetFromIndex = current.exposureIndex,
                 exposureResetTrigger = current.exposureResetTrigger + 1L,
                 focusPoint = resetPoint,
                 showFocusRing = resetPoint != null,
@@ -2599,11 +2602,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawUri != null -> "Captured $resInfo + RAW DNG"
                 else -> "Captured $resInfo"
             }
+            val latestValidFallback = if (allMedia.isEmpty()) {
+                _uiState.value.latestMediaItem?.takeIf { item -> mediaCaptureManager.isMediaUriValid(item.uri) }
+            } else {
+                null
+            }
             withContext(Dispatchers.Main) {
                 _uiState.update {
                     it.copy(
                         galleryItems = allMedia,
-                        latestMediaItem = allMedia.firstOrNull() ?: it.latestMediaItem,
+                        latestMediaItem = allMedia.firstOrNull() ?: latestValidFallback,
+                        lastCapturedUri = allMedia.firstOrNull()?.uri ?: latestValidFallback?.uri,
                         userMessage = msg
                     )
                 }
@@ -2848,14 +2857,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadGallery(mediaCaptureManager: MediaCaptureManager) {
-        viewModelScope.launch {
-            refreshLatestMediaNow(mediaCaptureManager)
-        }
+        refreshLatestMedia(mediaCaptureManager)
     }
 
     @JvmOverloads
     fun refreshLatestMedia(mediaCaptureManager: MediaCaptureManager = this.mediaCaptureManager) {
-        viewModelScope.launch {
+        latestMediaRefreshJob?.cancel()
+        latestMediaRefreshJob = viewModelScope.launch {
             refreshLatestMediaNow(mediaCaptureManager)
         }
     }
@@ -2940,11 +2948,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 } else {
+                    deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
                     _uiState.update {
                         it.copy(
                             isExternalEditorLaunch = false,
                             isPhotoEditorOpen = false,
                             editingPhotoUri = null,
+                            externalEditorTempFilePath = null,
                             isEditingPhotoImported = false,
                             userMessage = "Unable to open image from external app"
                         )
@@ -2963,15 +2973,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Throwable) {
                 null
             }
+            val uriExt = incomingUri.lastPathSegment
+                ?.substringAfterLast('.', "")
+                ?.lowercase(java.util.Locale.US)
             val ext = when {
-                mime?.contains("png") == true -> "png"
-                mime?.contains("webp") == true -> "webp"
-                mime?.contains("heif") == true -> "heif"
-                mime?.contains("heic") == true -> "heic"
-                mime?.contains("dng") == true -> "dng"
+                mime?.contains("png") == true || uriExt == "png" -> "png"
+                mime?.contains("webp") == true || uriExt == "webp" -> "webp"
+                mime?.contains("heif") == true || uriExt == "heif" -> "heif"
+                mime?.contains("heic") == true || uriExt == "heic" -> "heic"
+                mime?.contains("dng") == true || uriExt == "dng" -> "dng"
                 else -> "jpg"
             }
-            val outFile = java.io.File(dir, "studo_ext_edit_${System.currentTimeMillis()}.$ext")
+            val outFile = java.io.File(dir, "studo_ext_edit_${System.nanoTime()}.$ext")
             val copied = appContext.contentResolver.openInputStream(incomingUri)?.use { input ->
                 outFile.outputStream().use { output ->
                     input.copyTo(output) > 0L
@@ -3346,6 +3359,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             activeCameraControl?.setExposureCompensationIndex(clamped)
         } catch (_: Exception) {}
         _uiState.update { it.copy(exposureIndex = clamped, isFocusRingDimmed = false) }
+    }
+
+    internal fun setExposureRangeForTesting(minIndex: Int, maxIndex: Int, step: Float = 0.25f) {
+        _uiState.update {
+            it.copy(
+                isExposureSupported = maxIndex > minIndex,
+                minExposureIndex = minIndex,
+                maxExposureIndex = maxIndex,
+                exposureStep = step
+            )
+        }
     }
 
     fun toggleExposureSlider() {
@@ -3899,6 +3923,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             }.takeIf { it >= 0 } ?: cur.currentGalleryIndex.coerceIn(0, (refreshedMedia.size - 1).coerceAtLeast(0))
                             cur.copy(
                                 galleryItems = refreshedMedia,
+                                latestMediaItem = refreshedMedia.firstOrNull(),
+                                lastCapturedUri = refreshedMedia.firstOrNull()?.uri,
                                 currentGalleryIndex = newIdx,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
                                 isWatermarkStudioOpen = false,
@@ -3948,8 +3974,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             val newIdx = refreshedMedia.indexOfFirst { it.uri == exportRes.galleryUri }.coerceAtLeast(0)
                             cur.copy(
                                 galleryItems = refreshedMedia,
+                                latestMediaItem = refreshedMedia.firstOrNull(),
                                 currentGalleryIndex = if (refreshedMedia.isNotEmpty()) newIdx else 0,
-                                lastCapturedUri = exportRes.galleryUri,
+                                lastCapturedUri = refreshedMedia.firstOrNull()?.uri ?: exportRes.galleryUri,
                                 selectedQuickPhotoUri = exportRes.galleryUri,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
                                 isWatermarkStudioOpen = false,
@@ -4850,6 +4877,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 isPortraitEditorOpen = false,
                                 postCapturePortraitTarget = null,
                                 galleryItems = refreshed,
+                                latestMediaItem = refreshed.firstOrNull(),
+                                lastCapturedUri = refreshed.firstOrNull()?.uri,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
                                 portraitSidecarRevision = cur.portraitSidecarRevision + 1L,
                                 userMessage = "Portrait blur updated (${com.example.model.PortraitApertureFormatter.formatFStop(blurIntensity)})"
@@ -4893,8 +4922,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 isPortraitEditorOpen = false,
                                 postCapturePortraitTarget = null,
                                 galleryItems = refreshed,
+                                latestMediaItem = refreshed.firstOrNull(),
                                 currentGalleryIndex = if (cur.isGalleryOpen) copyIdx else cur.currentGalleryIndex,
-                                lastCapturedUri = res.galleryUri,
+                                lastCapturedUri = refreshed.firstOrNull()?.uri ?: res.galleryUri,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
                                 portraitSidecarRevision = cur.portraitSidecarRevision + 1L,
                                 userMessage = "Saved Portrait copy (${com.example.model.PortraitApertureFormatter.formatFStop(blurIntensity)})"
@@ -4924,6 +4954,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         recordingTimerJob?.cancel()
         countdownJob?.cancel()
         galleryRefreshJob?.cancel()
+        latestMediaRefreshJob?.cancel()
         mediaObserverJob?.cancel()
         externalIntentJob?.cancel()
         mediaStoreObserver?.let { obs ->

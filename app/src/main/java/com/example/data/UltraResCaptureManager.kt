@@ -421,7 +421,7 @@ class UltraResCaptureManager(private val context: Context) {
                         val maxResJpegSizes = maxResMap?.getOutputSizes(ImageFormat.JPEG)?.toSet().orEmpty()
                         val maxResRawSizes = maxResMap?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toSet().orEmpty()
                         val jpegUsesMaxRes = expectJpeg && maxResJpegSizes.contains(targetSize)
-                        val rawUsesMaxRes = expectRaw && rawSize != null && maxResRawSizes.contains(rawSize)
+                        val rawUsesMaxRes = rawSize != null && maxResRawSizes.contains(rawSize)
 
                         val outputConfigs = mutableListOf<OutputConfiguration>()
 

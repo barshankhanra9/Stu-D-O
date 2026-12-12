@@ -505,7 +505,7 @@ class MediaCaptureManager(private val context: Context) {
                         }
 
                         // Step 3: Apply watermark stamping with genuine photo metadata
-                        if (hasWatermark && watermarkConfig != null) {
+                        if (watermarkConfig != null && watermarkConfig.isEnabled) {
                             val active = currentBitmap!!
                             val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromUri(context, savedUri, active.width, active.height)
                             val meta = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(rawMeta, activeFocalLengthMm)

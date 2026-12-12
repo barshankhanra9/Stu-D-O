@@ -1096,7 +1096,8 @@ fun PhotoEditorScreen(
                 }
             )
 
-            if (hasExternalSwitchPill && onSwitchToCamera != null) {
+            val switchToCameraAction = onSwitchToCamera
+            if (isExternalSession && switchToCameraAction != null) {
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -1105,7 +1106,7 @@ fun PhotoEditorScreen(
                             cornerRadius = 18.dp,
                             isActive = false
                         )
-                        .clickable { onSwitchToCamera() }
+                        .clickable { switchToCameraAction() }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                         .testTag("editor_open_camera_button"),
                     contentAlignment = Alignment.Center

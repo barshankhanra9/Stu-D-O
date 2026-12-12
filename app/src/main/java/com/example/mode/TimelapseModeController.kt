@@ -410,6 +410,7 @@ private class TimelapseMp4Encoder(
             val inputBuffer = codec.getInputBuffer(inputIndex) ?: return
             inputBuffer.clear()
             val yuvBytes = ByteArray(width * height * 3 / 2)
+            @Suppress("DEPRECATION")
             val semiPlanar = chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
             encodeArgbToYuv420(argb, width, height, yuvBytes, semiPlanar = semiPlanar)
             val toWrite = minOf(yuvBytes.size, inputBuffer.remaining())

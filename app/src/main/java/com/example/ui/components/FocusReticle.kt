@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +78,7 @@ fun FocusReticle(
     modifier: Modifier = Modifier,
     isDimmed: Boolean = false,
     exposureResetTrigger: Long = 0L,
+    exposureResetFromIndex: Int = exposureIndex,
     containerSize: IntSize = IntSize.Zero,
     onDragStateChanged: (Boolean) -> Unit = {}
 ) {
@@ -113,12 +115,23 @@ fun FocusReticle(
     val sliderGapPx = with(density) { 14.dp.toPx() }
     val edgeMarginPx = with(density) { 12.dp.toPx() }
 
+    val sliderHitWidth = 48.dp
+    val sliderHitWidthPx = with(density) { sliderHitWidth.toPx() }
     val scaleAnim = remember { Animatable(1.28f) }
-    val sliderFloatAnim = remember { Animatable(exposureIndex.toFloat()) }
+    val initialSliderValue = remember(exposureResetTrigger) {
+        if (exposureResetTrigger > 0L && exposureResetFromIndex != exposureIndex) {
+            exposureResetFromIndex.toFloat()
+        } else {
+            exposureIndex.toFloat()
+        }
+    }
+    val sliderFloatAnim = remember { Animatable(initialSliderValue) }
     var isDragging by remember { mutableStateOf(false) }
     var lastTapPoint by remember { mutableStateOf<Offset?>(null) }
+    var lastHandledResetTrigger by remember { mutableLongStateOf(0L) }
 
     val currentExposureIndex by rememberUpdatedState(exposureIndex)
+    val currentExposureResetTrigger by rememberUpdatedState(exposureResetTrigger)
     val currentOnExposureChanged by rememberUpdatedState(onExposureChanged)
     val currentOnInteraction by rememberUpdatedState(onInteraction)
     val currentOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
@@ -126,9 +139,10 @@ fun FocusReticle(
     // Pop-in spring animation on every tap-to-focus coordinate change
     LaunchedEffect(point) {
         val isNewTap = lastTapPoint != point
+        val isPendingReset = currentExposureResetTrigger != lastHandledResetTrigger
         lastTapPoint = point
         if (isNewTap) {
-            if (!isDragging) {
+            if (!isDragging && !isPendingReset) {
                 sliderFloatAnim.snapTo(currentExposureIndex.toFloat())
             }
             scaleAnim.snapTo(1.28f)
@@ -144,6 +158,7 @@ fun FocusReticle(
 
     // Spring-animate the Sun slider back to 0.0 EV on double-tap reset (or external EV update)
     LaunchedEffect(exposureResetTrigger, exposureIndex) {
+        lastHandledResetTrigger = exposureResetTrigger
         if (!isDragging) {
             val target = exposureIndex.toFloat().coerceIn(
                 minExposureIndex.toFloat(),
@@ -171,10 +186,11 @@ fun FocusReticle(
     // Flip Liquid Glass slider to the left side of the 64dp reticle when tapped near the right edge
     val spaceNeededOnRightPx = halfReticlePx + sliderGapPx + sliderWidthPx + edgeMarginPx
     val isNearRightEdge = (point.x + spaceNeededOnRightPx) > containerWidthPx
+    val hitExtraPerSidePx = (sliderHitWidthPx - sliderWidthPx) / 2f
     val sliderOffsetXPx = if (isNearRightEdge) {
-        -(sliderGapPx + sliderWidthPx)
+        -(sliderGapPx + sliderWidthPx + hitExtraPerSidePx)
     } else {
-        reticleSizePx + sliderGapPx
+        reticleSizePx + sliderGapPx - hitExtraPerSidePx
     }
 
     // Clamp slider vertically so it remains completely inside the viewfinder bounds near top/bottom taps
@@ -284,32 +300,25 @@ fun FocusReticle(
                             y = clampedSliderTopInBox.roundToInt()
                         )
                     }
-                    .width(sliderWidth)
+                    .width(sliderHitWidth)
                     .height(sliderHeight)
             ) {
-                // Interactive Liquid Glass Vertical Track Capsule
+                // Interactive 48dp hit target wrapping the 38dp Liquid Glass Vertical Track Capsule
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .width(sliderWidth)
+                        .width(sliderHitWidth)
                         .height(sliderHeight)
-                        .liquidGlassSurface(
-                            shape = RoundedCornerShape(19.dp),
-                            cornerRadius = 19.dp,
-                            topColor = LiquidGlassSurfaceFill,
-                            bottomColor = GlassObsidianBottom.copy(alpha = 0.62f),
-                            borderWidth = 1.dp,
-                            coolHighlightAlpha = 0.30f,
-                            warmHighlightAlpha = 0.08f,
-                            specularSheenAlpha = 0.16f,
-                            activeGlowColor = if (isDragging || exposureIndex != 0) ChampagneGold else null,
-                            enableLiveBackdropBlur = false
-                        )
                         // Key strictly on static hardware bounds so active drag NEVER resets mid-gesture
                         .pointerInput(minExposureIndex, maxExposureIndex, isExposureSupported) {
+                            var continuousDragFloat = sliderFloatAnim.value
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     isDragging = true
+                                    continuousDragFloat = sliderFloatAnim.value.coerceIn(
+                                        minExposureIndex.toFloat(),
+                                        maxExposureIndex.toFloat()
+                                    )
                                     lastDispatchedStep = currentExposureIndex
                                     currentOnDragStateChanged(true)
                                     currentOnInteraction()
@@ -349,14 +358,15 @@ fun FocusReticle(
                                     currentOnDragStateChanged(true)
                                     currentOnInteraction()
                                     val evDelta = (-dragAmount / trackTravelPx) * totalRange.toFloat()
-                                    val nextFloat = (sliderFloatAnim.value + evDelta).coerceIn(
+                                    continuousDragFloat = (continuousDragFloat + evDelta).coerceIn(
                                         minExposureIndex.toFloat(),
                                         maxExposureIndex.toFloat()
                                     )
+                                    val targetFloat = continuousDragFloat
                                     coroutineScope.launch {
-                                        sliderFloatAnim.snapTo(nextFloat)
+                                        sliderFloatAnim.snapTo(targetFloat)
                                     }
-                                    val snappedInt = nextFloat.roundToInt()
+                                    val snappedInt = targetFloat.roundToInt()
                                         .coerceIn(minExposureIndex, maxExposureIndex)
                                     if (snappedInt != lastDispatchedStep) {
                                         lastDispatchedStep = snappedInt
@@ -366,8 +376,26 @@ fun FocusReticle(
                                 }
                             )
                         }
-                        .testTag("on_focus_exposure_slider")
+                        .testTag("on_focus_exposure_slider"),
+                    contentAlignment = Alignment.Center
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(sliderWidth)
+                            .height(sliderHeight)
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(19.dp),
+                                cornerRadius = 19.dp,
+                                topColor = LiquidGlassSurfaceFill,
+                                bottomColor = GlassObsidianBottom.copy(alpha = 0.62f),
+                                borderWidth = 1.dp,
+                                coolHighlightAlpha = 0.30f,
+                                warmHighlightAlpha = 0.08f,
+                                specularSheenAlpha = 0.16f,
+                                activeGlowColor = if (isDragging || exposureIndex != 0) ChampagneGold else null,
+                                enableLiveBackdropBlur = false
+                            )
+                    ) {
                     // Inner track line, 0.0 EV center detent tick, and continuous Champagne Gold fill bar
                     Canvas(modifier = Modifier.matchParentSize()) {
                         val centerX = size.width / 2f
@@ -439,6 +467,7 @@ fun FocusReticle(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                    }
                 }
 
                 // Live EV Value Readout Badge beside the slider
@@ -452,9 +481,9 @@ fun FocusReticle(
                         .align(Alignment.TopStart)
                         .offset {
                             val badgeOffsetX = if (isNearRightEdge) {
-                                -with(density) { 54.dp.roundToPx() }
+                                hitExtraPerSidePx.roundToInt() - with(density) { 54.dp.roundToPx() }
                             } else {
-                                sliderWidthPx.roundToInt() + with(density) { 8.dp.roundToPx() }
+                                (hitExtraPerSidePx + sliderWidthPx).roundToInt() + with(density) { 8.dp.roundToPx() }
                             }
                             val badgeY = (sunTopYPx + (handleSizePx - with(density) { 22.dp.toPx() }) / 2f)
                                 .roundToInt()

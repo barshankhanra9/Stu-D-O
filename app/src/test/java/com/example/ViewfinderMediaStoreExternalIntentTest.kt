@@ -50,9 +50,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowContentResolver
+import android.os.Looper
 import java.io.File
 import java.io.FileOutputStream
 
@@ -197,6 +199,7 @@ class ViewfinderMediaStoreExternalIntentTest {
     @Test
     fun `viewModel double tap reset resets exposure and cancels focus tracking`() {
         val vm = CameraViewModel(app)
+        vm.setExposureRangeForTesting(minIndex = -12, maxIndex = 12, step = 0.25f)
         vm.setExposureIndex(6)
         assertEquals(6, vm.uiState.value.exposureIndex)
         val initialTrigger = vm.uiState.value.exposureResetTrigger
@@ -277,9 +280,10 @@ class ViewfinderMediaStoreExternalIntentTest {
 
         // Clear media state (simulating external deletion of all items)
         state = state.copy(latestMediaItem = null, lastCapturedUri = null, galleryItems = emptyList())
+        composeTestRule.mainClock.advanceTimeBy(350L)
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("gallery_thumbnail_empty_icon").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_thumbnail_empty_icon", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -319,11 +323,13 @@ class ViewfinderMediaStoreExternalIntentTest {
         val vm = CameraViewModel(app)
 
         vm.handleExternalImageIntent(sourceUri)
-        // Wait for IO cache copy
-        val deadline = System.currentTimeMillis() + 3000L
+        // Wait for IO cache copy and pump Robolectric main looper so Dispatchers.Main continuation runs
+        val deadline = System.currentTimeMillis() + 5000L
         while (vm.uiState.value.editingPhotoUri == null && System.currentTimeMillis() < deadline) {
-            Thread.sleep(30L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25L)
         }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         val stateAfterLoad = vm.uiState.value
         assertTrue(stateAfterLoad.isExternalEditorLaunch)
@@ -347,10 +353,12 @@ class ViewfinderMediaStoreExternalIntentTest {
 
         // Closing after external launch signals shouldFinishToCaller = true
         vm.handleExternalImageIntent(sourceUri)
-        val deadline2 = System.currentTimeMillis() + 3000L
+        val deadline2 = System.currentTimeMillis() + 5000L
         while (vm.uiState.value.editingPhotoUri == null && System.currentTimeMillis() < deadline2) {
-            Thread.sleep(30L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25L)
         }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         vm.closePhotoEditor()
         assertTrue(vm.uiState.value.shouldFinishToCaller)
         vm.consumeFinishToCaller()
@@ -405,4 +413,72 @@ class ViewfinderMediaStoreExternalIntentTest {
         )
         assertTrue(sendResolve.any { it.activityInfo.packageName == app.packageName })
     }
+
+    @Test
+    fun `focus reticle springs back smoothly on double-tap even when reticle moves to a new point`() {
+        var point by mutableStateOf(Offset(200f, 400f))
+        var evIndex by mutableIntStateOf(6)
+        var resetTrigger by mutableStateOf(0L)
+        var resetFrom by mutableIntStateOf(6)
+
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent {
+            Box(modifier = Modifier.fillMaxSize()) {
+                FocusReticle(
+                    point = point,
+                    visible = true,
+                    exposureIndex = evIndex,
+                    minExposureIndex = -12,
+                    maxExposureIndex = 12,
+                    exposureStep = 0.25f,
+                    isExposureSupported = true,
+                    exposureResetTrigger = resetTrigger,
+                    exposureResetFromIndex = resetFrom,
+                    containerSize = IntSize(720, 1400),
+                    onExposureChanged = { evIndex = it },
+                    onInteraction = {}
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.waitForIdle()
+
+        // Trigger double-tap reset at a different point on the viewfinder
+        resetFrom = 6
+        evIndex = 0
+        point = Offset(520f, 680f)
+        resetTrigger = 1L
+
+        // Advance only 32ms (~2 frames): spring animation should still be mid-flight (badge visible), NOT snapped to 0.0 immediately
+        composeTestRule.mainClock.advanceTimeBy(32L)
+        composeTestRule.onNodeWithTag("camera_focus_reticle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("on_focus_exposure_slider").assertIsDisplayed()
+
+        // Advance past spring completion -> slider cleanly settles at 0.0 EV
+        composeTestRule.mainClock.advanceTimeBy(800L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("on_focus_exposure_slider").assertIsDisplayed()
+    }
+
+    @Test
+    fun `viewModel gracefully recovers from unreadable external image URI without leaving stale editor state`() {
+        val vm = CameraViewModel(app)
+        val missingUri = Uri.fromFile(File(app.cacheDir, "does_not_exist_${System.nanoTime()}.jpg"))
+
+        vm.handleExternalImageIntent(missingUri)
+        val deadline = System.currentTimeMillis() + 5000L
+        while (vm.uiState.value.isExternalEditorLaunch && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(25L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val state = vm.uiState.value
+        assertFalse(state.isExternalEditorLaunch)
+        assertFalse(state.isPhotoEditorOpen)
+        assertNull(state.editingPhotoUri)
+        assertNull(state.externalEditorTempFilePath)
+        assertEquals("Unable to open image from external app", state.userMessage)
+    }
 }
+

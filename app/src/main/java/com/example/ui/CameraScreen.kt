@@ -509,6 +509,9 @@ fun CameraScreen(
                     }
                 )
             } else {
+                androidx.activity.compose.BackHandler {
+                    viewModel.closePhotoEditor()
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

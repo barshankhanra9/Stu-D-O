@@ -1513,6 +1513,7 @@ fun CameraViewfinder(
                         exposureStep = uiState.exposureStep,
                         isExposureSupported = uiState.isExposureSupported,
                         exposureResetTrigger = uiState.exposureResetTrigger,
+                        exposureResetFromIndex = uiState.exposureResetFromIndex,
                         containerSize = viewfinderSizePx,
                         onExposureChanged = onExposureChanged,
                         onInteraction = onKeepFocusActive,
