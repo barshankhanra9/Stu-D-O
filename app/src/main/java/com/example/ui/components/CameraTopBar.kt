@@ -289,12 +289,14 @@ fun CameraTopBar(
 
                     if (uiState.cameraMode == CameraMode.PANORAMA ||
                         uiState.cameraMode == CameraMode.TIMELAPSE ||
+                        uiState.cameraMode == CameraMode.SPORTS ||
                         uiState.isDualCaptureMode ||
                         uiState.isSpotColorMode
                     ) {
                         val badgeLabel = when {
                             uiState.cameraMode == CameraMode.PANORAMA -> "PANO"
                             uiState.cameraMode == CameraMode.TIMELAPSE -> "${uiState.timelapseIntervalSeconds}S"
+                            uiState.cameraMode == CameraMode.SPORTS -> "SPORTS"
                             uiState.isDualCaptureMode -> "DUAL"
                             else -> "SPOT"
                         }
@@ -327,10 +329,11 @@ fun CameraTopBar(
                         }
                     }
 
-                    // Still-photo badges (PORTRAIT aperture, UHR, RAW/JPEG, HDR, SPEED) only appear in standard still modes
+                    // Still-photo badges (PORTRAIT aperture, UHR, RAW/JPEG, HDR, STANDARD/HI-RES) only appear in standard still modes
                     if (!uiState.isVideoSessionMode &&
                         uiState.cameraMode != CameraMode.PANORAMA &&
                         uiState.cameraMode != CameraMode.TIMELAPSE &&
+                        uiState.cameraMode != CameraMode.SPORTS &&
                         !uiState.isDualCaptureMode &&
                         !uiState.isSpotColorMode
                     ) {
@@ -468,26 +471,26 @@ fun CameraTopBar(
                     }
                 }
 
-                if (uiState.capturePriority == CapturePriority.LATENCY) {
-                    Box(
-                        modifier = Modifier
-                            .liquidGlassChipSurface(
-                                shape = RoundedCornerShape(8.dp),
-                                cornerRadius = 8.dp,
-                                isActive = true,
-                                accentColor = StuDOGreen,
-                                activeFillAlpha = 0.18f
-                            )
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "SPEED",
-                            color = Color(0xFFA5D6A7),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
+                val isHiResPriority = uiState.capturePriority == CapturePriority.QUALITY
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(8.dp),
+                            cornerRadius = 8.dp,
+                            isActive = true,
+                            accentColor = if (isHiResPriority) ChampagneGold else StuDOGreen,
+                            activeFillAlpha = 0.18f
                         )
-                    }
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .testTag("top_capture_priority_badge")
+                ) {
+                    Text(
+                        text = if (isHiResPriority) "HI-RES" else "STANDARD",
+                        color = if (isHiResPriority) ChampagneGold else Color(0xFFA5D6A7),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 } // end Photo/Pro badges
             }

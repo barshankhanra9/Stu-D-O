@@ -20,7 +20,7 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.core.content.ContextCompat
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import com.example.model.CameraFilter
 import com.example.model.CaptureAspectRatio
 import com.example.model.MediaItem
@@ -33,18 +33,27 @@ import java.util.Locale
 
 import android.os.Handler
 import android.os.Looper
+import androidx.camera.core.ImageProxy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class MediaCaptureManager(private val context: Context) {
 
-    private val captureCallbackExecutor = Executors.newSingleThreadExecutor()
-    private val postProcessingExecutor = Executors.newFixedThreadPool(2)
+    private val ioExecutor: ExecutorService = Executors.newFixedThreadPool(2)
+    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun shutdown() {
         mainHandler.removeCallbacksAndMessages(null)
-        try { captureCallbackExecutor.shutdownNow() } catch (_: Throwable) {}
-        try { postProcessingExecutor.shutdownNow() } catch (_: Throwable) {}
+        saveScope.cancel()
+        try { ioExecutor.shutdownNow() } catch (_: Throwable) {}
     }
 
     fun hasSufficientStorage(minBytes: Long = 50L * 1024L * 1024L): Boolean {
@@ -81,114 +90,110 @@ class MediaCaptureManager(private val context: Context) {
         portraitPipelineManager: com.example.portrait.PortraitPipelineManager? = null,
         isPortraitOemBokehCapture: Boolean = false,
         onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)? = null,
+        filenamePrefix: String = "StuDO_",
+        onThumbnailPreviewReady: ((Bitmap) -> Unit)? = null,
         onCaptureStarted: () -> Unit = {},
         onShutterReady: () -> Unit = {},
         onPhotoSaved: (Uri, Int, Int, Long) -> Unit,
         onError: (ImageCaptureException) -> Unit
     ) {
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val fileName = "StuDO_$timeStamp.jpg"
+        val fileName = "${filenamePrefix}$timeStamp.jpg"
 
-        val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StuDO")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-        }
-
-        val metadata = ImageCapture.Metadata().apply {
-            if (isFrontCamera && mirrorSelfie) {
-                isReversedHorizontal = true
-            }
-            if (isSaveLocation) {
-                val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                if (hasFine || hasCoarse) {
-                    try {
-                        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
-                        val loc = lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-                            ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
-                        if (loc != null) {
-                            location = loc
-                        }
-                    } catch (_: SecurityException) {}
+        val captureLocation: android.location.Location? = if (isSaveLocation) {
+            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasFine || hasCoarse) {
+                try {
+                    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+                    lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                        ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+                } catch (_: SecurityException) {
+                    null
                 }
+            } else {
+                null
             }
+        } else {
+            null
         }
-
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(
-            context.contentResolver,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            contentValues
-        ).setMetadata(metadata).build()
 
         val captureStartedAction = onCaptureStarted
 
         imageCapture.takePicture(
-            outputOptions,
-            captureCallbackExecutor,
-            object : ImageCapture.OnImageSavedCallback {
+            ioExecutor,
+            object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureStarted() {
                     mainHandler.post { captureStartedAction() }
                 }
 
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val savedUri = outputFileResults.savedUri
-                    if (savedUri != null) {
-                        // The camera hardware sensor capture has finished and written the raw JPEG.
-                        // Release shutter button IMMEDIATELY so camera pipeline is ready for another capture!
-                        mainHandler.post { onShutterReady() }
-
-                        // Decouple image saving, EXIF processing, watermarking, and finalization to background thread pool
-                        postProcessingExecutor.execute {
-                            processAndFinalizePhoto(
-                                savedUri = savedUri,
-                                aspectRatio = aspectRatio,
-                                fullScreenAspectRatio = fullScreenAspectRatio,
-                                filter = filter,
-                                isFrontCamera = isFrontCamera,
-                                mirrorSelfie = mirrorSelfie,
-                                watermarkConfig = watermarkConfig,
-                                isSaveLocation = isSaveLocation,
-                                activeFocalLengthMm = activeFocalLengthMm,
-                                privateOriginalStorage = privateOriginalStorage,
-                                retainCleanOriginal = retainCleanOriginal,
-                                watermarkCacheLimitBytes = watermarkCacheLimitBytes,
-                                onEvictionNotice = onEvictionNotice,
-                                isPortraitMode = isPortraitMode,
-                                portraitBlurIntensity = portraitBlurIntensity,
-                                portraitFocusX = portraitFocusX,
-                                portraitFocusY = portraitFocusY,
-                                portraitDepthFrameProvider = portraitDepthFrameProvider,
-                                portraitSidecarStorage = portraitSidecarStorage,
-                                portraitPipelineManager = portraitPipelineManager,
-                                isPortraitOemBokehCapture = isPortraitOemBokehCapture,
-                                onPortraitProcessed = onPortraitProcessed,
-                                onComplete = { uri, w, h, bytes ->
-                                    mainHandler.post {
-                                        onPhotoSaved(uri, w, h, bytes)
-                                    }
-                                },
-                                onFailure = { exc ->
-                                    mainHandler.post {
-                                        onError(exc)
-                                    }
-                                }
-                            )
-                        }
-                    } else {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val jpegBytes: ByteArray
+                    val rotationDegrees: Int
+                    try {
+                        val buffer = image.planes[0].buffer
+                        buffer.rewind()
+                        jpegBytes = ByteArray(buffer.remaining())
+                        buffer.get(jpegBytes)
+                        rotationDegrees = image.imageInfo.rotationDegrees
+                    } catch (t: Throwable) {
                         mainHandler.post {
                             onShutterReady()
                             onError(
                                 ImageCaptureException(
-                                    ImageCapture.ERROR_FILE_IO,
-                                    "Failed to resolve saved photo URI",
-                                    null
+                                    ImageCapture.ERROR_CAPTURE_FAILED,
+                                    "Failed reading hardware JPEG buffer: ${t.message}",
+                                    t
                                 )
                             )
                         }
+                        return
+                    } finally {
+                        try { image.close() } catch (_: Throwable) {}
+                    }
+
+                    // Release shutter immediately once hardware JPEG is copied out of camera surface buffer pool
+                    mainHandler.post { onShutterReady() }
+
+                    saveScope.launch(Dispatchers.Default) {
+                        processAndSaveCapturedJpeg(
+                            jpegBytes = jpegBytes,
+                            rotationDegrees = rotationDegrees,
+                            fileName = fileName,
+                            captureLocation = captureLocation,
+                            aspectRatio = aspectRatio,
+                            fullScreenAspectRatio = fullScreenAspectRatio,
+                            filter = filter,
+                            isFrontCamera = isFrontCamera,
+                            mirrorSelfie = mirrorSelfie,
+                            watermarkConfig = watermarkConfig,
+                            isSaveLocation = isSaveLocation,
+                            activeFocalLengthMm = activeFocalLengthMm,
+                            privateOriginalStorage = privateOriginalStorage,
+                            retainCleanOriginal = retainCleanOriginal,
+                            watermarkCacheLimitBytes = watermarkCacheLimitBytes,
+                            onEvictionNotice = onEvictionNotice,
+                            isPortraitMode = isPortraitMode,
+                            portraitBlurIntensity = portraitBlurIntensity,
+                            portraitFocusX = portraitFocusX,
+                            portraitFocusY = portraitFocusY,
+                            portraitDepthFrameProvider = portraitDepthFrameProvider,
+                            portraitSidecarStorage = portraitSidecarStorage,
+                            portraitPipelineManager = portraitPipelineManager,
+                            isPortraitOemBokehCapture = isPortraitOemBokehCapture,
+                            onPortraitProcessed = onPortraitProcessed,
+                            onThumbnailPreviewReady = { previewBmp ->
+                                onThumbnailPreviewReady?.let { cb ->
+                                    mainHandler.post { cb(previewBmp) }
+                                }
+                            },
+                            onComplete = { uri, w, h, bytes ->
+                                mainHandler.post { onPhotoSaved(uri, w, h, bytes) }
+                            },
+                            onFailure = { exc ->
+                                mainHandler.post { onError(exc) }
+                            }
+                        )
                     }
                 }
 
@@ -202,8 +207,11 @@ class MediaCaptureManager(private val context: Context) {
         )
     }
 
-    private fun processAndFinalizePhoto(
-        savedUri: Uri,
+    private suspend fun processAndSaveCapturedJpeg(
+        jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        fileName: String,
+        captureLocation: android.location.Location?,
         aspectRatio: CaptureAspectRatio,
         fullScreenAspectRatio: Float,
         filter: CameraFilter,
@@ -225,25 +233,37 @@ class MediaCaptureManager(private val context: Context) {
         portraitPipelineManager: com.example.portrait.PortraitPipelineManager? = null,
         isPortraitOemBokehCapture: Boolean = false,
         onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)? = null,
+        onThumbnailPreviewReady: ((Bitmap) -> Unit)? = null,
         onComplete: (Uri, Int, Int, Long) -> Unit,
         onFailure: (ImageCaptureException) -> Unit
     ) {
+        if (jpegBytes.isEmpty()) {
+            onFailure(
+                ImageCaptureException(
+                    ImageCapture.ERROR_CAPTURE_FAILED,
+                    "Empty hardware JPEG buffer",
+                    null
+                )
+            )
+            return
+        }
+
         val hasFilter = (filter != CameraFilter.NATURAL)
-        // CameraX OutputFileOptions.Metadata.isReversedHorizontal already mirrors the saved front camera JPEG
-        val shouldMirror = false
+        val shouldMirror = (isFrontCamera && mirrorSelfie)
         val hasWatermark = watermarkConfig?.isEnabled == true
 
-        var exifOrientation = ExifInterface.ORIENTATION_NORMAL
+        var rawExifOrientation = ExifInterface.ORIENTATION_UNDEFINED
+        var hasEmbeddedGps = false
         val exifAttributes = mutableMapOf<String, String>()
         var photoMetadata: com.example.util.RealCameraMetadata? = null
 
         try {
-            context.contentResolver.openInputStream(savedUri)?.use { stream ->
+            ByteArrayInputStream(jpegBytes).use { stream ->
                 val exif = ExifInterface(stream)
-                photoMetadata = com.example.util.CameraMetadataUtil.extract(exif)
-                exifOrientation = exif.getAttributeInt(
+                photoMetadata = com.example.util.CameraMetadataUtil.fromByteArray(jpegBytes)
+                rawExifOrientation = exif.getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
+                    ExifInterface.ORIENTATION_UNDEFINED
                 )
                 val tags = listOf(
                     ExifInterface.TAG_DATETIME,
@@ -265,20 +285,23 @@ class MediaCaptureManager(private val context: Context) {
                     val v = exif.getAttribute(t)
                     if (v != null) exifAttributes[t] = v
                 }
-                if (isSaveLocation) {
-                    val gpsTags = listOf(
-                        ExifInterface.TAG_GPS_LATITUDE,
-                        ExifInterface.TAG_GPS_LATITUDE_REF,
-                        ExifInterface.TAG_GPS_LONGITUDE,
-                        ExifInterface.TAG_GPS_LONGITUDE_REF,
-                        ExifInterface.TAG_GPS_ALTITUDE,
-                        ExifInterface.TAG_GPS_ALTITUDE_REF,
-                        ExifInterface.TAG_GPS_TIMESTAMP,
-                        ExifInterface.TAG_GPS_DATESTAMP
-                    )
-                    for (t in gpsTags) {
-                        val v = exif.getAttribute(t)
-                        if (v != null) exifAttributes[t] = v
+                val gpsTags = listOf(
+                    ExifInterface.TAG_GPS_LATITUDE,
+                    ExifInterface.TAG_GPS_LATITUDE_REF,
+                    ExifInterface.TAG_GPS_LONGITUDE,
+                    ExifInterface.TAG_GPS_LONGITUDE_REF,
+                    ExifInterface.TAG_GPS_ALTITUDE,
+                    ExifInterface.TAG_GPS_ALTITUDE_REF,
+                    ExifInterface.TAG_GPS_TIMESTAMP,
+                    ExifInterface.TAG_GPS_DATESTAMP
+                )
+                for (t in gpsTags) {
+                    val v = exif.getAttribute(t)
+                    if (v != null) {
+                        hasEmbeddedGps = true
+                        if (isSaveLocation) {
+                            exifAttributes[t] = v
+                        }
                     }
                 }
             }
@@ -286,11 +309,21 @@ class MediaCaptureManager(private val context: Context) {
             android.util.Log.d("MediaCaptureManager", "Note reading initial EXIF tags: ${t.message}")
         }
 
+        val fallbackOrientationFromInfo = when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> ExifInterface.ORIENTATION_ROTATE_90
+            180 -> ExifInterface.ORIENTATION_ROTATE_180
+            270 -> ExifInterface.ORIENTATION_ROTATE_270
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
+        val exifOrientation = if (rawExifOrientation == ExifInterface.ORIENTATION_UNDEFINED) {
+            fallbackOrientationFromInfo
+        } else {
+            rawExifOrientation
+        }
+
         val (rawBoundsW, rawBoundsH) = try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(savedUri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, opts)
-            }
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
             opts.outWidth to opts.outHeight
         } catch (_: Throwable) {
             0 to 0
@@ -307,304 +340,421 @@ class MediaCaptureManager(private val context: Context) {
             fullScreenAspectRatio = fullScreenAspectRatio
         )
 
+        // Dispatch a lightweight downscaled thumbnail immediately while full save/processing continues in background
+        if (onThumbnailPreviewReady != null && rawBoundsW > 0 && rawBoundsH > 0) {
+            try {
+                val maxEdge = maxOf(rawBoundsW, rawBoundsH)
+                var sample = 1
+                while (maxEdge / sample > 512) {
+                    sample *= 2
+                }
+                val thumbOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample.coerceAtLeast(1)
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decodedThumb = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, thumbOpts)
+                if (decodedThumb != null) {
+                    val thumbMatrix = buildOrientationTransformMatrix(exifOrientation, shouldMirror)
+                    val uprightThumb = if (!thumbMatrix.isIdentity) {
+                        val t = Bitmap.createBitmap(
+                            decodedThumb, 0, 0, decodedThumb.width, decodedThumb.height, thumbMatrix, true
+                        )
+                        if (t !== decodedThumb) decodedThumb.recycle()
+                        t
+                    } else {
+                        decodedThumb
+                    }
+                    onThumbnailPreviewReady.invoke(uprightThumb)
+                }
+            } catch (_: Throwable) {}
+        }
+
         val needsPixelProcessing = hasFilter || shouldMirror || needsCrop || hasWatermark || isPortraitMode
         val shouldRetainCleanOriginal = hasWatermark && retainCleanOriginal && privateOriginalStorage != null
         var retainedEntry: PrivateOriginalEntry? = null
         var savedSidecarEntry: com.example.portrait.PortraitSidecarEntry? = null
 
-        if (needsPixelProcessing) {
-            var tempOutFile: java.io.File? = null
-            var originalBitmap: Bitmap? = null
-            var currentBitmap: Bitmap? = null
-            try {
-                // Preserve raw untouched JPEG stream bytes when no crop/filter/portrait is applied
-                if (shouldRetainCleanOriginal && !hasFilter && !needsCrop && !isPortraitMode) {
-                    val baseMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromUri(context, savedUri)
-                    val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(baseMeta, activeFocalLengthMm)
-                    retainedEntry = privateOriginalStorage?.saveOriginalFromUri(
-                        sourceUri = savedUri,
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StuDO")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+
+        // Direct Hardware Path (100% Original Hardware JPEG, zero Bitmap decode/re-encode, ~30ms on Dispatchers.IO)
+        if (!needsPixelProcessing) {
+            val savedUri = withContext(Dispatchers.IO) {
+                val targetUri = context.contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    contentValues
+                ) ?: return@withContext null
+
+                try {
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        out.write(jpegBytes)
+                        out.flush()
+                    } ?: return@withContext null
+
+                    val needsExifPatch = (rawExifOrientation == ExifInterface.ORIENTATION_UNDEFINED && rotationDegrees != 0) ||
+                        (isSaveLocation && captureLocation != null) ||
+                        (!isSaveLocation && hasEmbeddedGps)
+
+                    if (needsExifPatch) {
+                        try {
+                            context.contentResolver.openFileDescriptor(targetUri, "rw")?.use { pfd ->
+                                val destExif = ExifInterface(pfd.fileDescriptor)
+                                if (rawExifOrientation == ExifInterface.ORIENTATION_UNDEFINED && rotationDegrees != 0) {
+                                    destExif.setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation.toString())
+                                }
+                                if (isSaveLocation && captureLocation != null) {
+                                    destExif.setGpsInfo(captureLocation)
+                                } else if (!isSaveLocation && hasEmbeddedGps) {
+                                    stripGpsTags(destExif)
+                                }
+                                destExif.saveAttributes()
+                            }
+                        } catch (t: Throwable) {
+                            android.util.Log.w("MediaCaptureManager", "Direct path EXIF patch warning: ${t.message}")
+                        }
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val updateValues = ContentValues().apply {
+                            put(MediaStore.Images.Media.IS_PENDING, 0)
+                        }
+                        try {
+                            context.contentResolver.update(targetUri, updateValues, null, null)
+                        } catch (e: Exception) {
+                            android.util.Log.w("MediaCaptureManager", "Could not clear IS_PENDING on direct photo: ${e.message}")
+                        }
+                    }
+                    targetUri
+                } catch (t: Throwable) {
+                    try { context.contentResolver.delete(targetUri, null, null) } catch (_: Throwable) {}
+                    throw t
+                }
+            }
+
+            if (savedUri == null) {
+                onFailure(
+                    ImageCaptureException(
+                        ImageCapture.ERROR_FILE_IO,
+                        "Failed to insert MediaStore entry for photo",
+                        null
+                    )
+                )
+                return
+            }
+
+            val finalW = orientedW.takeIf { it > 0 } ?: getMediaDimensionsAndSize(savedUri).first
+            val finalH = orientedH.takeIf { it > 0 } ?: getMediaDimensionsAndSize(savedUri).second
+            val finalBytes = jpegBytes.size.toLong()
+            onComplete(savedUri, finalW, finalH, finalBytes)
+            return
+        }
+
+        // Processed Path: decode into Bitmap on Dispatchers.Default only when Watermark, LUT filter, Mirror, Crop, or Portrait is active
+        val savedUri = withContext(Dispatchers.IO) {
+            context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                contentValues
+            )
+        }
+        if (savedUri == null) {
+            onFailure(
+                ImageCaptureException(
+                    ImageCapture.ERROR_FILE_IO,
+                    "Failed to create MediaStore destination for processed photo",
+                    null
+                )
+            )
+            return
+        }
+
+        var tempOutFile: java.io.File? = null
+        var originalBitmap: Bitmap? = null
+        var currentBitmap: Bitmap? = null
+        var wroteProcessedBytes = false
+        try {
+            // Preserve raw untouched JPEG stream bytes when no crop/filter/portrait/mirror is applied
+            if (shouldRetainCleanOriginal && !hasFilter && !needsCrop && !isPortraitMode && !shouldMirror) {
+                val baseMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromByteArray(jpegBytes, orientedW, orientedH)
+                val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(baseMeta, activeFocalLengthMm)
+                retainedEntry = withContext(Dispatchers.IO) {
+                    privateOriginalStorage?.saveOriginalFromBytes(
+                        jpegBytes = jpegBytes,
                         metadata = metaWithLens,
                         isSaveLocation = isSaveLocation,
                         protectUntilUnmarked = true
                     )
                 }
+            }
 
-                context.contentResolver.openInputStream(savedUri)?.use { input ->
-                    val portraitSampleSize = if (isPortraitMode && rawBoundsW > 0 && rawBoundsH > 0) {
-                        com.example.portrait.PortraitPipelineManager.computePortraitDecodeSampleSize(
-                            rawWidth = rawBoundsW,
-                            rawHeight = rawBoundsH
+            val portraitSampleSize = if (isPortraitMode && rawBoundsW > 0 && rawBoundsH > 0) {
+                com.example.portrait.PortraitPipelineManager.computePortraitDecodeSampleSize(
+                    rawWidth = rawBoundsW,
+                    rawHeight = rawBoundsH
+                )
+            } else {
+                1
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
+                inMutable = true
+                inSampleSize = portraitSampleSize
+            }
+            originalBitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
+            val original = originalBitmap
+            if (original != null) {
+                val transformMatrix = buildOrientationTransformMatrix(exifOrientation, shouldMirror)
+                var uprightBitmap: Bitmap = if (!transformMatrix.isIdentity) {
+                    val transformed = Bitmap.createBitmap(
+                        original, 0, 0, original.width, original.height, transformMatrix, true
+                    )
+                    if (transformed !== original) original.recycle()
+                    transformed
+                } else {
+                    original
+                }
+
+                if (needsCrop) {
+                    val cropped = AspectRatioCropUtil.cropBitmapIfNeeded(
+                        bitmap = uprightBitmap,
+                        aspectRatio = aspectRatio,
+                        fullScreenAspectRatio = fullScreenAspectRatio
+                    )
+                    if (cropped !== uprightBitmap && uprightBitmap !== original) {
+                        uprightBitmap.recycle()
+                    }
+                    uprightBitmap = cropped
+                }
+                currentBitmap = uprightBitmap
+
+                // Step 2: Apply professional filmic color filter at full resolution
+                if (hasFilter) {
+                    val active = currentBitmap!!
+                    currentBitmap = CameraLiveFilterEngine.applyFilterToBitmap(
+                        source = active,
+                        filter = filter,
+                        recycleSource = (active !== original)
+                    )
+                }
+
+                // Step 2.5: Portrait Mode ~12MP resolution cap + 4-tier capture waterfall & sidecar preservation
+                if (isPortraitMode) {
+                    val activePrePortrait = currentBitmap!!
+                    val cappedBmp = com.example.portrait.PortraitPipelineManager.capPortraitResolution(
+                        bitmap = activePrePortrait,
+                        maxLongestEdge = com.example.portrait.PortraitPipelineManager.MAX_PORTRAIT_EDGE_PX
+                    )
+                    if (cappedBmp !== activePrePortrait && activePrePortrait !== original) {
+                        activePrePortrait.recycle()
+                    }
+                    currentBitmap = cappedBmp
+
+                    if (isPortraitOemBokehCapture) {
+                        portraitPipelineManager?.executeCaptureWaterfall(
+                            uprightBitmap = cappedBmp,
+                            isOemExtensionCapture = true,
+                            focusX = portraitFocusX,
+                            focusY = portraitFocusY
                         )
+                        onPortraitProcessed?.let { cb ->
+                            mainHandler.post {
+                                cb(
+                                    com.example.model.PortraitDepthSource.HYBRID,
+                                    1,
+                                    com.example.model.PortraitCaptureTier.CAMERA_X_BOKEH
+                                )
+                            }
+                        }
                     } else {
-                        1
-                    }
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                        inScaled = false
-                        inMutable = true
-                        inSampleSize = portraitSampleSize
-                    }
-                    originalBitmap = BitmapFactory.decodeStream(input, null, decodeOpts)
-                    val original = originalBitmap
-                    if (original != null) {
-                        val transformMatrix = Matrix()
-                        when (exifOrientation) {
-                            ExifInterface.ORIENTATION_ROTATE_90 -> transformMatrix.postRotate(90f)
-                            ExifInterface.ORIENTATION_ROTATE_180 -> transformMatrix.postRotate(180f)
-                            ExifInterface.ORIENTATION_ROTATE_270 -> transformMatrix.postRotate(270f)
-                            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transformMatrix.postScale(-1f, 1f)
-                            ExifInterface.ORIENTATION_FLIP_VERTICAL -> transformMatrix.postScale(1f, -1f)
-                            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                                transformMatrix.postRotate(90f)
-                                transformMatrix.postScale(-1f, 1f)
-                            }
-                            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                                transformMatrix.postRotate(270f)
-                                transformMatrix.postScale(-1f, 1f)
-                            }
-                        }
-
-                        var uprightBitmap: Bitmap = if (!transformMatrix.isIdentity) {
-                            val transformed = Bitmap.createBitmap(
-                                original, 0, 0, original.width, original.height, transformMatrix, true
-                            )
-                            if (transformed != original) original.recycle()
-                            transformed
-                        } else {
-                            original
-                        }
-
-                        if (needsCrop) {
-                            val cropped = AspectRatioCropUtil.cropBitmapIfNeeded(
-                                bitmap = uprightBitmap,
-                                aspectRatio = aspectRatio,
-                                fullScreenAspectRatio = fullScreenAspectRatio
-                            )
-                            if (cropped != uprightBitmap && uprightBitmap != original) {
-                                uprightBitmap.recycle()
-                            }
-                            uprightBitmap = cropped
-                        }
-                        currentBitmap = uprightBitmap
-
-                        // Step 2: Apply professional filmic color filter at full resolution
-                        if (hasFilter) {
-                            val active = currentBitmap!!
-                            currentBitmap = CameraLiveFilterEngine.applyFilterToBitmap(
-                                source = active,
-                                filter = filter,
-                                recycleSource = (active != original)
-                            )
-                        }
-
-                        // Step 2.5: Portrait Mode ~12MP resolution cap + 4-tier capture waterfall & sidecar preservation
-                        if (isPortraitMode) {
-                            val activePrePortrait = currentBitmap!!
-                            val cappedBmp = com.example.portrait.PortraitPipelineManager.capPortraitResolution(
-                                bitmap = activePrePortrait,
-                                maxLongestEdge = com.example.portrait.PortraitPipelineManager.MAX_PORTRAIT_EDGE_PX
-                            )
-                            if (cappedBmp !== activePrePortrait && activePrePortrait != original) {
-                                activePrePortrait.recycle()
-                            }
-                            currentBitmap = cappedBmp
-
-                            if (isPortraitOemBokehCapture) {
-                                // Tier 1: CameraX ExtensionMode.BOKEH already rendered bokeh directly on sensor/HAL
-                                portraitPipelineManager?.executeCaptureWaterfall(
-                                    uprightBitmap = cappedBmp,
-                                    isOemExtensionCapture = true,
-                                    focusX = portraitFocusX,
-                                    focusY = portraitFocusY
-                                )
-                                onPortraitProcessed?.let { cb ->
-                                    mainHandler.post {
-                                        cb(
-                                            com.example.model.PortraitDepthSource.HYBRID,
-                                            1,
-                                            com.example.model.PortraitCaptureTier.CAMERA_X_BOKEH
-                                        )
-                                    }
+                        val waterfallResult = portraitPipelineManager?.executeCaptureWaterfall(
+                            uprightBitmap = cappedBmp,
+                            isOemExtensionCapture = false,
+                            focusX = portraitFocusX,
+                            focusY = portraitFocusY,
+                            hardwareDepthProvider = portraitDepthFrameProvider
+                        )
+                        val segmentation = waterfallResult?.segmentation
+                            ?: com.example.portrait.PortraitSegmentationEngine.segmentBitmap(
+                                uprightBitmap = cappedBmp,
+                                isPreviewStream = false,
+                                focusX = portraitFocusX,
+                                focusY = portraitFocusY,
+                                hardwareDepthFrame = try {
+                                    portraitDepthFrameProvider?.invoke()
+                                } catch (_: Throwable) {
+                                    null
                                 }
-                            } else {
-                                val waterfallResult = portraitPipelineManager?.executeCaptureWaterfall(
-                                    uprightBitmap = cappedBmp,
-                                    isOemExtensionCapture = false,
-                                    focusX = portraitFocusX,
-                                    focusY = portraitFocusY,
-                                    hardwareDepthProvider = portraitDepthFrameProvider
-                                )
-                                val segmentation = waterfallResult?.segmentation
-                                    ?: com.example.portrait.PortraitSegmentationEngine.segmentBitmap(
-                                        uprightBitmap = cappedBmp,
-                                        isPreviewStream = false,
-                                        focusX = portraitFocusX,
-                                        focusY = portraitFocusY,
-                                        hardwareDepthFrame = try {
-                                            portraitDepthFrameProvider?.invoke()
-                                        } catch (_: Throwable) {
-                                            null
-                                        }
-                                    )
-                                val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromUri(
-                                    context, savedUri, cappedBmp.width, cappedBmp.height
-                                )
-                                val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(
-                                    rawMeta, activeFocalLengthMm
-                                )
-                                val wmCfgForSidecar = watermarkConfig ?: com.example.model.WatermarkConfig(isEnabled = false)
-                                savedSidecarEntry = portraitSidecarStorage?.savePortraitSidecar(
-                                    cleanUprightBitmap = cappedBmp,
-                                    segmentation = segmentation,
-                                    blurIntensity = portraitBlurIntensity,
-                                    focusX = portraitFocusX ?: 0.5f,
-                                    focusY = portraitFocusY ?: 0.45f,
-                                    exifAttributes = exifAttributes,
-                                    metadata = metaWithLens,
-                                    watermarkConfig = wmCfgForSidecar,
-                                    isSaveLocation = isSaveLocation
-                                )
-
-                                val bokehBmp = com.example.portrait.PortraitBokehRenderer.renderFullResolutionPortrait(
-                                    originalUpright = cappedBmp,
-                                    segmentation = segmentation,
-                                    options = com.example.portrait.BokehRenderOptions(
-                                        blurIntensity = portraitBlurIntensity,
-                                        focusX = portraitFocusX,
-                                        focusY = portraitFocusY
-                                    )
-                                )
-                                if (bokehBmp !== cappedBmp && cappedBmp != original) {
-                                    cappedBmp.recycle()
-                                }
-                                currentBitmap = bokehBmp
-                                onPortraitProcessed?.let { cb ->
-                                    mainHandler.post {
-                                        cb(
-                                            segmentation.source,
-                                            segmentation.subjectCount,
-                                            segmentation.captureTier
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Retain clean pre-watermark bitmap if crop/filter/portrait altered the raw image
-                        if (shouldRetainCleanOriginal && retainedEntry == null) {
-                            val active = currentBitmap!!
-                            val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromUri(context, savedUri, active.width, active.height)
-                            val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(rawMeta, activeFocalLengthMm)
-                            retainedEntry = privateOriginalStorage?.saveOriginalFromBitmap(
-                                bitmap = active,
+                            )
+                        val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromByteArray(
+                            jpegBytes, cappedBmp.width, cappedBmp.height
+                        )
+                        val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(
+                            rawMeta, activeFocalLengthMm
+                        )
+                        val wmCfgForSidecar = watermarkConfig ?: com.example.model.WatermarkConfig(isEnabled = false)
+                        savedSidecarEntry = withContext(Dispatchers.IO) {
+                            portraitSidecarStorage?.savePortraitSidecar(
+                                cleanUprightBitmap = cappedBmp,
+                                segmentation = segmentation,
+                                blurIntensity = portraitBlurIntensity,
+                                focusX = portraitFocusX ?: 0.5f,
+                                focusY = portraitFocusY ?: 0.45f,
                                 exifAttributes = exifAttributes,
                                 metadata = metaWithLens,
-                                isSaveLocation = isSaveLocation,
-                                protectUntilUnmarked = true
+                                watermarkConfig = wmCfgForSidecar,
+                                isSaveLocation = isSaveLocation
                             )
                         }
 
-                        // Step 3: Apply watermark stamping with genuine photo metadata
-                        if (watermarkConfig != null && watermarkConfig.isEnabled) {
-                            val active = currentBitmap!!
-                            val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromUri(context, savedUri, active.width, active.height)
-                            val meta = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(rawMeta, activeFocalLengthMm)
-                            val stamped = com.example.util.WatermarkPainter.applyWatermark(active, watermarkConfig, meta, context)
-                            if (stamped != active && active != original) active.recycle()
-                            currentBitmap = stamped
+                        val bokehBmp = com.example.portrait.PortraitBokehRenderer.renderFullResolutionPortrait(
+                            originalUpright = cappedBmp,
+                            segmentation = segmentation,
+                            options = com.example.portrait.BokehRenderOptions(
+                                blurIntensity = portraitBlurIntensity,
+                                focusX = portraitFocusX,
+                                focusY = portraitFocusY
+                            )
+                        )
+                        if (bokehBmp !== cappedBmp && cappedBmp !== original) {
+                            cappedBmp.recycle()
                         }
-
-                        // Step 4: Compress to temp cache file first, then atomically truncate & copy to savedUri
-                        val finalBmp = currentBitmap!!
-                        tempOutFile = java.io.File.createTempFile("studo_proc_", ".jpg", context.cacheDir)
-                        java.io.RandomAccessFile(tempOutFile, "rw").use { outRaf ->
-                            java.io.BufferedOutputStream(java.io.FileOutputStream(outRaf.fd), 256 * 1024).use { out ->
-                                finalBmp.compress(Bitmap.CompressFormat.JPEG, 100, out)
-                                out.flush()
+                        currentBitmap = bokehBmp
+                        onPortraitProcessed?.let { cb ->
+                            mainHandler.post {
+                                cb(
+                                    segmentation.source,
+                                    segmentation.subjectCount,
+                                    segmentation.captureTier
+                                )
                             }
-                            val outChannel = outRaf.channel
-                            val outSize = outChannel.size()
-                            if (outSize > 0) {
-                                context.contentResolver.openFileDescriptor(savedUri, "rw")?.use { pfd ->
-                                    java.io.FileOutputStream(pfd.fileDescriptor).channel.use { destChannel ->
-                                        try {
-                                            destChannel.truncate(0)
-                                            destChannel.position(0)
-                                        } catch (_: Throwable) {}
-                                        outChannel.position(0)
-                                        outChannel.transferTo(0, outSize, destChannel)
-                                    }
-                                }
-                            }
-                        }
-
-                        // Step 5: Restore EXIF metadata (respecting location privacy)
-                        try {
-                            context.contentResolver.openFileDescriptor(savedUri, "rw")?.use { pfd ->
-                                val destExif = ExifInterface(pfd.fileDescriptor)
-                                for ((k, v) in exifAttributes) {
-                                    destExif.setAttribute(k, v)
-                                }
-                                if (!isSaveLocation) {
-                                    val gpsTags = listOf(
-                                        ExifInterface.TAG_GPS_LATITUDE,
-                                        ExifInterface.TAG_GPS_LATITUDE_REF,
-                                        ExifInterface.TAG_GPS_LONGITUDE,
-                                        ExifInterface.TAG_GPS_LONGITUDE_REF,
-                                        ExifInterface.TAG_GPS_ALTITUDE,
-                                        ExifInterface.TAG_GPS_ALTITUDE_REF,
-                                        ExifInterface.TAG_GPS_TIMESTAMP,
-                                        ExifInterface.TAG_GPS_DATESTAMP
-                                    )
-                                    for (t in gpsTags) {
-                                        destExif.setAttribute(t, null)
-                                    }
-                                }
-                                destExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-                                destExif.saveAttributes()
-                            }
-                        } catch (t: Throwable) {
-                            android.util.Log.w("MediaCaptureManager", "Could not restore all EXIF tags: ${t.message}")
                         }
                     }
                 }
-            } catch (t: Throwable) {
-                android.util.Log.w("MediaCaptureManager", "Non-fatal post-processing error, falling back to original capture: ${t.message}")
-            } finally {
-                try {
-                    if (currentBitmap != null && currentBitmap != originalBitmap && !currentBitmap!!.isRecycled) {
-                        currentBitmap!!.recycle()
+
+                // Retain clean pre-watermark bitmap if crop/filter/portrait/mirror altered the raw image
+                if (shouldRetainCleanOriginal && retainedEntry == null) {
+                    val active = currentBitmap!!
+                    val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromByteArray(jpegBytes, active.width, active.height)
+                    val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(rawMeta, activeFocalLengthMm)
+                    retainedEntry = withContext(Dispatchers.IO) {
+                        privateOriginalStorage?.saveOriginalFromBitmap(
+                            bitmap = active,
+                            exifAttributes = exifAttributes,
+                            metadata = metaWithLens,
+                            isSaveLocation = isSaveLocation,
+                            protectUntilUnmarked = true
+                        )
                     }
-                    if (originalBitmap != null && !originalBitmap!!.isRecycled) {
-                        originalBitmap!!.recycle()
+                }
+
+                // Step 3: Apply watermark stamping with genuine photo metadata
+                if (watermarkConfig != null && watermarkConfig.isEnabled) {
+                    val active = currentBitmap!!
+                    val rawMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromByteArray(jpegBytes, active.width, active.height)
+                    val meta = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(rawMeta, activeFocalLengthMm)
+                    val stamped = com.example.util.WatermarkPainter.applyWatermark(active, watermarkConfig, meta, context)
+                    if (stamped !== active && active !== original) active.recycle()
+                    currentBitmap = stamped
+                }
+
+                // Step 4: Compress to temp cache file first, then stream atomically to MediaStore on Dispatchers.IO
+                val finalBmp = currentBitmap!!
+                withContext(Dispatchers.IO) {
+                    tempOutFile = java.io.File.createTempFile("studo_proc_", ".jpg", context.cacheDir)
+                    java.io.RandomAccessFile(tempOutFile, "rw").use { outRaf ->
+                        java.io.BufferedOutputStream(java.io.FileOutputStream(outRaf.fd), 256 * 1024).use { out ->
+                            finalBmp.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                            out.flush()
+                        }
+                        val outChannel = outRaf.channel
+                        val outSize = outChannel.size()
+                        if (outSize > 0) {
+                            context.contentResolver.openFileDescriptor(savedUri, "rw")?.use { pfd ->
+                                java.io.FileOutputStream(pfd.fileDescriptor).channel.use { destChannel ->
+                                    try {
+                                        destChannel.truncate(0)
+                                        destChannel.position(0)
+                                    } catch (_: Throwable) {}
+                                    outChannel.position(0)
+                                    outChannel.transferTo(0, outSize, destChannel)
+                                }
+                            }
+                            wroteProcessedBytes = true
+                        }
+                    }
+
+                    // Step 5: Restore EXIF metadata (respecting location privacy)
+                    try {
+                        context.contentResolver.openFileDescriptor(savedUri, "rw")?.use { pfd ->
+                            val destExif = ExifInterface(pfd.fileDescriptor)
+                            for ((k, v) in exifAttributes) {
+                                destExif.setAttribute(k, v)
+                            }
+                            if (isSaveLocation && captureLocation != null) {
+                                destExif.setGpsInfo(captureLocation)
+                            } else if (!isSaveLocation) {
+                                stripGpsTags(destExif)
+                            }
+                            destExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                            destExif.saveAttributes()
+                        }
+                    } catch (t: Throwable) {
+                        android.util.Log.w("MediaCaptureManager", "Could not restore all EXIF tags: ${t.message}")
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaCaptureManager", "Post-processing failed, writing raw hardware JPEG fallback: ${t.message}")
+        } finally {
+            try {
+                if (currentBitmap != null && currentBitmap !== originalBitmap && !currentBitmap!!.isRecycled) {
+                    currentBitmap!!.recycle()
+                }
+                if (originalBitmap != null && !originalBitmap!!.isRecycled) {
+                    originalBitmap!!.recycle()
+                }
+            } catch (_: Throwable) {}
+            try { tempOutFile?.delete() } catch (_: Throwable) {}
+        }
+
+        withContext(Dispatchers.IO) {
+            if (!wroteProcessedBytes) {
+                try {
+                    context.contentResolver.openOutputStream(savedUri)?.use { out ->
+                        out.write(jpegBytes)
+                        out.flush()
                     }
                 } catch (_: Throwable) {}
-                try { tempOutFile?.delete() } catch (_: Throwable) {}
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val updateValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                try {
+                    context.contentResolver.update(savedUri, updateValues, null, null)
+                } catch (e: Exception) {
+                    android.util.Log.w("MediaCaptureManager", "Could not clear IS_PENDING on saved photo: ${e.message}")
+                }
             }
         }
 
-        // Finalize MediaStore pending flag
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val updateValues = ContentValues().apply {
-                put(MediaStore.Images.Media.IS_PENDING, 0)
-            }
-            try {
-                context.contentResolver.update(savedUri, updateValues, null, null)
-            } catch (e: Exception) {
-                android.util.Log.w("MediaCaptureManager", "Could not clear IS_PENDING on saved photo: ${e.message}")
-            }
-        }
-
-        val (savedW, savedH, savedBytes) = getMediaDimensionsAndSize(savedUri)
+        val (savedW, savedH, savedBytes) = withContext(Dispatchers.IO) { getMediaDimensionsAndSize(savedUri) }
         if (savedBytes <= 0) {
             retainedEntry?.let { entry ->
                 privateOriginalStorage?.unmarkOriginalActive(entry.originalId)
             }
-            // Clean up 0-byte orphan MediaStore entry
-            try {
-                context.contentResolver.delete(savedUri, null, null)
-            } catch (delEx: Exception) {
-                android.util.Log.w("MediaCaptureManager", "Failed to delete empty MediaStore record: ${delEx.message}")
+            withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.delete(savedUri, null, null)
+                } catch (delEx: Exception) {
+                    android.util.Log.w("MediaCaptureManager", "Failed to delete empty MediaStore record: ${delEx.message}")
+                }
             }
             onFailure(
                 ImageCaptureException(
@@ -634,6 +784,45 @@ class MediaCaptureManager(private val context: Context) {
         }
 
         onComplete(savedUri, savedW, savedH, savedBytes)
+    }
+
+    private fun buildOrientationTransformMatrix(exifOrientation: Int, mirrorHorizontal: Boolean): Matrix {
+        val matrix = Matrix()
+        when (exifOrientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+        }
+        if (mirrorHorizontal) {
+            matrix.postScale(-1f, 1f)
+        }
+        return matrix
+    }
+
+    private fun stripGpsTags(exif: ExifInterface) {
+        val gpsTags = listOf(
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_ALTITUDE,
+            ExifInterface.TAG_GPS_ALTITUDE_REF,
+            ExifInterface.TAG_GPS_TIMESTAMP,
+            ExifInterface.TAG_GPS_DATESTAMP
+        )
+        for (t in gpsTags) {
+            exif.setAttribute(t, null)
+        }
     }
 
     fun startVideoRecording(

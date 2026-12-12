@@ -341,7 +341,7 @@ enum class SettingsInfoTopic(
         title = "Capture Priority",
         badge = "ISP PIPELINE",
         glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
-        explanation = "Maximize Quality engages multi-frame ISP noise reduction and dynamic range refinement. Zero Shutter Lag minimizes capture latency for fast-moving subjects."
+        explanation = "Standard (Default): Instant zero-delay shutter capture at full resolution (4080 × 3072)—best for everyday moments, fast action, and rapid consecutive shots.\n\nHi-Res Detail: Combines multiple frames for cleaner shadows, reduced noise, and richer dynamic range—ideal for landscapes, indoor lighting, and still subjects."
     ),
     PROCESSING_ENGINE(
         title = "Camera Processing Engine",
@@ -2083,8 +2083,8 @@ fun CapturePriorityCard(
             selectedOption = selectedPriority,
             labelProvider = { priority ->
                 when (priority) {
-                    CapturePriority.QUALITY -> "Maximize Quality"
-                    CapturePriority.LATENCY -> "Zero Shutter Lag"
+                    CapturePriority.QUALITY -> "Hi-Res Detail"
+                    CapturePriority.LATENCY -> "Standard"
                 }
             },
             onSelect = onSelectPriority,

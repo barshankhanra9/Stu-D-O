@@ -131,7 +131,8 @@ class Phase21RegressionTest {
         assertTrue(composeTestRule.onAllNodesWithText("UHR", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("RAW", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("HDR").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("SPEED").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("STANDARD").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("HI-RES").fetchSemanticsNodes().isEmpty())
 
         // Video pill opens Video Settings Panel callback
         composeTestRule.onNodeWithTag("video_quality_fps_toggle_button").performClick()

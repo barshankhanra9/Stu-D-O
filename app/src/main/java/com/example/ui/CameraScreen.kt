@@ -94,6 +94,7 @@ import com.example.ui.components.ProControlsBar
 import com.example.ui.components.RecycleBinDialog
 import com.example.ui.components.SpotColorHudOverlay
 import com.example.ui.components.SpotColorLoupeOverlay
+import com.example.ui.components.SportsHudOverlay
 import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
 import com.example.ui.components.WatermarkStudioScreen
@@ -248,6 +249,7 @@ fun CameraScreen(
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val instantThumbnailBitmap by viewModel.instantThumbnailBitmap.collectAsStateWithLifecycle()
     val mediaCaptureManager = viewModel.mediaCaptureManager
     val snackbarHostState = remember { SnackbarHostState() }
     val initialCameraPermission = remember(context) {
@@ -622,6 +624,7 @@ fun CameraScreen(
             val onToggleVideoStabilization = remember(viewModel) { { viewModel.toggleVideoStabilization() } }
 
             val onCaptureClick = remember(viewModel, mediaCaptureManager) { { viewModel.onShutterTrigger(mediaCaptureManager) } }
+            val onShutterPress = remember(viewModel, mediaCaptureManager) { { viewModel.onShutterPress(mediaCaptureManager) } }
             val onShutterRelease = remember(viewModel) { { viewModel.onShutterRelease() } }
             val onModeSelect = remember(viewModel, context, audioPermissionLauncher) {
                 { mode: CameraMode ->
@@ -1048,6 +1051,19 @@ fun CameraScreen(
                     )
                 }
 
+                // Sports / Action Floating Liquid Glass Motion-Freeze & Burst HUD
+                AnimatedVisibility(
+                    visible = uiState.cameraMode == CameraMode.SPORTS && !uiState.isMoreDrawerExpanded,
+                    enter = slideInVertically { it / 2 } + fadeIn(tween(180)),
+                    exit = slideOutVertically { it / 2 } + fadeOut(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 198.dp)
+                ) {
+                    SportsHudOverlay(uiState = uiState)
+                }
+
                 // Floating Morphing Frosted Liquid Glass "MORE" 3x3 Mode Drawer
                 MoreModeLiquidGlassDrawer(
                     expanded = uiState.isMoreDrawerExpanded,
@@ -1071,9 +1087,11 @@ fun CameraScreen(
                     onTogglePauseResume = onTogglePauseResume,
                     onToggleAudio = onToggleAudio,
                     onSelectLensPreset = onSelectLensPreset,
+                    onShutterPress = onShutterPress,
                     onShutterRelease = onShutterRelease,
                     onToggleMoreDrawer = onToggleMoreDrawer,
                     onExitMoreMode = onExitMoreMode,
+                    instantThumbnailBitmap = instantThumbnailBitmap,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
 

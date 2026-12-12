@@ -229,6 +229,42 @@ class PrivateOriginalStorageManager(context: Context) {
         }
     }
 
+    fun saveOriginalFromBytes(
+        jpegBytes: ByteArray,
+        metadata: RealCameraMetadata,
+        isSaveLocation: Boolean,
+        protectUntilUnmarked: Boolean = true
+    ): PrivateOriginalEntry? {
+        if (jpegBytes.isEmpty()) return null
+        ensureStorageDirectoryLockedCompat()
+        val id = UUID.randomUUID().toString()
+        val fileName = "orig_$id.jpg"
+        val destFile = File(storageDir, fileName)
+        if (protectUntilUnmarked) {
+            markOriginalActive(id)
+        }
+        return try {
+            BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { out ->
+                out.write(jpegBytes)
+                out.flush()
+            }
+            if (!isSaveLocation) {
+                stripGpsFromFile(destFile)
+            }
+            val registered = registerSavedFile(id, destFile, metadata)
+            if (registered == null) {
+                destFile.delete()
+                if (protectUntilUnmarked) unmarkOriginalActive(id)
+            }
+            registered
+        } catch (t: Throwable) {
+            android.util.Log.e(TAG, "Failed saving clean original from bytes: ${t.message}", t)
+            try { destFile.delete() } catch (_: Throwable) {}
+            if (protectUntilUnmarked) unmarkOriginalActive(id)
+            null
+        }
+    }
+
     fun saveOriginalFromFile(
         sourceFile: File,
         metadata: RealCameraMetadata,

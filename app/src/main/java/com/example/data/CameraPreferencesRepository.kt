@@ -612,13 +612,13 @@ class CameraPreferencesRepository(context: Context) {
         prefs.edit().putString("pref_oem_enhancement_mode", mode.name).apply()
     }
 
-    // Capture Priority (Quality vs Speed)
+    // Capture Priority (Hi-Res vs Standard)
     fun getCapturePriority(): com.example.model.CapturePriority {
-        val name = prefs.getString("pref_capture_priority", com.example.model.CapturePriority.QUALITY.name)
+        val name = prefs.getString("pref_capture_priority", com.example.model.CapturePriority.LATENCY.name)
         return try {
-            com.example.model.CapturePriority.valueOf(name ?: com.example.model.CapturePriority.QUALITY.name)
+            com.example.model.CapturePriority.valueOf(name ?: com.example.model.CapturePriority.LATENCY.name)
         } catch (_: Exception) {
-            com.example.model.CapturePriority.QUALITY
+            com.example.model.CapturePriority.LATENCY
         }
     }
 

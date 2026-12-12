@@ -510,24 +510,24 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `capture priority defaults to QUALITY and persists across instances`() {
+    fun `capture priority defaults to LATENCY and persists across instances`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm1 = CameraViewModel(app)
 
-        // Verify default capture priority is QUALITY (Maximize Quality)
-        assertEquals(com.example.model.CapturePriority.QUALITY, vm1.uiState.value.capturePriority)
-
-        // Switch to LATENCY
-        vm1.setCapturePriority(com.example.model.CapturePriority.LATENCY)
+        // Verify default capture priority is LATENCY (Standard)
         assertEquals(com.example.model.CapturePriority.LATENCY, vm1.uiState.value.capturePriority)
 
-        // New ViewModel instance restores persisted LATENCY preference
-        val vm2 = CameraViewModel(app)
-        assertEquals(com.example.model.CapturePriority.LATENCY, vm2.uiState.value.capturePriority)
+        // Switch to QUALITY (Hi-Res Detail)
+        vm1.setCapturePriority(com.example.model.CapturePriority.QUALITY)
+        assertEquals(com.example.model.CapturePriority.QUALITY, vm1.uiState.value.capturePriority)
 
-        // Restore back to default QUALITY
-        vm2.setCapturePriority(com.example.model.CapturePriority.QUALITY)
+        // New ViewModel instance restores persisted QUALITY preference
+        val vm2 = CameraViewModel(app)
         assertEquals(com.example.model.CapturePriority.QUALITY, vm2.uiState.value.capturePriority)
+
+        // Restore back to default LATENCY
+        vm2.setCapturePriority(com.example.model.CapturePriority.LATENCY)
+        assertEquals(com.example.model.CapturePriority.LATENCY, vm2.uiState.value.capturePriority)
     }
 
     @Test

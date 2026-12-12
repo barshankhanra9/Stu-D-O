@@ -88,20 +88,21 @@ class DualAndSpotColorModesTest {
             "more_tile_panorama",
             "more_tile_timelapse",
             "more_tile_slow_mo",
+            "more_tile_sports",
             "more_tile_dual_photo",
             "more_tile_dual_video",
             "more_tile_spot_color_photo",
-            "more_tile_spot_color_video",
-            "more_tile_coming_soon",
-            "more_tile_coming_soon_secondary"
+            "more_tile_spot_color_video"
         )
         expectedTags.forEach { tag ->
             composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
         }
+        assertTrue(composeTestRule.onAllNodesWithText("COMING SOON").fetchSemanticsNodes().isEmpty())
 
         assertEquals(2, composeTestRule.onAllNodesWithText("FRONT + REAR").fetchSemanticsNodes().size)
         assertEquals(2, composeTestRule.onAllNodesWithText("COLOR SPLASH").fetchSemanticsNodes().size)
 
+        composeTestRule.onNodeWithTag("more_tile_sports").performClick()
         composeTestRule.onNodeWithTag("more_tile_dual_photo").performClick()
         composeTestRule.onNodeWithTag("more_tile_dual_video").performClick()
         composeTestRule.onNodeWithTag("more_tile_spot_color_photo").performClick()
@@ -109,6 +110,7 @@ class DualAndSpotColorModesTest {
 
         assertEquals(
             listOf(
+                CameraMode.SPORTS,
                 CameraMode.DUAL_PHOTO,
                 CameraMode.DUAL_VIDEO,
                 CameraMode.SPOT_COLOR_PHOTO,

@@ -558,7 +558,7 @@ enum class MoreModeGlyph {
     DUAL_CAM_VIDEO,
     SPOT_COLOR_PHOTO,
     SPOT_COLOR_VIDEO,
-    COMING_SOON
+    SPORTS
 }
 
 /**
@@ -779,16 +779,39 @@ fun MoreModeGlyphIcon(
                 drawPath(tri, tint, style = stroke)
             }
 
-            MoreModeGlyph.COMING_SOON -> {
-                // Four-point optical sparkle + concentric dashed orbital ring
-                drawCircle(
-                    color = tint.copy(alpha = 0.65f),
-                    radius = uw * 0.38f,
-                    center = Offset(cx, cy),
-                    style = stroke
+            MoreModeGlyph.SPORTS -> {
+                // Crisp 1.5dp motion/action glyph: trailing speed lines + high-velocity action bolt
+                drawLine(
+                    color = tint.copy(alpha = 0.55f),
+                    start = Offset(left, top + uh * 0.24f),
+                    end = Offset(left + uw * 0.24f, top + uh * 0.24f),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
                 )
-                drawLine(tint, Offset(cx, top + uh * 0.24f), Offset(cx, bottom - uh * 0.24f), strokePx, StrokeCap.Round)
-                drawLine(tint, Offset(left + uw * 0.24f, cy), Offset(right - uw * 0.24f, cy), strokePx, StrokeCap.Round)
+                drawLine(
+                    color = tint.copy(alpha = 0.72f),
+                    start = Offset(left, cy),
+                    end = Offset(left + uw * 0.30f, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint.copy(alpha = 0.55f),
+                    start = Offset(left, bottom - uh * 0.24f),
+                    end = Offset(left + uw * 0.20f, bottom - uh * 0.24f),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+                val bolt = Path().apply {
+                    moveTo(cx + uw * 0.16f, top + uh * 0.08f)
+                    lineTo(cx - uw * 0.10f, cy + uh * 0.02f)
+                    lineTo(cx + uw * 0.08f, cy + uh * 0.02f)
+                    lineTo(cx - uw * 0.02f, bottom - uh * 0.08f)
+                    lineTo(right - uw * 0.02f, cy - uh * 0.06f)
+                    lineTo(cx + uw * 0.12f, cy - uh * 0.06f)
+                    close()
+                }
+                drawPath(bolt, tint, style = stroke)
             }
         }
     }

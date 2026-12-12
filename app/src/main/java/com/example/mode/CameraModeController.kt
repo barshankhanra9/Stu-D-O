@@ -56,8 +56,18 @@ interface ModeControllerHost {
         message: String
     )
     fun triggerHaptic()
+    fun triggerClockTickHaptic()
     fun playShutterSound()
     fun showUserMessage(message: String)
+    fun onInstantThumbnailPreview(bitmap: Bitmap)
+    fun dispatchSportsShot(
+        mediaCaptureManager: MediaCaptureManager,
+        isBurstFrame: Boolean,
+        onCaptureStarted: () -> Unit,
+        onCaptureFinished: (isSuccess: Boolean) -> Unit
+    )
+    fun getLastAutoExposureTimeNs(): Long
+    fun getLastAutoIso(): Int
 }
 
 interface CameraModeController {
@@ -66,6 +76,8 @@ interface CameraModeController {
     fun bindUseCases(context: CameraBindContext)
 
     fun onShutterClick(context: CameraCaptureContext)
+
+    fun onShutterPress(context: CameraCaptureContext) {}
 
     fun onShutterRelease()
 

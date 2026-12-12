@@ -211,11 +211,22 @@ fun MoreModeLiquidGlassDrawer(
                 )
             }
 
-            // Row 2: DUAL CAM PHOTO | DUAL CAM VIDEO | SPOT COLOR PHOTO
+            // Row 2: SPORTS | DUAL CAM PHOTO | DUAL CAM VIDEO
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                MoreModeTile(
+                    title = stringResource(R.string.mode_sports),
+                    subtitle = stringResource(R.string.mode_sports_sub),
+                    glyph = MoreModeGlyph.SPORTS,
+                    isSelected = activeMode == CameraMode.SPORTS,
+                    enabled = true,
+                    onClick = { onSelectMode(CameraMode.SPORTS) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("more_tile_sports")
+                )
                 MoreModeTile(
                     title = stringResource(R.string.mode_dual_cam_photo),
                     subtitle = stringResource(R.string.mode_dual_cam_sub),
@@ -238,6 +249,13 @@ fun MoreModeLiquidGlassDrawer(
                         .weight(1f)
                         .testTag("more_tile_dual_video")
                 )
+            }
+
+            // Row 3: SPOT COLOR PHOTO | SPOT COLOR VIDEO | Spacer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 MoreModeTile(
                     title = stringResource(R.string.mode_spot_color_photo),
                     subtitle = stringResource(R.string.mode_spot_color_sub),
@@ -249,13 +267,6 @@ fun MoreModeLiquidGlassDrawer(
                         .weight(1f)
                         .testTag("more_tile_spot_color_photo")
                 )
-            }
-
-            // Row 3: SPOT COLOR VIDEO | IN STUDIO | IN STUDIO (balanced 3x3 grid)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 MoreModeTile(
                     title = stringResource(R.string.mode_spot_color_video),
                     subtitle = stringResource(R.string.mode_spot_color_sub),
@@ -267,28 +278,7 @@ fun MoreModeLiquidGlassDrawer(
                         .weight(1f)
                         .testTag("more_tile_spot_color_video")
                 )
-                MoreModeTile(
-                    title = stringResource(R.string.mode_coming_soon),
-                    subtitle = stringResource(R.string.mode_coming_soon_sub),
-                    glyph = MoreModeGlyph.COMING_SOON,
-                    isSelected = false,
-                    enabled = false,
-                    onClick = {},
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("more_tile_coming_soon")
-                )
-                MoreModeTile(
-                    title = stringResource(R.string.mode_coming_soon),
-                    subtitle = stringResource(R.string.mode_coming_soon_sub),
-                    glyph = MoreModeGlyph.COMING_SOON,
-                    isSelected = false,
-                    enabled = false,
-                    onClick = {},
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("more_tile_coming_soon_secondary")
-                )
+                Spacer(modifier = Modifier.weight(1f))
             }
         }
     }
@@ -721,5 +711,57 @@ fun PanoramaHudOverlay(
                 }
             }
         }
+    }
+}
+
+/**
+ * Floating Liquid Glass Sports / Action HUD above the shutter:
+ * - Idle: displays live motion-freeze status (`⚡ 1/1000s • HOLD FOR BURST`) in JetBrains Mono.
+ * - Active Burst: highlights live frame counter (`BURST • 01`, `02`...) in Champagne Gold.
+ */
+@Composable
+fun SportsHudOverlay(
+    uiState: CameraUiState,
+    modifier: Modifier = Modifier
+) {
+    val isBurst = uiState.isSportsBurstActive
+    val statusText = if (isBurst) {
+        stringResource(R.string.sports_hud_burst_counter, uiState.sportsBurstCount.coerceAtLeast(1))
+    } else {
+        stringResource(R.string.sports_hud_hold_hint, uiState.sportsShutterSpeedText)
+    }
+
+    Row(
+        modifier = modifier
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                cornerRadius = 20.dp,
+                topColor = MoreDrawerFrostedFill,
+                bottomColor = MoreDrawerFrostedBottom,
+                activeGlowColor = if (isBurst) ChampagneGold else null
+            )
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .testTag("sports_hud_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (isBurst) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(ChampagneGold)
+            )
+        }
+        Text(
+            text = statusText,
+            color = if (isBurst) ChampagneGold else StuDOWhite,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

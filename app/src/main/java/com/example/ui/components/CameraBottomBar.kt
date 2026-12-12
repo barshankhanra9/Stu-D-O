@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -21,10 +22,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -75,9 +80,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -118,9 +125,11 @@ fun CameraBottomBar(
     onTogglePauseResume: (() -> Unit)? = null,
     onToggleAudio: (() -> Unit)? = null,
     onSelectLensPreset: ((com.example.model.CameraLensOption) -> Unit)? = null,
+    onShutterPress: (() -> Unit)? = null,
     onShutterRelease: (() -> Unit)? = null,
     onToggleMoreDrawer: () -> Unit = {},
     onExitMoreMode: () -> Unit = {},
+    instantThumbnailBitmap: Bitmap? = null,
     modifier: Modifier = Modifier
 ) {
     val haptic = rememberStuDOHaptic(uiState.isHapticFeedbackEnabled)
@@ -324,52 +333,75 @@ fun CameraBottomBar(
                             .testTag("gallery_thumbnail_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        AnimatedContent(
-                            targetState = displayItem,
-                            contentKey = { item -> item?.uri?.toString() ?: "empty_media" },
-                            transitionSpec = {
-                                fadeIn(animationSpec = tween(durationMillis = 260)) togetherWith
-                                    fadeOut(animationSpec = tween(durationMillis = 220))
-                            },
-                            label = "recent_thumbnail_crossfade"
-                        ) { animatedItem ->
-                            if (animatedItem != null) {
-                                MediaThumbnailView(
-                                    item = animatedItem,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .border(
-                                            width = 0.9.dp,
-                                            brush = Brush.verticalGradient(
-                                                colors = listOf(
-                                                    Color.White.copy(alpha = 0.28f),
-                                                    Color.White.copy(alpha = 0.06f)
-                                                )
-                                            ),
-                                            shape = RoundedCornerShape(15.dp)
+                        val activeInstantPreview = instantThumbnailBitmap?.takeUnless { it.isRecycled }
+                        if (activeInstantPreview != null) {
+                            Image(
+                                bitmap = activeInstantPreview.asImageBitmap(),
+                                contentDescription = "Latest captured photo preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .border(
+                                        width = 0.9.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.28f),
+                                                Color.White.copy(alpha = 0.06f)
+                                            )
                                         ),
-                                    mediaRevision = uiState.galleryMediaRevision
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .testTag("gallery_thumbnail_empty_icon"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PhotoLibrary,
-                                        contentDescription = "No photos or videos",
-                                        tint = StuDOSilver.copy(alpha = 0.68f),
-                                        modifier = Modifier.size(22.dp)
+                                        shape = RoundedCornerShape(15.dp)
                                     )
+                                    .testTag("gallery_instant_thumbnail_preview")
+                            )
+                        } else {
+                            AnimatedContent(
+                                targetState = displayItem,
+                                contentKey = { item -> item?.uri?.toString() ?: "empty_media" },
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(durationMillis = 260)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 220))
+                                },
+                                label = "recent_thumbnail_crossfade"
+                            ) { animatedItem ->
+                                if (animatedItem != null) {
+                                    MediaThumbnailView(
+                                        item = animatedItem,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(15.dp))
+                                            .border(
+                                                width = 0.9.dp,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        Color.White.copy(alpha = 0.28f),
+                                                        Color.White.copy(alpha = 0.06f)
+                                                    )
+                                                ),
+                                                shape = RoundedCornerShape(15.dp)
+                                            ),
+                                        mediaRevision = uiState.galleryMediaRevision
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(15.dp))
+                                            .testTag("gallery_thumbnail_empty_icon"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PhotoLibrary,
+                                            contentDescription = "No photos or videos",
+                                            tint = StuDOSilver.copy(alpha = 0.68f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        if (uiState.isSavingMedia) {
+                        if (uiState.isSavingMedia && activeInstantPreview == null) {
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
@@ -400,6 +432,12 @@ fun CameraBottomBar(
                     (uiState.isDualCaptureMode && (!uiState.isDualCameraSupported || uiState.isDualCaptureEncoding)) ||
                     (uiState.isSpotColorMode && (uiState.isSpotColorEncoding || !uiState.isCameraReady))
 
+                val isSportsMode = uiState.cameraMode == CameraMode.SPORTS
+                val isSportsBurstActive = isSportsMode && uiState.isSportsBurstActive
+                val isStillCaptureClick = !isVideoBasedMode &&
+                    uiState.cameraMode != CameraMode.PANORAMA &&
+                    uiState.cameraMode != CameraMode.TIMELAPSE
+
                 // Center: Physical Optical Liquid Glass Shutter / Video Stop Button
                 Box(
                     modifier = Modifier
@@ -421,39 +459,77 @@ fun CameraBottomBar(
                                 uiState.isTimelapseEncoding -> "Finalizing Timelapse"
                                 uiState.isTimelapseRecording -> "Stop Timelapse"
                                 uiState.cameraMode == CameraMode.TIMELAPSE -> "Start Timelapse"
+                                isSportsMode -> "Capture Action Shot or Hold for Burst"
                                 isVideoMode -> "Record Video"
                                 isNightCapturing -> "Night capture in progress"
                                 isNightMode -> "Capture Night Photo"
                                 else -> "Take Photo"
                             }
                         }
-                        .pointerInput(isCaptureLocked, isRecording, isVideoMode, isShutterDisabled, isActiveCaptureStoppable) {
-                            detectTapGestures(
-                                onPress = {
+                        .pointerInput(
+                            isCaptureLocked,
+                            isRecording,
+                            isVideoMode,
+                            isShutterDisabled,
+                            isActiveCaptureStoppable,
+                            isSportsMode,
+                            isStillCaptureClick
+                        ) {
+                            if (isSportsMode) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
                                     if (!isCaptureLocked && !isShutterDisabled) {
                                         isPressed = true
+                                        coroutineScope.launch {
+                                            shutterRingPulse.snapTo(0f)
+                                            shutterRingPulse.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                                            )
+                                        }
+                                        if (onShutterPress != null) {
+                                            onShutterPress()
+                                        } else {
+                                            onCaptureClick()
+                                        }
                                         try {
-                                            tryAwaitRelease()
+                                            waitForUpOrCancellation()
                                         } finally {
                                             isPressed = false
                                             onShutterRelease?.invoke()
                                         }
                                     }
-                                },
-                                onTap = {
-                                    if (!isCaptureLocked && !isShutterDisabled) {
-                                        haptic.confirm()
-                                        coroutineScope.launch {
-                                            shutterRingPulse.snapTo(0f)
-                                            shutterRingPulse.animateTo(
-                                                targetValue = 1f,
-                                                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-                                            )
-                                        }
-                                        onCaptureClick()
-                                    }
                                 }
-                            )
+                            } else {
+                                detectTapGestures(
+                                    onPress = {
+                                        if (!isCaptureLocked && !isShutterDisabled) {
+                                            isPressed = true
+                                            try {
+                                                tryAwaitRelease()
+                                            } finally {
+                                                isPressed = false
+                                                onShutterRelease?.invoke()
+                                            }
+                                        }
+                                    },
+                                    onTap = {
+                                        if (!isCaptureLocked && !isShutterDisabled) {
+                                            if (!isStillCaptureClick) {
+                                                haptic.confirm()
+                                            }
+                                            coroutineScope.launch {
+                                                shutterRingPulse.snapTo(0f)
+                                                shutterRingPulse.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                                )
+                                            }
+                                            onCaptureClick()
+                                        }
+                                    }
+                                )
+                            }
                         }
                         .testTag("camera_shutter_button"),
                     contentAlignment = Alignment.Center
@@ -462,7 +538,7 @@ fun CameraBottomBar(
                         targetValue = when {
                             isRecording || uiState.isTimelapseRecording -> StuDORed
                             uiState.isPanoramaCapturing || uiState.isPanoramaStitching || uiState.isTimelapseEncoding -> ChampagneGold
-                            isNightCapturing || isNightMode -> ChampagneGold
+                            isNightCapturing || isNightMode || isSportsBurstActive -> ChampagneGold
                             uiState.cameraMode == CameraMode.PORTRAIT ||
                                 uiState.cameraMode == CameraMode.PRO ||
                                 uiState.cameraMode.isMoreDrawerMode -> ChampagneGold
@@ -476,6 +552,15 @@ fun CameraBottomBar(
                         targetValue = if (isNightCapturing) uiState.nightCaptureProgress.coerceIn(0f, 1f) else 0f,
                         animationSpec = tween(durationMillis = 160),
                         label = "night_shutter_progress"
+                    )
+                    val animatedSportsBurstProgress by animateFloatAsState(
+                        targetValue = if (isSportsBurstActive) {
+                            (uiState.sportsBurstCount.toFloat() / uiState.sportsBurstMaxFrames.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        },
+                        animationSpec = tween(durationMillis = 90),
+                        label = "sports_burst_shutter_progress"
                     )
                     val pulseProgress = shutterRingPulse.value
                     val recordingBreath by rememberInfiniteTransition(label = "rec_shutter_breath").animateFloat(
@@ -571,11 +656,12 @@ fun CameraBottomBar(
                             style = Stroke(width = 0.7.dp.toPx())
                         )
 
-                        // Glowing Liquid Glass Champagne Gold progress arc during Night Mode capture & stacking
-                        if (isNightCapturing) {
+                        // Glowing Liquid Glass Champagne Gold progress arc during Night Mode or Sports Burst capture
+                        if (isNightCapturing || isSportsBurstActive) {
                             val arcTopLeft = Offset(ringStroke / 2f, ringStroke / 2f)
                             val arcSize = Size(size.width - ringStroke, size.height - ringStroke)
-                            val sweep = (360f * animatedNightProgress.coerceAtLeast(0.06f)).coerceIn(22f, 360f)
+                            val activeFraction = if (isSportsBurstActive) animatedSportsBurstProgress else animatedNightProgress
+                            val sweep = (360f * activeFraction.coerceAtLeast(0.05f)).coerceIn(18f, 360f)
 
                             // Soft outer Champagne Gold bloom
                             drawArc(
@@ -619,6 +705,12 @@ fun CameraBottomBar(
                             modifier = Modifier
                                 .size(86.dp)
                                 .testTag("night_shutter_progress_ring")
+                        )
+                    } else if (isSportsBurstActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .testTag("sports_burst_progress_ring")
                         )
                     }
 

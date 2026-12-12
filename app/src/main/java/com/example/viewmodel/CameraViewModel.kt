@@ -114,6 +114,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _proAssistFrame = MutableStateFlow<com.example.util.ProAssistOverlayFrame?>(null)
     val proAssistFrame: StateFlow<com.example.util.ProAssistOverlayFrame?> = _proAssistFrame.asStateFlow()
 
+    private val _instantThumbnailBitmap = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val instantThumbnailBitmap: StateFlow<android.graphics.Bitmap?> = _instantThumbnailBitmap.asStateFlow()
+
     private var activeCamera: Camera? = null
     private var activeCameraControl: CameraControl? = null
     private var activeCameraInfo: CameraInfo? = null
@@ -266,6 +269,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             triggerHapticFeedback()
         }
 
+        override fun triggerClockTickHaptic() {
+            this@CameraViewModel.triggerClockTickHaptic()
+        }
+
         override fun playShutterSound() {
             if (_uiState.value.isShutterSoundEnabled) {
                 try {
@@ -278,6 +285,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         override fun showUserMessage(message: String) {
             _uiState.update { it.copy(userMessage = message) }
         }
+
+        override fun onInstantThumbnailPreview(bitmap: android.graphics.Bitmap) {
+            _instantThumbnailBitmap.value = bitmap
+        }
+
+        override fun dispatchSportsShot(
+            mediaCaptureManager: MediaCaptureManager,
+            isBurstFrame: Boolean,
+            onCaptureStarted: () -> Unit,
+            onCaptureFinished: (isSuccess: Boolean) -> Unit
+        ) {
+            captureSportsShot(
+                mediaCaptureManager = mediaCaptureManager,
+                isBurstFrame = isBurstFrame,
+                onStartedCallback = onCaptureStarted,
+                onFinishedCallback = onCaptureFinished
+            )
+        }
+
+        override fun getLastAutoExposureTimeNs(): Long = lastAutoExposureTimeNs
+
+        override fun getLastAutoIso(): Int = lastAutoIso
     }
 
     private val modeRegistry = com.example.mode.CameraModeRegistry(modeControllerHost)
@@ -1310,7 +1339,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 applyProSettingsToPreview(immediate = true)
-            } else if (mode != CameraMode.SLOW_MOTION) {
+            } else if (mode != CameraMode.SLOW_MOTION && mode != CameraMode.SPORTS) {
                 proPreviewThrottleJob?.cancel()
                 proPreviewThrottleJob = null
                 clearProSettingsFromPreview()
@@ -1873,6 +1902,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         modeRegistry.getController(currentMode).onShutterClick(captureContext)
     }
 
+    fun onShutterPress(mediaCaptureManager: MediaCaptureManager) {
+        if (_uiState.value.isMoreDrawerExpanded) {
+            _uiState.update { it.copy(isMoreDrawerExpanded = false) }
+        }
+        val captureContext = com.example.mode.CameraCaptureContext(
+            mediaCaptureManager = mediaCaptureManager,
+            uiState = _uiState.value
+        )
+        modeRegistry.getController(_uiState.value.cameraMode).onShutterPress(captureContext)
+    }
+
     fun onShutterRelease() {
         modeRegistry.getController(_uiState.value.cameraMode).onShutterRelease()
     }
@@ -1956,17 +1996,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = _uiState.value
         val isFront = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT
 
-        triggerHapticFeedback()
         syncImageCaptureFlashMode(imageCapture)
 
         if (snapshot.isNightExtensionSupported) {
-            if (snapshot.isShutterSoundEnabled) {
-                try {
-                    if (mediaSound == null) mediaSound = MediaActionSound()
-                    mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
-                } catch (_: Exception) {}
-            }
-
             _uiState.update {
                 it.copy(
                     isCapturing = true,
@@ -2011,6 +2043,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
                 onCaptureStarted = {
                     captureStartedCounted = true
+                    triggerClockTickHaptic()
+                    if (_uiState.value.isShutterSoundEnabled) {
+                        try {
+                            if (mediaSound == null) mediaSound = MediaActionSound()
+                            mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                        } catch (_: Exception) {}
+                    }
                     _uiState.update {
                         it.copy(
                             inFlightCapturesCount = it.inFlightCapturesCount + 1,
@@ -2018,6 +2057,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             shutterFlashTrigger = System.currentTimeMillis()
                         )
                     }
+                },
+                onThumbnailPreviewReady = { previewBitmap ->
+                    _instantThumbnailBitmap.value = previewBitmap
                 },
                 onShutterReady = {
                     _uiState.update {
@@ -2403,15 +2445,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val watermarkConfig = _uiState.value.watermarkConfig
         val isSaveLocation = _uiState.value.isSaveLocationEnabled
 
-        triggerHapticFeedback()
-
-        if (_uiState.value.isShutterSoundEnabled) {
-            try {
-                if (mediaSound == null) mediaSound = MediaActionSound()
-                mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
-            } catch (_: Exception) {}
-        }
-
         // Ensure ImageCapture carries latest hardware or Screen Flash mode before capture begins
         syncImageCaptureFlashMode(imageCapture)
         if (_uiState.value.cameraMode == CameraMode.PRO) {
@@ -2473,6 +2506,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onCaptureStarted = {
                 captureStartedCounted = true
+                // Trigger shutter flash animation, CLOCK_TICK haptic feedback, and shutter sound immediately on capture start
+                triggerClockTickHaptic()
+                if (_uiState.value.isShutterSoundEnabled) {
+                    try {
+                        if (mediaSound == null) mediaSound = MediaActionSound()
+                        mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                    } catch (_: Exception) {}
+                }
                 _uiState.update {
                     it.copy(
                         isCapturing = true,
@@ -2481,6 +2522,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         shutterFlashTrigger = System.currentTimeMillis()
                     )
                 }
+            },
+            onThumbnailPreviewReady = { previewBitmap ->
+                _instantThumbnailBitmap.value = previewBitmap
             },
             onShutterReady = {
                 // Asynchronous Capture Pipeline: Camera sensor & capture pipeline is ready for another capture!
@@ -2534,6 +2578,108 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         inFlightCapturesCount = remaining,
                         isSavingMedia = remaining > 0,
                         userMessage = "Capture failed: ${exc.localizedMessage ?: "Unknown error"}"
+                    )
+                }
+            }
+        )
+    }
+
+    private fun captureSportsShot(
+        mediaCaptureManager: MediaCaptureManager,
+        isBurstFrame: Boolean,
+        onStartedCallback: () -> Unit,
+        onFinishedCallback: (Boolean) -> Unit
+    ) {
+        val imageCapture = activeImageCapture
+        if (imageCapture == null) {
+            onFinishedCallback(false)
+            _uiState.update { it.copy(isCapturing = false, userMessage = "Camera not ready yet") }
+            return
+        }
+        val snapshot = _uiState.value
+        val isFront = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT
+        syncImageCaptureFlashMode(imageCapture)
+
+        var captureStartedCounted = false
+        mediaCaptureManager.capturePhoto(
+            imageCapture = imageCapture,
+            aspectRatio = snapshot.aspectRatio,
+            fullScreenAspectRatio = snapshot.fullScreenAspectRatio,
+            filter = snapshot.selectedFilter,
+            isFrontCamera = isFront,
+            mirrorSelfie = snapshot.isSelfieMirrorEnabled,
+            watermarkConfig = snapshot.watermarkConfig,
+            isSaveLocation = snapshot.isSaveLocationEnabled,
+            activeFocalLengthMm = snapshot.activeFocalLengthMm,
+            privateOriginalStorage = privateOriginalStorage,
+            retainCleanOriginal = snapshot.isPostCaptureWatermarkEditingEnabled,
+            watermarkCacheLimitBytes = snapshot.watermarkCacheLimit.limitBytes,
+            onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
+            onCaptureStarted = {
+                captureStartedCounted = true
+                onStartedCallback()
+                _uiState.update {
+                    it.copy(
+                        inFlightCapturesCount = it.inFlightCapturesCount + 1,
+                        isSavingMedia = true,
+                        shutterFlashTrigger = System.currentTimeMillis()
+                    )
+                }
+            },
+            onThumbnailPreviewReady = { previewBitmap ->
+                _instantThumbnailBitmap.value = previewBitmap
+            },
+            onShutterReady = {
+                // Unlock next burst frame as soon as hardware buffer is extracted from ImageCapture
+                onFinishedCallback(true)
+            },
+            onPhotoSaved = { uri, width, height, bytes ->
+                dismissScreenFlash()
+                val actualSize = if (width > 0 && height > 0) {
+                    android.util.Size(width, height)
+                } else {
+                    snapshot.targetCaptureSize ?: snapshot.actualConfiguredResolution ?: android.util.Size(0, 0)
+                }
+                val actualMp = (actualSize.width.toDouble() * actualSize.height.toDouble()) / 1_000_000.0
+                val cap = getActiveLensCapability(isFront)
+                if (cap != null && !isBurstFrame) {
+                    capabilityDetector.recordResolutionCapture(
+                        cameraId = cap.cameraId,
+                        lensFacing = if (isFront) "FRONT" else "BACK",
+                        requestedResolution = snapshot.photoResolution,
+                        targetDimensions = snapshot.targetCaptureSize,
+                        actualDimensions = actualSize,
+                        fileSizeBytes = bytes,
+                        captureEngine = "CameraX ZSL Sports",
+                        isFallback = false
+                    )
+                }
+                _uiState.update { cur ->
+                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
+                    cur.copy(
+                        isCapturing = false,
+                        lastCapturedUri = uri,
+                        inFlightCapturesCount = remaining,
+                        isSavingMedia = remaining > 0
+                    )
+                }
+                refreshPrivateStorageStats()
+                scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp)
+            },
+            onError = { exc ->
+                dismissScreenFlash()
+                onFinishedCallback(false)
+                _uiState.update { cur ->
+                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
+                    cur.copy(
+                        isCapturing = false,
+                        inFlightCapturesCount = remaining,
+                        isSavingMedia = remaining > 0,
+                        userMessage = if (!isBurstFrame) {
+                            "Capture failed: ${exc.localizedMessage ?: "Unknown error"}"
+                        } else {
+                            cur.userMessage
+                        }
                     )
                 }
             }
@@ -2608,6 +2754,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
             withContext(Dispatchers.Main) {
+                if (_uiState.value.inFlightCapturesCount == 0 && allMedia.isNotEmpty()) {
+                    _instantThumbnailBitmap.value = null
+                }
                 _uiState.update {
                     it.copy(
                         galleryItems = allMedia,
@@ -4291,6 +4440,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setVolumeKeyAction(action: VolumeKeyAction) {
         preferencesRepo.saveVolumeKeyAction(action)
         _uiState.update { it.copy(volumeKeyAction = action) }
+    }
+
+    fun triggerClockTickHaptic() {
+        if (!_uiState.value.isHapticFeedbackEnabled) return
+        try {
+            val app = getApplication<Application>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vibratorManager = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vibratorManager?.defaultVibrator?.vibrate(
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(12)
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     fun triggerHapticFeedback() {

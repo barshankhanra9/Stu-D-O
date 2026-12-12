@@ -21,6 +21,7 @@ enum class CameraMode(
     PANORAMA("PANORAMA", isMoreDrawerMode = true),
     TIMELAPSE("TIMELAPSE", isMoreDrawerMode = true),
     SLOW_MOTION("SLOW-MO", isMoreDrawerMode = true),
+    SPORTS("SPORTS", isMoreDrawerMode = true),
     DUAL_PHOTO("DUAL PHOTO", isMoreDrawerMode = true),
     DUAL_VIDEO("DUAL VIDEO", isMoreDrawerMode = true),
     SPOT_COLOR_PHOTO("SPOT PHOTO", isMoreDrawerMode = true),
@@ -35,6 +36,7 @@ enum class CameraMode(
                 PANORAMA,
                 TIMELAPSE,
                 SLOW_MOTION,
+                SPORTS,
                 DUAL_PHOTO,
                 DUAL_VIDEO,
                 SPOT_COLOR_PHOTO,
@@ -719,8 +721,8 @@ data class DynamicResolutionOption(
 )
 
 enum class CapturePriority(val displayName: String, val shortLabel: String, val description: String) {
-    QUALITY("Maximize Quality (Default)", "Quality", "Multi-frame ISP noise reduction, edge refinement & optimal dynamic range"),
-    LATENCY("Zero Shutter Lag (Speed)", "Speed", "Minimum capture latency for action, movement and rapid shots")
+    QUALITY("Hi-Res Detail", "Hi-Res", "Combines multiple frames for cleaner shadows, reduced noise & richer dynamic range"),
+    LATENCY("Standard (Default)", "Standard", "Instant zero-delay shutter capture at full resolution")
 }
 
 enum class RawCaptureMode(val displayName: String, val description: String) {
@@ -1383,7 +1385,7 @@ data class CameraUiState(
     val isHapticFeedbackEnabled: Boolean = true,
     val isKeepScreenAwakeEnabled: Boolean = true,
     val volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER,
-    val capturePriority: CapturePriority = CapturePriority.QUALITY,
+    val capturePriority: CapturePriority = CapturePriority.LATENCY,
     val standardSensorResolutionText: String = "",
     val standardMaxResolutionSize: android.util.Size? = null,
     // Ultra High Resolution & Diagnostics
@@ -1485,7 +1487,12 @@ data class CameraUiState(
     val spotColorTolerancePercent: Float = 28f,
     val spotColorSelectedPreset: SpotColorPreset? = SpotColorPreset.CHAMPAGNE_GOLD,
     val spotColorLoupe: SpotColorLoupeState = SpotColorLoupeState(),
-    val isSpotColorEncoding: Boolean = false
+    val isSpotColorEncoding: Boolean = false,
+    // Sports / Action Mode State (Motion-Freeze & Press-and-Hold Burst)
+    val sportsShutterSpeedText: String = "1/1000s",
+    val isSportsBurstActive: Boolean = false,
+    val sportsBurstCount: Int = 0,
+    val sportsBurstMaxFrames: Int = 20
 ) {
     val effectiveTimerSeconds: Int
         get() = selectedTimer.effectiveSeconds(customTimerSeconds)

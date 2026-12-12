@@ -100,6 +100,7 @@ import com.example.model.CameraUiState
 import com.example.model.CaptureAspectRatio
 import com.example.model.CapturePriority
 import com.example.model.DualCaptureLayout
+import com.example.model.FlashMode
 import com.example.model.GridOption
 import com.example.model.PortraitCaptureTier
 import com.example.model.PortraitDepthSource
@@ -137,9 +138,12 @@ private data class CameraCoreBindingConfig(
     val selectedSlowMotionFps: Int = 60,
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
+    val isSportsMode: Boolean = false,
     val isDualMode: Boolean = false,
     val isSpotColorMode: Boolean = false,
     val isSpotColorVideo: Boolean = false,
+    val isHdrEnabled: Boolean = false,
+    val isFlashOffForZsl: Boolean = true,
     val capturePriority: CapturePriority?,
     val videoQuality: VideoQualityOption?,
     val videoFps: VideoFpsOption?,
@@ -1567,9 +1571,16 @@ fun CameraViewfinder(
         // - Toggling HDR never unbinds CameraX
         // - Opening Settings/Overlays freezes camera rebinding so changes apply once upon close
         val isSlowMotionMode = uiState.cameraMode == CameraMode.SLOW_MOTION
+        val isSportsMode = uiState.cameraMode == CameraMode.SPORTS
         val isDualMode = uiState.isDualCaptureMode
         val isSpotColorMode = uiState.isSpotColorMode
         val isSpotColorVideo = uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO
+        val isFlashOffForZsl = if (uiState.lensFacing == CameraSelector.LENS_FACING_FRONT) {
+            uiState.screenFlashMode == ScreenFlashMode.OFF ||
+                (uiState.screenFlashMode == ScreenFlashMode.AUTO && !uiState.isScreenFlashLowLightDetected)
+        } else {
+            uiState.flashMode == FlashMode.OFF
+        }
         val liveRequest = CameraBindingRequest(
             core = CameraCoreBindingConfig(
                 lensFacing = uiState.lensFacing,
@@ -1580,9 +1591,12 @@ fun CameraViewfinder(
                 selectedSlowMotionFps = if (isSlowMotionMode) uiState.selectedSlowMotionFps else 60,
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
+                isSportsMode = isSportsMode,
                 isDualMode = isDualMode,
                 isSpotColorMode = isSpotColorMode,
                 isSpotColorVideo = isSpotColorVideo,
+                isHdrEnabled = uiState.isHdrEnabled,
+                isFlashOffForZsl = isFlashOffForZsl,
                 capturePriority = if (!isVideoMode) uiState.capturePriority else null,
                 videoQuality = if (isVideoMode) uiState.videoQuality else null,
                 videoFps = if (isVideoMode && !isSlowMotionMode) uiState.videoFps else null,
@@ -1596,7 +1610,7 @@ fun CameraViewfinder(
                     uiState.cameraMode == CameraMode.PORTRAIT ||
                     uiState.cameraMode == CameraMode.PRO ||
                     isProAssistWanted ||
-                    (activeAspectRatio != CaptureAspectRatio.RATIO_FULL && !isLowRamDevice)
+                    (!isSportsMode && activeAspectRatio != CaptureAspectRatio.RATIO_FULL && !isLowRamDevice)
                 )
         )
         var targetBindingRequest by remember { mutableStateOf(liveRequest) }
@@ -2066,12 +2080,6 @@ fun CameraViewfinder(
                         }
                     }
                 } else if (!targetBindingRequest.core.isVideoMode) {
-                    val captureMode = if (targetBindingRequest.core.capturePriority == CapturePriority.LATENCY && !snapshotState.isHdrEnabled) {
-                        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                    } else {
-                        ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                    }
-
                     val selectorHasFlash = try {
                         cameraProvider.getCameraInfo(selector).hasFlashUnit()
                     } catch (_: Throwable) {
@@ -2109,6 +2117,14 @@ fun CameraViewfinder(
                             ImageCapture.FLASH_MODE_SCREEN
                         else -> ImageCapture.FLASH_MODE_OFF
                     }
+                    val captureMode = resolveStillCaptureMode(
+                        cameraProvider = cameraProvider,
+                        selector = selector,
+                        capturePriority = targetBindingRequest.core.capturePriority,
+                        isSportsMode = targetBindingRequest.core.isSportsMode,
+                        isHdrEnabled = snapshotState.isHdrEnabled,
+                        initialFlashMode = initialFlashMode
+                    )
 
                     val targetSize = targetBindingRequest.core.targetCaptureSize?.takeIf { it.width > 0 && it.height > 0 }
                     val jpegQuality = if (snapshotState.capturePriority == CapturePriority.QUALITY) 100 else 95
@@ -2424,8 +2440,13 @@ fun CameraViewfinder(
                         } catch (_: Throwable) {}
                         try {
                             val fallbackPreview = buildPreviewUseCase()
+                            val fallbackCaptureMode = if (captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+                                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                            } else {
+                                captureMode
+                            }
                             val fallbackCapture = ImageCapture.Builder()
-                                .setCaptureMode(captureMode)
+                                .setCaptureMode(fallbackCaptureMode)
                                 .setJpegQuality(jpegQuality)
                                 .setTargetRotation(displayRotation)
                                 .apply {
@@ -2861,6 +2882,33 @@ private fun buildTargetCameraSelector(
         }
     }
     return builder.build()
+}
+
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalZeroShutterLag::class)
+private fun resolveStillCaptureMode(
+    cameraProvider: ProcessCameraProvider,
+    selector: CameraSelector,
+    capturePriority: CapturePriority?,
+    isSportsMode: Boolean,
+    isHdrEnabled: Boolean,
+    initialFlashMode: Int
+): Int {
+    val isFlashOff = initialFlashMode == ImageCapture.FLASH_MODE_OFF
+    val wantsZeroLag = isSportsMode ||
+        (capturePriority == CapturePriority.LATENCY && !isHdrEnabled && isFlashOff)
+    if (!wantsZeroLag) {
+        return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+    }
+    val isZslSupported = try {
+        cameraProvider.getCameraInfo(selector).isZslSupported
+    } catch (_: Throwable) {
+        false
+    }
+    return if (isZslSupported && isFlashOff) {
+        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+    } else {
+        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+    }
 }
 
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)

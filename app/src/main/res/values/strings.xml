@@ -73,8 +73,11 @@
     <string name="mode_timelapse_sub">INTERVAL</string>
     <string name="mode_slow_mo">SLOW-MO</string>
     <string name="mode_slow_mo_sub">120 / 240 FPS</string>
-    <string name="mode_coming_soon">COMING SOON</string>
-    <string name="mode_coming_soon_sub">IN STUDIO</string>
+    <string name="mode_sports">SPORTS</string>
+    <string name="mode_sports_sub">ACTION • BURST</string>
+    <string name="sports_hud_hold_hint">⚡ %1$s • HOLD FOR BURST</string>
+    <string name="sports_hud_burst_counter">BURST • %1$02d</string>
+    <string name="sports_burst_saved">Burst capture complete (%1$d photos)</string>
     <string name="more_drawer_cd">More camera modes drawer</string>
     <string name="more_mode_exit_cd">Exit %1$s mode</string>
     <string name="panorama_stitching">Stitching Panorama…</string>
