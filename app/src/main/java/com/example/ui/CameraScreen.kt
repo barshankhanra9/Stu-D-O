@@ -385,10 +385,14 @@ fun CameraScreen(
         }
     }
 
-    // Handle user status toast / messages
+    // Handle user status toast / messages (non-blocking)
     LaunchedEffect(uiState.userMessage) {
         uiState.userMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = msg,
+                duration = androidx.compose.material3.SnackbarDuration.Short
+            )
             viewModel.clearUserMessage()
         }
     }

@@ -142,12 +142,14 @@ fun CameraBottomBar(
         label = "shutter_press_scale"
     )
     val shutterRingPulse = remember { Animatable(0f) }
+    val latestIsVideoBasedMode by androidx.compose.runtime.rememberUpdatedState(uiState.isVideoSessionMode)
     LaunchedEffect(uiState.shutterFlashTrigger) {
         if (uiState.shutterFlashTrigger > 0L) {
             shutterRingPulse.snapTo(0f)
+            val pulseMs = if (latestIsVideoBasedMode) 360 else 120
             shutterRingPulse.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -428,6 +430,7 @@ fun CameraBottomBar(
                     uiState.isSpotColorEncoding
                 val isActiveCaptureStoppable = isRecording || uiState.isTimelapseRecording || uiState.isPanoramaCapturing
                 val isCaptureLocked = uiState.isCapturing || isNightCapturing || isProcessingBusy
+                val showShutterSpinner = (uiState.isCapturing && uiState.isShutterSpinnerVisible) || isProcessingBusy
                 val isShutterDisabled = (isVideoBasedMode && (!uiState.isVideoRecordingSupported || !uiState.isCameraReady)) ||
                     (uiState.isDualCaptureMode && (!uiState.isDualCameraSupported || uiState.isDualCaptureEncoding)) ||
                     (uiState.isSpotColorMode && (uiState.isSpotColorEncoding || !uiState.isCameraReady))
@@ -437,6 +440,13 @@ fun CameraBottomBar(
                 val isStillCaptureClick = !isVideoBasedMode &&
                     uiState.cameraMode != CameraMode.PANORAMA &&
                     uiState.cameraMode != CameraMode.TIMELAPSE
+
+                val latestIsCaptureLocked by androidx.compose.runtime.rememberUpdatedState(isCaptureLocked)
+                val latestIsShutterDisabled by androidx.compose.runtime.rememberUpdatedState(isShutterDisabled)
+                val latestIsStillCaptureClick by androidx.compose.runtime.rememberUpdatedState(isStillCaptureClick)
+                val latestOnCaptureClick by androidx.compose.runtime.rememberUpdatedState(onCaptureClick)
+                val latestOnShutterPress by androidx.compose.runtime.rememberUpdatedState(onShutterPress)
+                val latestOnShutterRelease by androidx.compose.runtime.rememberUpdatedState(onShutterRelease)
 
                 // Center: Physical Optical Liquid Glass Shutter / Video Stop Button
                 Box(
@@ -466,66 +476,60 @@ fun CameraBottomBar(
                                 else -> "Take Photo"
                             }
                         }
-                        .pointerInput(
-                            isCaptureLocked,
-                            isRecording,
-                            isVideoMode,
-                            isShutterDisabled,
-                            isActiveCaptureStoppable,
-                            isSportsMode,
-                            isStillCaptureClick
-                        ) {
+                        .pointerInput(isSportsMode) {
                             if (isSportsMode) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
-                                    if (!isCaptureLocked && !isShutterDisabled) {
+                                    if (!latestIsCaptureLocked && !latestIsShutterDisabled) {
                                         isPressed = true
                                         coroutineScope.launch {
                                             shutterRingPulse.snapTo(0f)
                                             shutterRingPulse.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
                                             )
                                         }
-                                        if (onShutterPress != null) {
-                                            onShutterPress()
+                                        val pressCb = latestOnShutterPress
+                                        if (pressCb != null) {
+                                            pressCb()
                                         } else {
-                                            onCaptureClick()
+                                            latestOnCaptureClick()
                                         }
                                         try {
                                             waitForUpOrCancellation()
                                         } finally {
                                             isPressed = false
-                                            onShutterRelease?.invoke()
+                                            latestOnShutterRelease?.invoke()
                                         }
                                     }
                                 }
                             } else {
                                 detectTapGestures(
                                     onPress = {
-                                        if (!isCaptureLocked && !isShutterDisabled) {
+                                        if (!latestIsCaptureLocked && !latestIsShutterDisabled) {
                                             isPressed = true
                                             try {
                                                 tryAwaitRelease()
                                             } finally {
                                                 isPressed = false
-                                                onShutterRelease?.invoke()
+                                                latestOnShutterRelease?.invoke()
                                             }
                                         }
                                     },
                                     onTap = {
-                                        if (!isCaptureLocked && !isShutterDisabled) {
-                                            if (!isStillCaptureClick) {
+                                        if (!latestIsCaptureLocked && !latestIsShutterDisabled) {
+                                            if (!latestIsStillCaptureClick) {
                                                 haptic.confirm()
                                             }
                                             coroutineScope.launch {
                                                 shutterRingPulse.snapTo(0f)
+                                                val pulseMs = if (latestIsStillCaptureClick) 120 else 360
                                                 shutterRingPulse.animateTo(
                                                     targetValue = 1f,
-                                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                                    animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
                                                 )
                                             }
-                                            onCaptureClick()
+                                            latestOnCaptureClick()
                                         }
                                     }
                                 )
@@ -732,7 +736,7 @@ fun CameraBottomBar(
                             isCrimsonTrigger -> Color(0xFFEA4C42)
                             uiState.isPanoramaCapturing -> ChampagneGold
                             isNightCapturing -> Color(0xFFF6DE9C)
-                            uiState.isCapturing || isProcessingBusy -> StuDOSilverMuted
+                            showShutterSpinner -> StuDOSilverMuted
                             isNightMode -> Color(0xFFFFF8E8)
                             else -> Color(0xFFFFFFFF)
                         },
@@ -744,7 +748,7 @@ fun CameraBottomBar(
                             isCrimsonTrigger -> StuDORed
                             uiState.isPanoramaCapturing -> StuDOAmber
                             isNightCapturing -> ChampagneGold
-                            uiState.isCapturing || isProcessingBusy -> StuDOSilverMuted.copy(alpha = 0.85f)
+                            showShutterSpinner -> StuDOSilverMuted.copy(alpha = 0.85f)
                             isNightMode -> Color(0xFFE7D39C)
                             else -> Color(0xFFD0D3DC)
                         },
@@ -790,7 +794,7 @@ fun CameraBottomBar(
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
-                            uiState.isCapturing || isProcessingBusy -> {
+                            showShutterSpinner -> {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(28.dp),
                                     color = StuDOBlack,

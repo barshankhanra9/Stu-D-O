@@ -38,9 +38,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.nio.channels.Channels
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -49,9 +51,55 @@ class MediaCaptureManager(private val context: Context) {
     private val ioExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val saveChannel = Channel<PendingImageSaveTask>(Channel.UNLIMITED)
+
+    private data class PendingImageSaveTask(
+        val image: ImageProxy,
+        val fileName: String,
+        val captureLocation: android.location.Location?,
+        val aspectRatio: CaptureAspectRatio,
+        val fullScreenAspectRatio: Float,
+        val filter: CameraFilter,
+        val isFrontCamera: Boolean,
+        val mirrorSelfie: Boolean,
+        val watermarkConfig: com.example.model.WatermarkConfig?,
+        val isSaveLocation: Boolean,
+        val activeFocalLengthMm: Float?,
+        val privateOriginalStorage: PrivateOriginalStorageManager?,
+        val retainCleanOriginal: Boolean,
+        val watermarkCacheLimitBytes: Long,
+        val onEvictionNotice: ((CacheEvictionResult) -> Unit)?,
+        val isPortraitMode: Boolean,
+        val portraitBlurIntensity: Float,
+        val portraitFocusX: Float?,
+        val portraitFocusY: Float?,
+        val portraitDepthFrameProvider: (() -> com.example.portrait.HardwareDepthFrame?)?,
+        val portraitSidecarStorage: com.example.portrait.PortraitSidecarStorage?,
+        val portraitPipelineManager: com.example.portrait.PortraitPipelineManager?,
+        val isPortraitOemBokehCapture: Boolean,
+        val onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)?,
+        val onThumbnailPreviewReady: ((Bitmap) -> Unit)?,
+        val onPhotoSaved: (Uri, Int, Int, Long) -> Unit,
+        val onError: (ImageCaptureException) -> Unit
+    )
+
+    init {
+        repeat(2) {
+            saveScope.launch(Dispatchers.IO) {
+                for (task in saveChannel) {
+                    handleQueuedImageSave(task)
+                }
+            }
+        }
+    }
 
     fun shutdown() {
         mainHandler.removeCallbacksAndMessages(null)
+        saveChannel.close()
+        while (true) {
+            val pending = saveChannel.tryReceive().getOrNull() ?: break
+            try { pending.image.close() } catch (_: Throwable) {}
+        }
         saveScope.cancel()
         try { ioExecutor.shutdownNow() } catch (_: Throwable) {}
     }
@@ -128,72 +176,50 @@ class MediaCaptureManager(private val context: Context) {
                 }
 
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    val jpegBytes: ByteArray
-                    val rotationDegrees: Int
-                    try {
-                        val buffer = image.planes[0].buffer
-                        buffer.rewind()
-                        jpegBytes = ByteArray(buffer.remaining())
-                        buffer.get(jpegBytes)
-                        rotationDegrees = image.imageInfo.rotationDegrees
-                    } catch (t: Throwable) {
+                    // Release shutter/spinner immediately once frame acquisition completes, before disk I/O
+                    mainHandler.post { onShutterReady() }
+
+                    val task = PendingImageSaveTask(
+                        image = image,
+                        fileName = fileName,
+                        captureLocation = captureLocation,
+                        aspectRatio = aspectRatio,
+                        fullScreenAspectRatio = fullScreenAspectRatio,
+                        filter = filter,
+                        isFrontCamera = isFrontCamera,
+                        mirrorSelfie = mirrorSelfie,
+                        watermarkConfig = watermarkConfig,
+                        isSaveLocation = isSaveLocation,
+                        activeFocalLengthMm = activeFocalLengthMm,
+                        privateOriginalStorage = privateOriginalStorage,
+                        retainCleanOriginal = retainCleanOriginal,
+                        watermarkCacheLimitBytes = watermarkCacheLimitBytes,
+                        onEvictionNotice = onEvictionNotice,
+                        isPortraitMode = isPortraitMode,
+                        portraitBlurIntensity = portraitBlurIntensity,
+                        portraitFocusX = portraitFocusX,
+                        portraitFocusY = portraitFocusY,
+                        portraitDepthFrameProvider = portraitDepthFrameProvider,
+                        portraitSidecarStorage = portraitSidecarStorage,
+                        portraitPipelineManager = portraitPipelineManager,
+                        isPortraitOemBokehCapture = isPortraitOemBokehCapture,
+                        onPortraitProcessed = onPortraitProcessed,
+                        onThumbnailPreviewReady = onThumbnailPreviewReady,
+                        onPhotoSaved = onPhotoSaved,
+                        onError = onError
+                    )
+                    val enqueued = saveChannel.trySend(task)
+                    if (!enqueued.isSuccess) {
+                        try { image.close() } catch (_: Throwable) {}
                         mainHandler.post {
-                            onShutterReady()
                             onError(
                                 ImageCaptureException(
-                                    ImageCapture.ERROR_CAPTURE_FAILED,
-                                    "Failed reading hardware JPEG buffer: ${t.message}",
-                                    t
+                                    ImageCapture.ERROR_FILE_IO,
+                                    "Background save queue is closed",
+                                    enqueued.exceptionOrNull()
                                 )
                             )
                         }
-                        return
-                    } finally {
-                        try { image.close() } catch (_: Throwable) {}
-                    }
-
-                    // Release shutter immediately once hardware JPEG is copied out of camera surface buffer pool
-                    mainHandler.post { onShutterReady() }
-
-                    saveScope.launch(Dispatchers.Default) {
-                        processAndSaveCapturedJpeg(
-                            jpegBytes = jpegBytes,
-                            rotationDegrees = rotationDegrees,
-                            fileName = fileName,
-                            captureLocation = captureLocation,
-                            aspectRatio = aspectRatio,
-                            fullScreenAspectRatio = fullScreenAspectRatio,
-                            filter = filter,
-                            isFrontCamera = isFrontCamera,
-                            mirrorSelfie = mirrorSelfie,
-                            watermarkConfig = watermarkConfig,
-                            isSaveLocation = isSaveLocation,
-                            activeFocalLengthMm = activeFocalLengthMm,
-                            privateOriginalStorage = privateOriginalStorage,
-                            retainCleanOriginal = retainCleanOriginal,
-                            watermarkCacheLimitBytes = watermarkCacheLimitBytes,
-                            onEvictionNotice = onEvictionNotice,
-                            isPortraitMode = isPortraitMode,
-                            portraitBlurIntensity = portraitBlurIntensity,
-                            portraitFocusX = portraitFocusX,
-                            portraitFocusY = portraitFocusY,
-                            portraitDepthFrameProvider = portraitDepthFrameProvider,
-                            portraitSidecarStorage = portraitSidecarStorage,
-                            portraitPipelineManager = portraitPipelineManager,
-                            isPortraitOemBokehCapture = isPortraitOemBokehCapture,
-                            onPortraitProcessed = onPortraitProcessed,
-                            onThumbnailPreviewReady = { previewBmp ->
-                                onThumbnailPreviewReady?.let { cb ->
-                                    mainHandler.post { cb(previewBmp) }
-                                }
-                            },
-                            onComplete = { uri, w, h, bytes ->
-                                mainHandler.post { onPhotoSaved(uri, w, h, bytes) }
-                            },
-                            onFailure = { exc ->
-                                mainHandler.post { onError(exc) }
-                            }
-                        )
                     }
                 }
 
@@ -205,6 +231,196 @@ class MediaCaptureManager(private val context: Context) {
                 }
             }
         )
+    }
+
+    private suspend fun handleQueuedImageSave(task: PendingImageSaveTask) {
+        val image = task.image
+        val hasFilter = (task.filter != CameraFilter.NATURAL)
+        val shouldMirror = (task.isFrontCamera && task.mirrorSelfie)
+        val hasWatermark = (task.watermarkConfig?.isEnabled == true)
+
+        val rawW: Int
+        val rawH: Int
+        val rotationDegrees: Int
+        try {
+            rawW = image.width
+            rawH = image.height
+            rotationDegrees = image.imageInfo.rotationDegrees
+        } catch (t: Throwable) {
+            try { image.close() } catch (_: Throwable) {}
+            mainHandler.post {
+                task.onError(
+                    ImageCaptureException(
+                        ImageCapture.ERROR_CAPTURE_FAILED,
+                        "Failed reading hardware ImageProxy metadata: ${t.message}",
+                        t
+                    )
+                )
+            }
+            return
+        }
+
+        val (orientedW, orientedH) = if (rotationDegrees == 90 || rotationDegrees == 270) {
+            rawH to rawW
+        } else {
+            rawW to rawH
+        }
+        val needsCrop = AspectRatioCropUtil.needsCrop(
+            width = orientedW,
+            height = orientedH,
+            aspectRatio = task.aspectRatio,
+            fullScreenAspectRatio = task.fullScreenAspectRatio
+        )
+        val canDirectZeroCopy = !hasFilter && !shouldMirror && !hasWatermark && !needsCrop && !task.isPortraitMode
+
+        if (canDirectZeroCopy) {
+            val contentValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StuDO")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            var targetUri: Uri? = null
+            var bytesWritten = 0L
+            try {
+                targetUri = context.contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    contentValues
+                ) ?: throw IllegalStateException("Failed to insert MediaStore entry for photo")
+
+                try {
+                    val buffer = image.planes[0].buffer
+                    buffer.rewind()
+                    bytesWritten = buffer.remaining().toLong()
+                    if (bytesWritten <= 0L) {
+                        throw IllegalStateException("Empty hardware JPEG buffer")
+                    }
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        val destChannel = Channels.newChannel(out)
+                        while (buffer.hasRemaining()) {
+                            destChannel.write(buffer)
+                        }
+                        out.flush()
+                    } ?: throw IllegalStateException("Failed to open MediaStore output stream")
+                } finally {
+                    try { image.close() } catch (_: Throwable) {}
+                }
+
+                if (task.isSaveLocation && task.captureLocation != null) {
+                    try {
+                        context.contentResolver.openFileDescriptor(targetUri, "rw")?.use { pfd ->
+                            val destExif = ExifInterface(pfd.fileDescriptor)
+                            destExif.setGpsInfo(task.captureLocation)
+                            destExif.saveAttributes()
+                        }
+                    } catch (t: Throwable) {
+                        android.util.Log.w("MediaCaptureManager", "Direct zero-copy GPS EXIF patch warning: ${t.message}")
+                    }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val updateValues = ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    try {
+                        context.contentResolver.update(targetUri, updateValues, null, null)
+                    } catch (e: Exception) {
+                        android.util.Log.w("MediaCaptureManager", "Could not clear IS_PENDING on direct photo: ${e.message}")
+                    }
+                }
+
+                val finalW: Int
+                val finalH: Int
+                if (orientedW > 0 && orientedH > 0) {
+                    finalW = orientedW
+                    finalH = orientedH
+                } else {
+                    val dims = getMediaDimensionsAndSize(targetUri)
+                    finalW = dims.first
+                    finalH = dims.second
+                }
+                val savedUri = targetUri
+                mainHandler.post { task.onPhotoSaved(savedUri, finalW, finalH, bytesWritten) }
+            } catch (t: Throwable) {
+                try { image.close() } catch (_: Throwable) {}
+                if (targetUri != null) {
+                    try { context.contentResolver.delete(targetUri, null, null) } catch (_: Throwable) {}
+                }
+                mainHandler.post {
+                    task.onError(
+                        ImageCaptureException(
+                            ImageCapture.ERROR_FILE_IO,
+                            "Failed writing direct JPEG to MediaStore: ${t.message}",
+                            t
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        // Processed Path (Watermark, Filter, Mirror, Crop, or Portrait): copy buffer & close ImageProxy immediately
+        val jpegBytes: ByteArray = try {
+            val buffer = image.planes[0].buffer
+            buffer.rewind()
+            ByteArray(buffer.remaining()).also { buffer.get(it) }
+        } catch (t: Throwable) {
+            mainHandler.post {
+                task.onError(
+                    ImageCaptureException(
+                        ImageCapture.ERROR_CAPTURE_FAILED,
+                        "Failed reading hardware JPEG buffer: ${t.message}",
+                        t
+                    )
+                )
+            }
+            return
+        } finally {
+            try { image.close() } catch (_: Throwable) {}
+        }
+
+        withContext(Dispatchers.Default) {
+            processAndSaveCapturedJpeg(
+                jpegBytes = jpegBytes,
+                rotationDegrees = rotationDegrees,
+                fileName = task.fileName,
+                captureLocation = task.captureLocation,
+                aspectRatio = task.aspectRatio,
+                fullScreenAspectRatio = task.fullScreenAspectRatio,
+                filter = task.filter,
+                isFrontCamera = task.isFrontCamera,
+                mirrorSelfie = task.mirrorSelfie,
+                watermarkConfig = task.watermarkConfig,
+                isSaveLocation = task.isSaveLocation,
+                activeFocalLengthMm = task.activeFocalLengthMm,
+                privateOriginalStorage = task.privateOriginalStorage,
+                retainCleanOriginal = task.retainCleanOriginal,
+                watermarkCacheLimitBytes = task.watermarkCacheLimitBytes,
+                onEvictionNotice = task.onEvictionNotice,
+                isPortraitMode = task.isPortraitMode,
+                portraitBlurIntensity = task.portraitBlurIntensity,
+                portraitFocusX = task.portraitFocusX,
+                portraitFocusY = task.portraitFocusY,
+                portraitDepthFrameProvider = task.portraitDepthFrameProvider,
+                portraitSidecarStorage = task.portraitSidecarStorage,
+                portraitPipelineManager = task.portraitPipelineManager,
+                isPortraitOemBokehCapture = task.isPortraitOemBokehCapture,
+                onPortraitProcessed = task.onPortraitProcessed,
+                onThumbnailPreviewReady = { previewBmp ->
+                    task.onThumbnailPreviewReady?.let { cb ->
+                        mainHandler.post { cb(previewBmp) }
+                    }
+                },
+                onComplete = { uri, w, h, bytes ->
+                    mainHandler.post { task.onPhotoSaved(uri, w, h, bytes) }
+                },
+                onFailure = { exc ->
+                    mainHandler.post { task.onError(exc) }
+                }
+            )
+        }
     }
 
     private suspend fun processAndSaveCapturedJpeg(

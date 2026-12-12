@@ -206,7 +206,8 @@ class NightPipelineManager(context: Context) {
         watermarkCacheLimitBytes: Long,
         onEvictionNotice: ((CacheEvictionResult) -> Unit)? = null,
         onProgress: (progress: Float, isProcessingStage: Boolean) -> Unit,
-        onBurstShutterTick: () -> Unit = {}
+        onBurstShutterTick: () -> Unit = {},
+        onFrameAcquisitionComplete: () -> Unit = {}
     ): NightBurstSaveResult {
         val frameCount = exposureMode.burstFrameCount
         val originalExposureIndex = try {
@@ -290,6 +291,7 @@ class NightPipelineManager(context: Context) {
             }
         }
 
+        onFrameAcquisitionComplete()
         onProgress(0.64f, true)
 
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager

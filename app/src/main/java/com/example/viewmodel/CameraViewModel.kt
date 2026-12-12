@@ -147,6 +147,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var mediaStoreObserver: android.database.ContentObserver? = null
     private var screenFlashTimeoutJob: Job? = null
     private var nightCaptureJob: Job? = null
+    private var standardUnlockJob: Job? = null
+    private val captureTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
     private var mediaSound: MediaActionSound? = null
     private var developerTapCount = 0
@@ -1986,7 +1988,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun captureNightPhoto(mediaCaptureManager: MediaCaptureManager) {
         val imageCapture = activeImageCapture
         if (imageCapture == null) {
-            _uiState.update { it.copy(isCapturing = false, isNightCapturing = false, userMessage = "Camera not ready yet") }
+            _uiState.update { it.copy(isCapturing = false, isNightCapturing = false, isShutterSpinnerVisible = false, userMessage = "Camera not ready yet") }
             return
         }
         if (_uiState.value.isCapturing || _uiState.value.isNightCapturing || _uiState.value.isRecordingVideo) return
@@ -2003,6 +2005,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isCapturing = true,
                     isNightCapturing = true,
+                    isShutterSpinnerVisible = false,
                     nightCaptureProgress = 0.08f,
                     nightCaptureStatusText = holdSteadyText
                 )
@@ -2062,10 +2065,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _instantThumbnailBitmap.value = previewBitmap
                 },
                 onShutterReady = {
+                    nightCaptureJob?.cancel()
                     _uiState.update {
                         it.copy(
-                            nightCaptureStatusText = processingText,
-                            nightCaptureProgress = maxOf(it.nightCaptureProgress, 0.72f)
+                            isCapturing = false,
+                            isNightCapturing = false,
+                            isShutterSpinnerVisible = false,
+                            nightCaptureProgress = 0f,
+                            nightCaptureStatusText = ""
                         )
                     }
                 },
@@ -2096,6 +2103,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
+                            isShutterSpinnerVisible = false,
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
                             lastCapturedUri = uri,
@@ -2114,6 +2122,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
+                            isShutterSpinnerVisible = false,
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
                             inFlightCapturesCount = remaining,
@@ -2131,6 +2140,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isCapturing = true,
                 isNightCapturing = true,
+                isShutterSpinnerVisible = false,
                 inFlightCapturesCount = it.inFlightCapturesCount + 1,
                 isSavingMedia = true,
                 nightCaptureProgress = 0.04f,
@@ -2168,12 +2178,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
                     },
-                    onProgress = { progress, isProcessingStage ->
+                    onFrameAcquisitionComplete = {
                         _uiState.update {
                             it.copy(
-                                nightCaptureProgress = progress.coerceIn(0f, 1f),
-                                nightCaptureStatusText = if (isProcessingStage) processingText else holdSteadyText
+                                isCapturing = false,
+                                isNightCapturing = false,
+                                isShutterSpinnerVisible = false,
+                                nightCaptureProgress = 0f,
+                                nightCaptureStatusText = ""
                             )
+                        }
+                    },
+                    onProgress = { progress, isProcessingStage ->
+                        _uiState.update {
+                            if (!it.isNightCapturing) it else {
+                                it.copy(
+                                    nightCaptureProgress = progress.coerceIn(0f, 1f),
+                                    nightCaptureStatusText = if (isProcessingStage) processingText else holdSteadyText
+                                )
+                            }
                         }
                     }
                 )
@@ -2201,6 +2224,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cur.copy(
                         isCapturing = false,
                         isNightCapturing = false,
+                        isShutterSpinnerVisible = false,
                         nightCaptureProgress = 0f,
                         nightCaptureStatusText = "",
                         lastCapturedUri = saveResult.uri,
@@ -2220,6 +2244,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cur.copy(
                         isCapturing = false,
                         isNightCapturing = false,
+                        isShutterSpinnerVisible = false,
                         nightCaptureProgress = 0f,
                         nightCaptureStatusText = "",
                         inFlightCapturesCount = remaining,
@@ -2234,6 +2259,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
+                            isShutterSpinnerVisible = false,
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
                             inFlightCapturesCount = remaining,
@@ -2267,6 +2293,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isCapturing = false,
+                    isShutterSpinnerVisible = false,
                     userMessage = "No valid capture resolution available on this sensor"
                 )
             }
@@ -2274,7 +2301,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Atomically reserve capture slot before unbind/Camera2 open to prevent double-tap races
-        _uiState.update { it.copy(isCapturing = true) }
+        _uiState.update { it.copy(isCapturing = true, isShutterSpinnerVisible = true) }
         triggerHapticFeedback()
 
         if (_uiState.value.isShutterSoundEnabled) {
@@ -2308,6 +2335,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isCapturing = if (clearCapturing) false else it.isCapturing,
+                        isShutterSpinnerVisible = if (clearCapturing) false else it.isShutterSpinnerVisible,
                         viewfinderRebindKey = it.viewfinderRebindKey + 1
                     )
                 }
@@ -2390,6 +2418,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                         cur.copy(
                             isCapturing = false,
+                            isShutterSpinnerVisible = false,
                             lastCapturedUri = mainUri,
                             inFlightCapturesCount = remaining,
                             isSavingMedia = remaining > 0
@@ -2411,6 +2440,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                         cur.copy(
                             isCapturing = false,
+                            isShutterSpinnerVisible = false,
                             inFlightCapturesCount = remaining,
                             isSavingMedia = remaining > 0,
                             userMessage = "Capture error: $errorMsg",
@@ -2429,32 +2459,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun capturePhoto(mediaCaptureManager: MediaCaptureManager) {
         val imageCapture = activeImageCapture
         if (imageCapture == null) {
-            _uiState.update { it.copy(isCapturing = false, userMessage = "Camera not ready yet") }
+            _uiState.update { it.copy(isCapturing = false, isShutterSpinnerVisible = false, userMessage = "Camera not ready yet") }
             return
         }
         if (_uiState.value.isCapturing || _uiState.value.isRecordingVideo) return
 
-        // Atomically reserve capture slot before dispatching async capture
-        _uiState.update { it.copy(isCapturing = true) }
+        val snapshot = _uiState.value
+        val targetAspectRatio = snapshot.aspectRatio
+        val fullScreenAspectRatio = snapshot.fullScreenAspectRatio
+        val currentFilter = snapshot.selectedFilter
+        val isFront = (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT)
+        val mirrorSelfie = snapshot.isSelfieMirrorEnabled
+        val watermarkConfig = snapshot.watermarkConfig
+        val isSaveLocation = snapshot.isSaveLocationEnabled
 
-        val targetAspectRatio = _uiState.value.aspectRatio
-        val fullScreenAspectRatio = _uiState.value.fullScreenAspectRatio
-        val currentFilter = _uiState.value.selectedFilter
-        val isFront = (_uiState.value.lensFacing == CameraSelector.LENS_FACING_FRONT)
-        val mirrorSelfie = _uiState.value.isSelfieMirrorEnabled
-        val watermarkConfig = _uiState.value.watermarkConfig
-        val isSaveLocation = _uiState.value.isSaveLocationEnabled
-
-        // Ensure ImageCapture carries latest hardware or Screen Flash mode before capture begins
-        syncImageCaptureFlashMode(imageCapture)
-        if (_uiState.value.cameraMode == CameraMode.PRO) {
-            applyProSettingsToPreview(immediate = true)
-        }
-
-        val isPortraitMode = _uiState.value.cameraMode == CameraMode.PORTRAIT
+        val isPortraitMode = snapshot.cameraMode == CameraMode.PORTRAIT
         val isOemBokeh = isPortraitMode && isOemBokehExtensionActive
-        val portraitBlur = _uiState.value.portraitBlurIntensity
-        val portraitFocus = _uiState.value.portraitFocusPointNormalized
+        val portraitBlur = snapshot.portraitBlurIntensity
+        val portraitFocus = snapshot.portraitFocusPointNormalized
         val portraitCap = if (isPortraitMode && !isOemBokeh) getActiveLensCapability(isFront) else null
         val hwDepthProvider: (() -> com.example.portrait.HardwareDepthFrame?)? =
             if (isPortraitMode && !isOemBokeh && portraitCap != null && portraitCap.isDepthOutputSupported && portraitCap.depth16Sizes.isNotEmpty()) {
@@ -2469,6 +2491,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
 
+        val isStandardFastMode = (snapshot.capturePriority == CapturePriority.LATENCY &&
+            snapshot.cameraMode != CameraMode.NIGHT &&
+            snapshot.photoResolution != PhotoResolution.ULTRA_RES &&
+            hwDepthProvider == null)
+        val showSpinnerForShot = !isStandardFastMode
+        val token = captureTokenCounter.incrementAndGet()
+
+        // Reserve capture slot briefly; Standard mode never shows a spinner wheel
+        _uiState.update {
+            it.copy(
+                isCapturing = true,
+                isShutterSpinnerVisible = showSpinnerForShot
+            )
+        }
+
+        // Ensure ImageCapture carries latest hardware or Screen Flash mode before capture begins
+        syncImageCaptureFlashMode(imageCapture)
+        if (snapshot.cameraMode == CameraMode.PRO) {
+            applyProSettingsToPreview(immediate = true)
+        }
+
         var captureStartedCounted = false
 
         mediaCaptureManager.capturePhoto(
@@ -2480,10 +2523,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             mirrorSelfie = mirrorSelfie,
             watermarkConfig = watermarkConfig,
             isSaveLocation = isSaveLocation,
-            activeFocalLengthMm = _uiState.value.activeFocalLengthMm,
+            activeFocalLengthMm = snapshot.activeFocalLengthMm,
             privateOriginalStorage = privateOriginalStorage,
-            retainCleanOriginal = _uiState.value.isPostCaptureWatermarkEditingEnabled,
-            watermarkCacheLimitBytes = _uiState.value.watermarkCacheLimit.limitBytes,
+            retainCleanOriginal = snapshot.isPostCaptureWatermarkEditingEnabled,
+            watermarkCacheLimitBytes = snapshot.watermarkCacheLimit.limitBytes,
             onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
             isPortraitMode = isPortraitMode,
             portraitBlurIntensity = portraitBlur,
@@ -2517,21 +2560,39 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isCapturing = true,
+                        isShutterSpinnerVisible = showSpinnerForShot,
                         inFlightCapturesCount = it.inFlightCapturesCount + 1,
                         isSavingMedia = true,
                         shutterFlashTrigger = System.currentTimeMillis()
                     )
+                }
+                if (isStandardFastMode) {
+                    standardUnlockJob?.cancel()
+                    standardUnlockJob = viewModelScope.launch {
+                        delay(120L)
+                        _uiState.update { cur ->
+                            if (captureTokenCounter.get() == token) {
+                                cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
+                            } else {
+                                cur
+                            }
+                        }
+                    }
                 }
             },
             onThumbnailPreviewReady = { previewBitmap ->
                 _instantThumbnailBitmap.value = previewBitmap
             },
             onShutterReady = {
-                // Asynchronous Capture Pipeline: Camera sensor & capture pipeline is ready for another capture!
-                _uiState.update {
-                    it.copy(
-                        isCapturing = false
-                    )
+                // Hi-Res / hardware exposure release: unlock shutter immediately upon frame acquisition before disk I/O
+                if (!isStandardFastMode || !captureStartedCounted) {
+                    _uiState.update { cur ->
+                        if (captureTokenCounter.get() == token) {
+                            cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
+                        } else {
+                            cur
+                        }
+                    }
                 }
             },
             onPhotoSaved = { uri, width, height, bytes ->
@@ -2556,11 +2617,32 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
+                val quickItem = MediaItem(
+                    id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                    uri = uri,
+                    isVideo = false,
+                    displayName = "StuDO_${System.currentTimeMillis()}.jpg",
+                    dateAdded = System.currentTimeMillis() / 1000L,
+                    mimeType = "image/jpeg",
+                    sizeBytes = bytes,
+                    width = actualSize.width,
+                    height = actualSize.height
+                )
+
                 _uiState.update { cur ->
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
+                    val canClearLock = captureTokenCounter.get() == token && standardUnlockJob?.isActive != true
+                    val updatedGallery = if (cur.galleryItems.any { it.uri == uri }) {
+                        cur.galleryItems
+                    } else {
+                        listOf(quickItem) + cur.galleryItems
+                    }
                     cur.copy(
-                        isCapturing = false,
+                        isCapturing = if (canClearLock) false else cur.isCapturing,
+                        isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
                         lastCapturedUri = uri,
+                        latestMediaItem = quickItem,
+                        galleryItems = updatedGallery,
                         inFlightCapturesCount = remaining,
                         isSavingMedia = remaining > 0,
                         portraitSidecarRevision = if (isPortraitMode) cur.portraitSidecarRevision + 1L else cur.portraitSidecarRevision
@@ -2571,10 +2653,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onError = { exc ->
                 dismissScreenFlash()
+                if (captureTokenCounter.get() == token) {
+                    standardUnlockJob?.cancel()
+                }
                 _uiState.update { cur ->
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
+                    val canClearLock = captureTokenCounter.get() == token
                     cur.copy(
-                        isCapturing = false,
+                        isCapturing = if (canClearLock) false else cur.isCapturing,
+                        isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
                         inFlightCapturesCount = remaining,
                         isSavingMedia = remaining > 0,
                         userMessage = "Capture failed: ${exc.localizedMessage ?: "Unknown error"}"
@@ -2593,7 +2680,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val imageCapture = activeImageCapture
         if (imageCapture == null) {
             onFinishedCallback(false)
-            _uiState.update { it.copy(isCapturing = false, userMessage = "Camera not ready yet") }
+            _uiState.update { it.copy(isCapturing = false, isShutterSpinnerVisible = false, userMessage = "Camera not ready yet") }
             return
         }
         val snapshot = _uiState.value
@@ -2658,6 +2745,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     cur.copy(
                         isCapturing = false,
+                        isShutterSpinnerVisible = false,
                         lastCapturedUri = uri,
                         inFlightCapturesCount = remaining,
                         isSavingMedia = remaining > 0
@@ -2673,6 +2761,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     cur.copy(
                         isCapturing = false,
+                        isShutterSpinnerVisible = false,
                         inFlightCapturesCount = remaining,
                         isSavingMedia = remaining > 0,
                         userMessage = if (!isBurstFrame) {
@@ -2738,15 +2827,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         galleryRefreshJob?.cancel()
         galleryRefreshJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(120)
+            delay(250)
             val allMedia = mediaCaptureManager.getAllMedia()
-            val resInfo = "${actualSize.width} × ${actualSize.height} (${String.format(java.util.Locale.US, "%.1f", actualMp)} MP)"
             val isDngOnly = _uiState.value.rawCaptureMode == RawCaptureMode.DNG_ONLY &&
                 _uiState.value.cameraMode != CameraMode.PORTRAIT
-            val msg = when {
-                isDngOnly -> "Captured RAW DNG ($resInfo)"
-                rawUri != null -> "Captured $resInfo + RAW DNG"
-                else -> "Captured $resInfo"
+            val rawMsg = if (isDngOnly || rawUri != null) {
+                val resInfo = "${actualSize.width} × ${actualSize.height} (${String.format(java.util.Locale.US, "%.1f", actualMp)} MP)"
+                if (isDngOnly) "Captured RAW DNG ($resInfo)" else "Captured $resInfo + RAW DNG"
+            } else {
+                null
             }
             val latestValidFallback = if (allMedia.isEmpty()) {
                 _uiState.value.latestMediaItem?.takeIf { item -> mediaCaptureManager.isMediaUriValid(item.uri) }
@@ -2762,7 +2851,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         galleryItems = allMedia,
                         latestMediaItem = allMedia.firstOrNull() ?: latestValidFallback,
                         lastCapturedUri = allMedia.firstOrNull()?.uri ?: latestValidFallback?.uri,
-                        userMessage = msg
+                        userMessage = rawMsg ?: it.userMessage
                     )
                 }
             }
@@ -4946,6 +5035,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isCameraReady = false,
                 isStreaming = false,
                 isCapturing = false,
+                isShutterSpinnerVisible = false,
                 userMessage = message
             )
         }

@@ -1303,6 +1303,7 @@ data class CameraUiState(
     val activeLensId: String? = null,
     val activeLensType: HardwareLensType = HardwareLensType.MAIN,
     val isCapturing: Boolean = false,
+    val isShutterSpinnerVisible: Boolean = false,
     val isSavingMedia: Boolean = false,
     val inFlightCapturesCount: Int = 0,
     val isRecordingVideo: Boolean = false,

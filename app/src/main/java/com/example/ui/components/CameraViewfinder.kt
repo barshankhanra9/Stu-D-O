@@ -715,7 +715,7 @@ fun CameraViewfinder(
             shutterAlpha.snapTo(0.85f)
             shutterAlpha.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 140)
+                animationSpec = tween(durationMillis = 120)
             )
         }
     }
@@ -2122,6 +2122,7 @@ fun CameraViewfinder(
                         selector = selector,
                         capturePriority = targetBindingRequest.core.capturePriority,
                         isSportsMode = targetBindingRequest.core.isSportsMode,
+                        isNightMode = targetBindingRequest.core.isNightMode,
                         isHdrEnabled = snapshotState.isHdrEnabled,
                         initialFlashMode = initialFlashMode
                     )
@@ -2138,6 +2139,15 @@ fun CameraViewfinder(
                             }
                         }
                         .setFlashMode(initialFlashMode)
+
+                    val allowedResolutionMode = if (
+                        captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG ||
+                        captureMode == ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                    ) {
+                        androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION
+                    } else {
+                        androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
+                    }
 
                     if (targetSize != null) {
                         val is16_9Capture = targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_16_9 ||
@@ -2158,7 +2168,7 @@ fun CameraViewfinder(
                             androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         }
                         val resolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-                            .setAllowedResolutionMode(androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                            .setAllowedResolutionMode(allowedResolutionMode)
                             .setResolutionStrategy(
                                 androidx.camera.core.resolutionselector.ResolutionStrategy(
                                     effectiveTargetSize,
@@ -2190,19 +2200,35 @@ fun CameraViewfinder(
                             var oemBoundCamera: androidx.camera.core.Camera? = null
                             if (capability.strategy == PortraitPreviewStrategy.NATIVE_OEM_BOKEH) {
                                 try {
-                                    // Extensions must bind Preview + ImageCapture only (never ImageAnalysis)
+                                    // Extensions do not support CAPTURE_MODE_ZERO_SHUTTER_LAG and must bind Preview + ImageCapture only
                                     val oemPreview = Preview.Builder()
                                         .setResolutionSelector(defaultAspectResolutionSelector)
                                         .setTargetRotation(displayRotation)
                                         .build()
+                                    val oemImageCapture = if (captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+                                        ImageCapture.Builder()
+                                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                            .setJpegQuality(jpegQuality)
+                                            .setTargetRotation(displayRotation)
+                                            .apply {
+                                                if (screenFlashImpl != null) {
+                                                    setScreenFlash(screenFlashImpl)
+                                                }
+                                            }
+                                            .setFlashMode(initialFlashMode)
+                                            .setResolutionSelector(defaultAspectResolutionSelector)
+                                            .build()
+                                    } else {
+                                        imageCapture
+                                    }
                                     val oemCamera = cameraProvider.bindToLifecycle(
                                         lifecycleOwner,
                                         capability.effectiveSelector,
                                         oemPreview,
-                                        imageCapture
+                                        oemImageCapture
                                     )
                                     attachBoundPreview(oemPreview)
-                                    session.boundImageCapture = imageCapture
+                                    session.boundImageCapture = oemImageCapture
                                     latestOnPortraitOemExtensionChanged(true)
                                     oemBoundCamera = oemCamera
                                 } catch (extErr: Throwable) {
@@ -2885,30 +2911,51 @@ private fun buildTargetCameraSelector(
 }
 
 @androidx.annotation.OptIn(androidx.camera.core.ExperimentalZeroShutterLag::class)
+internal fun computeStillCaptureMode(
+    capturePriority: CapturePriority?,
+    isSportsMode: Boolean,
+    isNightMode: Boolean = false,
+    isHdrEnabled: Boolean,
+    isFlashOff: Boolean,
+    isZslSupported: Boolean
+): Int {
+    if (isNightMode) {
+        return ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+    }
+    if (!isSportsMode && capturePriority != CapturePriority.LATENCY) {
+        return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+    }
+    val canUseZsl = isZslSupported && isFlashOff && (isSportsMode || !isHdrEnabled)
+    return if (canUseZsl) {
+        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+    } else {
+        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+    }
+}
+
 private fun resolveStillCaptureMode(
     cameraProvider: ProcessCameraProvider,
     selector: CameraSelector,
     capturePriority: CapturePriority?,
     isSportsMode: Boolean,
+    isNightMode: Boolean = false,
     isHdrEnabled: Boolean,
     initialFlashMode: Int
 ): Int {
     val isFlashOff = initialFlashMode == ImageCapture.FLASH_MODE_OFF
-    val wantsZeroLag = isSportsMode ||
-        (capturePriority == CapturePriority.LATENCY && !isHdrEnabled && isFlashOff)
-    if (!wantsZeroLag) {
-        return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-    }
     val isZslSupported = try {
         cameraProvider.getCameraInfo(selector).isZslSupported
     } catch (_: Throwable) {
         false
     }
-    return if (isZslSupported && isFlashOff) {
-        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-    } else {
-        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-    }
+    return computeStillCaptureMode(
+        capturePriority = capturePriority,
+        isSportsMode = isSportsMode,
+        isNightMode = isNightMode,
+        isHdrEnabled = isHdrEnabled,
+        isFlashOff = isFlashOff,
+        isZslSupported = isZslSupported
+    )
 }
 
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)

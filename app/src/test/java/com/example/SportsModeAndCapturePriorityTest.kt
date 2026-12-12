@@ -226,4 +226,102 @@ class SportsModeAndCapturePriorityTest {
         assertEquals(1_250_000L, clamped.exposureTimeNs)
         assertTrue(clamped.iso in 100..1600)
     }
+
+    @Test
+    fun `computeStillCaptureMode selects ZERO_SHUTTER_LAG in Standard mode with Flash OFF and ZSL support`() {
+        // Standard mode + Flash OFF + ZSL supported -> CAPTURE_MODE_ZERO_SHUTTER_LAG
+        assertEquals(
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG,
+            com.example.ui.components.computeStillCaptureMode(
+                capturePriority = CapturePriority.LATENCY,
+                isSportsMode = false,
+                isNightMode = false,
+                isHdrEnabled = false,
+                isFlashOff = true,
+                isZslSupported = true
+            )
+        )
+        // Standard mode + Flash ON -> falls back to CAPTURE_MODE_MINIMIZE_LATENCY
+        assertEquals(
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
+            com.example.ui.components.computeStillCaptureMode(
+                capturePriority = CapturePriority.LATENCY,
+                isSportsMode = false,
+                isNightMode = false,
+                isHdrEnabled = false,
+                isFlashOff = false,
+                isZslSupported = true
+            )
+        )
+        // Night mode -> never uses ZSL
+        assertEquals(
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
+            com.example.ui.components.computeStillCaptureMode(
+                capturePriority = CapturePriority.LATENCY,
+                isSportsMode = false,
+                isNightMode = true,
+                isHdrEnabled = false,
+                isFlashOff = true,
+                isZslSupported = true
+            )
+        )
+        // Hi-Res mode -> CAPTURE_MODE_MAXIMIZE_QUALITY
+        assertEquals(
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY,
+            com.example.ui.components.computeStillCaptureMode(
+                capturePriority = CapturePriority.QUALITY,
+                isSportsMode = false,
+                isNightMode = false,
+                isHdrEnabled = false,
+                isFlashOff = true,
+                isZslSupported = true
+            )
+        )
+    }
+
+    @Test
+    fun `Standard mode keeps shutter spinner hidden while saving and allows rapid-fire taps`() {
+        var clickCount = 0
+        var state by mutableStateOf(
+            CameraUiState(
+                cameraMode = CameraMode.PHOTO,
+                capturePriority = CapturePriority.LATENCY,
+                isCapturing = true,
+                isShutterSpinnerVisible = false,
+                isSavingMedia = true,
+                inFlightCapturesCount = 2
+            )
+        )
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 390.dp, height = 840.dp)) {
+                CameraBottomBar(
+                    uiState = state,
+                    onCaptureClick = {
+                        clickCount++
+                        state = state.copy(isCapturing = true, isShutterSpinnerVisible = false)
+                    },
+                    onModeSelect = {},
+                    onToggleLens = {},
+                    onZoomChange = {},
+                    onThumbnailClick = {},
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Unlocking after the 120ms pulse allows immediate consecutive taps even while background saves are still in-flight
+        state = state.copy(isCapturing = false, isShutterSpinnerVisible = false, isSavingMedia = true, inFlightCapturesCount = 2)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, clickCount)
+
+        state = state.copy(isCapturing = false, isShutterSpinnerVisible = false, isSavingMedia = true, inFlightCapturesCount = 3)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, clickCount)
+    }
 }
