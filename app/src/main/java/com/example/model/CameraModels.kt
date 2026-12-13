@@ -1363,6 +1363,9 @@ data class CameraUiState(
     // Persistent Pro Settings
     val photoResolution: PhotoResolution = PhotoResolution.MAX,
     val targetCaptureSize: android.util.Size? = null,
+    val hardwareBindAspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
+    val effectiveOutputSize: android.util.Size? = null,
+    val effectiveOutputMegapixels: Double = 0.0,
     val actualConfiguredResolution: android.util.Size? = null,
     val availableResolutionOptions: List<DynamicResolutionOption> = emptyList(),
     val activeResolutionOption: DynamicResolutionOption? = null,
@@ -1555,6 +1558,51 @@ data class CameraUiState(
 
     val isProZebraOverlayVisible: Boolean
         get() = cameraMode == CameraMode.PRO && isZebraStripesEnabled
+
+    val formattedEffectiveMegapixels: String
+        get() {
+            val mp = effectiveOutputMegapixels.takeIf { it > 0.0 }
+                ?: effectiveOutputSize?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                    (it.width.toDouble() * it.height.toDouble()) / 1_000_000.0
+                }
+                ?: targetCaptureSize?.takeIf { it.width > 0 && it.height > 0 }?.let { raw ->
+                    val rect = com.example.util.AspectRatioCropUtil.computeCenterCropRect(
+                        width = raw.width,
+                        height = raw.height,
+                        aspectRatio = aspectRatio,
+                        fullScreenAspectRatio = fullScreenAspectRatio
+                    )
+                    if (rect != null) {
+                        (rect.width().toDouble() * rect.height().toDouble()) / 1_000_000.0
+                    } else {
+                        (raw.width.toDouble() * raw.height.toDouble()) / 1_000_000.0
+                    }
+                }
+                ?: when {
+                    photoResolution == PhotoResolution.ULTRA_RES && isUhrSupportedOnCurrentLens && uhrMegapixels > 0.0 -> uhrMegapixels
+                    photoResolution == PhotoResolution.STANDARD_8MP -> when (aspectRatio) {
+                        CaptureAspectRatio.RATIO_16_9 -> 2.1
+                        CaptureAspectRatio.RATIO_FULL -> 1.8
+                        else -> 2.4
+                    }
+                    else -> when (aspectRatio) {
+                        CaptureAspectRatio.RATIO_4_3 -> if (photoResolution == PhotoResolution.HIGH_12MP) 9.4 else 12.5
+                        CaptureAspectRatio.RATIO_16_9 -> if (photoResolution == PhotoResolution.HIGH_12MP) 8.3 else 9.4
+                        CaptureAspectRatio.RATIO_1_1 -> 9.4
+                        CaptureAspectRatio.RATIO_FULL -> {
+                            val fsRatio = fullScreenAspectRatio.takeIf { it.isFinite() && it > 0f } ?: (9f / 20f)
+                            val normalized = if (fsRatio > 1f) 1f / fsRatio else fsRatio
+                            val h = (4080.0 * normalized.coerceIn(0.25f, 1f)).coerceAtMost(3072.0)
+                            (4080.0 * h) / 1_000_000.0
+                        }
+                    }
+                }
+            return if (mp >= 20.0) {
+                "${kotlin.math.round(mp).toInt()}MP"
+            } else {
+                String.format(java.util.Locale.US, "%.1fMP", mp)
+            }
+        }
 }
 
 enum class OemEnhancementMode(val displayName: String, val shortLabel: String, val description: String) {

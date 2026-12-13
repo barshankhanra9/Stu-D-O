@@ -147,12 +147,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var mediaStoreObserver: android.database.ContentObserver? = null
     private var screenFlashTimeoutJob: Job? = null
     private var nightCaptureJob: Job? = null
-    private var standardUnlockJob: Job? = null
     private val captureTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
     private var mediaSound: MediaActionSound? = null
     private var developerTapCount = 0
     private var frameSnapshotProvider: (() -> android.graphics.Bitmap?)? = null
+    private var quickThumbnailProvider: (() -> android.graphics.Bitmap?)? = null
 
     private val modeControllerHost = object : com.example.mode.ModeControllerHost {
         override val appContext: Context
@@ -275,6 +275,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             this@CameraViewModel.triggerClockTickHaptic()
         }
 
+        override fun triggerHeavyClickHaptic() {
+            this@CameraViewModel.triggerHeavyClickHaptic()
+        }
+
         override fun playShutterSound() {
             if (_uiState.value.isShutterSoundEnabled) {
                 try {
@@ -315,6 +319,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setFrameSnapshotProvider(provider: (() -> android.graphics.Bitmap?)?) {
         frameSnapshotProvider = provider
+    }
+
+    fun setQuickThumbnailProvider(provider: (() -> android.graphics.Bitmap?)?) {
+        quickThumbnailProvider = provider
+    }
+
+    private fun pushInstantCapturePreview() {
+        val snap = try {
+            quickThumbnailProvider?.invoke()
+        } catch (_: Throwable) {
+            null
+        }
+        if (snap != null && !snap.isRecycled) {
+            _instantThumbnailBitmap.value = snap
+        }
     }
 
     init {
@@ -736,8 +755,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val options = cap.getDynamicResolutionOptions()
                 val currentPref = _uiState.value.photoResolution
                 val activeOpt = options.firstOrNull { it.resolution == currentPref } ?: options.firstOrNull()
+                val currentAspect = _uiState.value.aspectRatio
+                val currentFullAspect = _uiState.value.fullScreenAspectRatio
+                val plan = cap.resolveCaptureResolution(
+                    resolutionTier = currentPref,
+                    aspectRatio = currentAspect,
+                    fullScreenAspectRatio = currentFullAspect
+                )
                 val genuineMax = cap.highestGenuineJpegSize.takeIf { it.width > 0 && it.height > 0 }
-                val targetSize = activeOpt?.size ?: genuineMax ?: cap.recommendedUhrSize ?: cap.standardJpegSizes.firstOrNull()
+                val targetSize = plan.bindSize.takeIf { it.width > 0 && it.height > 0 }
+                    ?: activeOpt?.size ?: genuineMax ?: cap.recommendedUhrSize ?: cap.standardJpegSizes.firstOrNull()
                 val standardResText = if (genuineMax != null) {
                     "${genuineMax.width} × ${genuineMax.height} (${String.format(java.util.Locale.US, "%.1f", cap.maxGenuineJpegMegapixels)} MP)"
                 } else ""
@@ -835,6 +862,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         availableResolutionOptions = options,
                         activeResolutionOption = activeOpt,
                         targetCaptureSize = targetSize,
+                        hardwareBindAspectRatio = plan.bindAspectRatio,
+                        effectiveOutputSize = plan.expectedOutputSize,
+                        effectiveOutputMegapixels = plan.expectedOutputMegapixels,
                         supportedVideoQualities = effectiveSupportedQualities,
                         supportedVideoFps = effectiveSupportedFps,
                         supportedFpsPerQuality = cap.supportedFpsPerQuality,
@@ -888,6 +918,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         availableResolutionOptions = emptyList(),
                         activeResolutionOption = null,
                         targetCaptureSize = null,
+                        hardwareBindAspectRatio = if (it.aspectRatio == CaptureAspectRatio.RATIO_16_9) {
+                            CaptureAspectRatio.RATIO_16_9
+                        } else {
+                            CaptureAspectRatio.RATIO_4_3
+                        },
+                        effectiveOutputSize = null,
+                        effectiveOutputMegapixels = 0.0,
                         activeFocalLengthMm = effectiveFocalMm,
                         activeFocalLengthText = effectiveFocalText,
                         isPortraitHardwareDepthSupported = false,
@@ -940,18 +977,74 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isStreaming = isStreaming) }
     }
 
+    private fun resolveFallbackPlanWithoutCapability(state: CameraUiState): com.example.data.ResolvedCapturePlan? {
+        val currentTarget = state.targetCaptureSize?.takeIf { it.width > 0 && it.height > 0 }
+            ?: state.standardMaxResolutionSize?.takeIf { it.width > 0 && it.height > 0 }
+            ?: return null
+        return com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = listOf(currentTarget),
+            resolutionTier = state.photoResolution,
+            aspectRatio = state.aspectRatio,
+            fullScreenAspectRatio = state.fullScreenAspectRatio
+        )
+    }
+
     fun onFullScreenAspectRatioChanged(aspectRatio: Float) {
         if (aspectRatio.isFinite() && aspectRatio > 0f &&
             abs(_uiState.value.fullScreenAspectRatio - aspectRatio) > 0.005f
         ) {
-            _uiState.update { it.copy(fullScreenAspectRatio = aspectRatio) }
+            _uiState.update { cur ->
+                val updated = cur.copy(fullScreenAspectRatio = aspectRatio)
+                if (cur.aspectRatio == CaptureAspectRatio.RATIO_FULL) {
+                    val isFront = (cur.lensFacing == CameraSelector.LENS_FACING_FRONT)
+                    val cap = getActiveLensCapability(isFront)
+                    val plan = cap?.resolveCaptureResolution(cur.photoResolution, cur.aspectRatio, aspectRatio)
+                        ?: resolveFallbackPlanWithoutCapability(updated)
+                    if (plan != null) {
+                        updated.copy(
+                            targetCaptureSize = plan.bindSize,
+                            hardwareBindAspectRatio = plan.bindAspectRatio,
+                            effectiveOutputSize = plan.expectedOutputSize,
+                            effectiveOutputMegapixels = plan.expectedOutputMegapixels
+                        )
+                    } else {
+                        updated
+                    }
+                } else {
+                    updated
+                }
+            }
         }
     }
 
     fun setAspectRatio(ratio: CaptureAspectRatio) {
         if (_uiState.value.aspectRatio != ratio) {
             preferencesRepo.saveAspectRatio(ratio)
-            _uiState.update { it.copy(aspectRatio = ratio, isCameraReady = false) }
+            _uiState.update { cur ->
+                val isFront = (cur.lensFacing == CameraSelector.LENS_FACING_FRONT)
+                val cap = getActiveLensCapability(isFront)
+                val draft = cur.copy(aspectRatio = ratio, isCameraReady = false)
+                val plan = cap?.resolveCaptureResolution(cur.photoResolution, ratio, cur.fullScreenAspectRatio)
+                    ?: resolveFallbackPlanWithoutCapability(draft)
+                if (plan != null) {
+                    draft.copy(
+                        targetCaptureSize = plan.bindSize,
+                        hardwareBindAspectRatio = plan.bindAspectRatio,
+                        effectiveOutputSize = plan.expectedOutputSize,
+                        effectiveOutputMegapixels = plan.expectedOutputMegapixels
+                    )
+                } else {
+                    draft.copy(
+                        hardwareBindAspectRatio = if (ratio == CaptureAspectRatio.RATIO_FULL || ratio == CaptureAspectRatio.RATIO_1_1) {
+                            CaptureAspectRatio.RATIO_4_3
+                        } else {
+                            ratio
+                        },
+                        effectiveOutputSize = null,
+                        effectiveOutputMegapixels = 0.0
+                    )
+                }
+            }
         }
     }
 
@@ -2046,7 +2139,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
                 onCaptureStarted = {
                     captureStartedCounted = true
-                    triggerClockTickHaptic()
+                    pushInstantCapturePreview()
+                    triggerHeavyClickHaptic()
                     if (_uiState.value.isShutterSoundEnabled) {
                         try {
                             if (mediaSound == null) mediaSound = MediaActionSound()
@@ -2062,7 +2156,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 },
                 onThumbnailPreviewReady = { previewBitmap ->
-                    _instantThumbnailBitmap.value = previewBitmap
+                    if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
+                        _instantThumbnailBitmap.value = previewBitmap
+                    }
                 },
                 onShutterReady = {
                     nightCaptureJob?.cancel()
@@ -2377,6 +2473,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
                 onCaptureStarted = {
                     captureStartedCounted = true
+                    pushInstantCapturePreview()
+                    triggerHeavyClickHaptic()
+                    if (_uiState.value.isShutterSoundEnabled) {
+                        try {
+                            if (mediaSound == null) mediaSound = MediaActionSound()
+                            mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                        } catch (_: Exception) {}
+                    }
                     _uiState.update {
                         it.copy(
                             isCapturing = true,
@@ -2549,43 +2653,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onCaptureStarted = {
                 captureStartedCounted = true
-                // Trigger shutter flash animation, CLOCK_TICK haptic feedback, and shutter sound immediately on capture start
-                triggerClockTickHaptic()
+                // Instant (<16ms) visual feedback: push preview snapshot, mechanical shutter haptic, sound & non-blocking shutter unlock
+                pushInstantCapturePreview()
+                triggerHeavyClickHaptic()
                 if (_uiState.value.isShutterSoundEnabled) {
                     try {
                         if (mediaSound == null) mediaSound = MediaActionSound()
                         mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
                     } catch (_: Exception) {}
                 }
+                val unlockImmediately = (hwDepthProvider == null)
                 _uiState.update {
                     it.copy(
-                        isCapturing = true,
-                        isShutterSpinnerVisible = showSpinnerForShot,
+                        isCapturing = if (unlockImmediately) false else true,
+                        isShutterSpinnerVisible = if (unlockImmediately) false else showSpinnerForShot,
                         inFlightCapturesCount = it.inFlightCapturesCount + 1,
                         isSavingMedia = true,
                         shutterFlashTrigger = System.currentTimeMillis()
                     )
                 }
-                if (isStandardFastMode) {
-                    standardUnlockJob?.cancel()
-                    standardUnlockJob = viewModelScope.launch {
-                        delay(120L)
-                        _uiState.update { cur ->
-                            if (captureTokenCounter.get() == token) {
-                                cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
-                            } else {
-                                cur
-                            }
-                        }
-                    }
-                }
             },
             onThumbnailPreviewReady = { previewBitmap ->
-                _instantThumbnailBitmap.value = previewBitmap
+                if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
+                    _instantThumbnailBitmap.value = previewBitmap
+                }
             },
             onShutterReady = {
-                // Hi-Res / hardware exposure release: unlock shutter immediately upon frame acquisition before disk I/O
-                if (!isStandardFastMode || !captureStartedCounted) {
+                if (hwDepthProvider != null || !captureStartedCounted) {
                     _uiState.update { cur ->
                         if (captureTokenCounter.get() == token) {
                             cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
@@ -2631,7 +2725,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 _uiState.update { cur ->
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
-                    val canClearLock = captureTokenCounter.get() == token && standardUnlockJob?.isActive != true
+                    val canClearLock = captureTokenCounter.get() == token
                     val updatedGallery = if (cur.galleryItems.any { it.uri == uri }) {
                         cur.galleryItems
                     } else {
@@ -2653,9 +2747,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onError = { exc ->
                 dismissScreenFlash()
-                if (captureTokenCounter.get() == token) {
-                    standardUnlockJob?.cancel()
-                }
                 _uiState.update { cur ->
                     val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     val canClearLock = captureTokenCounter.get() == token
@@ -2704,6 +2795,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
             onCaptureStarted = {
                 captureStartedCounted = true
+                pushInstantCapturePreview()
                 onStartedCallback()
                 _uiState.update {
                     it.copy(
@@ -2714,7 +2806,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             },
             onThumbnailPreviewReady = { previewBitmap ->
-                _instantThumbnailBitmap.value = previewBitmap
+                if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
+                    _instantThumbnailBitmap.value = previewBitmap
+                }
             },
             onShutterReady = {
                 // Unlock next burst frame as soon as hardware buffer is extracted from ImageCapture
@@ -3767,14 +3861,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // Photo Pro Settings
     fun setPhotoResolution(resolution: PhotoResolution) {
         preferencesRepo.savePhotoResolution(resolution)
-        val activeOpt = _uiState.value.availableResolutionOptions.firstOrNull { it.resolution == resolution }
-        val targetSize = activeOpt?.size ?: _uiState.value.targetCaptureSize
-        _uiState.update {
-            it.copy(
-                photoResolution = resolution,
-                activeResolutionOption = activeOpt,
+        _uiState.update { cur ->
+            val isFront = (cur.lensFacing == CameraSelector.LENS_FACING_FRONT)
+            val cap = getActiveLensCapability(isFront)
+            val activeOpt = cur.availableResolutionOptions.firstOrNull { it.resolution == resolution }
+            val draft = cur.copy(photoResolution = resolution, activeResolutionOption = activeOpt)
+            val plan = cap?.resolveCaptureResolution(resolution, cur.aspectRatio, cur.fullScreenAspectRatio)
+                ?: resolveFallbackPlanWithoutCapability(draft)
+            val targetSize = plan?.bindSize ?: activeOpt?.size ?: cur.targetCaptureSize
+            draft.copy(
                 targetCaptureSize = targetSize,
-                viewfinderRebindKey = if (it.cameraMode != CameraMode.VIDEO) it.viewfinderRebindKey + 1 else it.viewfinderRebindKey
+                hardwareBindAspectRatio = plan?.bindAspectRatio ?: cur.hardwareBindAspectRatio,
+                effectiveOutputSize = plan?.expectedOutputSize,
+                effectiveOutputMegapixels = plan?.expectedOutputMegapixels ?: 0.0,
+                viewfinderRebindKey = if (cur.cameraMode != CameraMode.VIDEO) cur.viewfinderRebindKey + 1 else cur.viewfinderRebindKey
             )
         }
     }
@@ -4555,6 +4655,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } catch (_: Throwable) {}
     }
 
+    fun triggerHeavyClickHaptic() {
+        if (!_uiState.value.isHapticFeedbackEnabled) return
+        try {
+            val app = getApplication<Application>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vibratorManager = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vibratorManager?.defaultVibrator?.vibrate(
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(35)
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
     fun triggerHapticFeedback() {
         if (!_uiState.value.isHapticFeedbackEnabled) return
         try {
@@ -5210,6 +5334,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         frameSnapshotProvider = null
+        quickThumbnailProvider = null
         modeRegistry.dualPhotoController.releaseDualSessionImmediate()
         modeRegistry.releaseAll()
         dismissScreenFlash()

@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -30,6 +31,7 @@ import com.example.ui.components.MoreModeLiquidGlassDrawer
 import com.example.ui.components.SettingsInfoTopic
 import com.example.ui.components.SportsHudOverlay
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -228,10 +230,10 @@ class SportsModeAndCapturePriorityTest {
     }
 
     @Test
-    fun `computeStillCaptureMode selects ZERO_SHUTTER_LAG in Standard mode with Flash OFF and ZSL support`() {
-        // Standard mode + Flash OFF + ZSL supported -> CAPTURE_MODE_ZERO_SHUTTER_LAG
+    fun `computeStillCaptureMode never selects ZERO_SHUTTER_LAG and pairs MINIMIZE_LATENCY with QUALITY modes`() {
+        // Standard mode + Flash OFF + ZSL supported -> CAPTURE_MODE_MINIMIZE_LATENCY (never ZSL)
         assertEquals(
-            androidx.camera.core.ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG,
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
             com.example.ui.components.computeStillCaptureMode(
                 capturePriority = CapturePriority.LATENCY,
                 isSportsMode = false,
@@ -241,7 +243,7 @@ class SportsModeAndCapturePriorityTest {
                 isZslSupported = true
             )
         )
-        // Standard mode + Flash ON -> falls back to CAPTURE_MODE_MINIMIZE_LATENCY
+        // Standard mode + Flash ON -> CAPTURE_MODE_MINIMIZE_LATENCY
         assertEquals(
             androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
             com.example.ui.components.computeStillCaptureMode(
@@ -253,7 +255,19 @@ class SportsModeAndCapturePriorityTest {
                 isZslSupported = true
             )
         )
-        // Night mode -> never uses ZSL
+        // Sports mode -> CAPTURE_MODE_MINIMIZE_LATENCY (never ZSL)
+        assertEquals(
+            androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
+            com.example.ui.components.computeStillCaptureMode(
+                capturePriority = CapturePriority.LATENCY,
+                isSportsMode = true,
+                isNightMode = false,
+                isHdrEnabled = false,
+                isFlashOff = true,
+                isZslSupported = true
+            )
+        )
+        // Night mode -> CAPTURE_MODE_MINIMIZE_LATENCY
         assertEquals(
             androidx.camera.core.ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,
             com.example.ui.components.computeStillCaptureMode(
@@ -265,7 +279,7 @@ class SportsModeAndCapturePriorityTest {
                 isZslSupported = true
             )
         )
-        // Hi-Res mode -> CAPTURE_MODE_MAXIMIZE_QUALITY
+        // Hi-Res Detail mode -> CAPTURE_MODE_MAXIMIZE_QUALITY
         assertEquals(
             androidx.camera.core.ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY,
             com.example.ui.components.computeStillCaptureMode(
@@ -311,7 +325,7 @@ class SportsModeAndCapturePriorityTest {
         }
         composeTestRule.waitForIdle()
 
-        // Unlocking after the 120ms pulse allows immediate consecutive taps even while background saves are still in-flight
+        // Non-blocking unlock allows immediate consecutive taps while background saves are in-flight
         state = state.copy(isCapturing = false, isShutterSpinnerVisible = false, isSavingMedia = true, inFlightCapturesCount = 2)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
@@ -323,5 +337,127 @@ class SportsModeAndCapturePriorityTest {
         composeTestRule.onNodeWithTag("camera_shutter_button").performClick()
         composeTestRule.waitForIdle()
         assertEquals(2, clickCount)
+    }
+
+    @Test
+    fun `resolveCaptureResolutionPlan dynamically selects full sensor sizes across 4_3 16_9 1_1 and FULL without 1080p drop`() {
+        val sensorJpegSizes = listOf(
+            android.util.Size(4080, 3072), // 12.5MP 4:3
+            android.util.Size(4080, 2296), // 9.4MP 16:9
+            android.util.Size(3840, 2160), // 8.3MP 16:9
+            android.util.Size(3072, 3072), // 9.4MP 1:1
+            android.util.Size(3264, 2448), // 8.0MP 4:3
+            android.util.Size(2048, 1536), // 3.1MP 4:3
+            android.util.Size(1920, 1080)  // 2.1MP 16:9
+        )
+
+        // 4:3 MAX -> 4080x3072 (12.5MP), zero crop
+        val plan43 = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.MAX,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3
+        )
+        assertEquals(android.util.Size(4080, 3072), plan43.bindSize)
+        assertEquals(com.example.model.CaptureAspectRatio.RATIO_4_3, plan43.bindAspectRatio)
+        assertFalse(plan43.needsCrop)
+
+        // 16:9 MAX -> 4080x2296 (9.4MP), NEVER 1080p
+        val plan169Max = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.MAX,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9
+        )
+        assertEquals(android.util.Size(4080, 2296), plan169Max.bindSize)
+        assertEquals(com.example.model.CaptureAspectRatio.RATIO_16_9, plan169Max.bindAspectRatio)
+        assertFalse(plan169Max.needsCrop)
+
+        // 16:9 HIGH -> 3840x2160 (8.3MP), NEVER 1080p
+        val plan169High = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.HIGH_12MP,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9
+        )
+        assertEquals(android.util.Size(3840, 2160), plan169High.bindSize)
+        assertTrue(plan169High.expectedOutputMegapixels > 8.0)
+
+        // 16:9 STANDARD -> 1920x1080 allowed only on lowest tier
+        val plan169Std = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.STANDARD_8MP,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9
+        )
+        assertEquals(android.util.Size(1920, 1080), plan169Std.bindSize)
+
+        // 1:1 MAX -> 3072x3072 (9.4MP) when hardware supports high-res 1:1
+        val plan11 = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.MAX,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_1_1
+        )
+        assertEquals(android.util.Size(3072, 3072), plan11.bindSize)
+        assertEquals(com.example.model.CaptureAspectRatio.RATIO_1_1, plan11.bindAspectRatio)
+        assertFalse(plan11.needsCrop)
+
+        // FULL MAX (20:9 screen = 9f/20f) -> binds 4:3 max (4080x3072) and crops cleanly to 4080x1836 (~7.5MP)
+        val planFull = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = sensorJpegSizes,
+            resolutionTier = com.example.model.PhotoResolution.MAX,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_FULL,
+            fullScreenAspectRatio = 9f / 20f
+        )
+        assertEquals(android.util.Size(4080, 3072), planFull.bindSize)
+        assertEquals(com.example.model.CaptureAspectRatio.RATIO_4_3, planFull.bindAspectRatio)
+        assertEquals(android.util.Size(4080, 1836), planFull.expectedOutputSize)
+        assertTrue(planFull.needsCrop)
+        assertEquals(7.5, planFull.expectedOutputMegapixels, 0.1)
+
+        // HAL fallback when no >3.5MP 16:9 stream exists: binds 4:3 max and crops to 4080x2295 (~9.4MP)
+        val fallback169 = com.example.data.resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = listOf(
+                android.util.Size(4080, 3072),
+                android.util.Size(1920, 1080)
+            ),
+            resolutionTier = com.example.model.PhotoResolution.MAX,
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9
+        )
+        assertEquals(android.util.Size(4080, 3072), fallback169.bindSize)
+        assertEquals(com.example.model.CaptureAspectRatio.RATIO_4_3, fallback169.bindAspectRatio)
+        assertEquals(android.util.Size(4080, 2295), fallback169.expectedOutputSize)
+        assertTrue(fallback169.needsCrop)
+    }
+
+    @Test
+    fun `ViewfinderOpticalSpecEngraving updates live MP readout across 4_3 16_9 1_1 and FULL`() {
+        var state by mutableStateOf(
+            CameraUiState(
+                aspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                effectiveOutputSize = android.util.Size(4080, 3072),
+                effectiveOutputMegapixels = 12.53376
+            )
+        )
+
+        composeTestRule.setContent {
+            com.example.ui.components.ViewfinderOpticalSpecEngraving(uiState = state)
+        }
+        composeTestRule.onNodeWithTag("viewfinder_resolution_engraving", useUnmergedTree = true)
+            .assertTextEquals("12.5MP")
+
+        state = state.copy(
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9,
+            effectiveOutputSize = android.util.Size(4080, 2296),
+            effectiveOutputMegapixels = 9.36768
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewfinder_resolution_engraving", useUnmergedTree = true)
+            .assertTextEquals("9.4MP")
+
+        state = state.copy(
+            aspectRatio = com.example.model.CaptureAspectRatio.RATIO_FULL,
+            effectiveOutputSize = android.util.Size(4080, 1836),
+            effectiveOutputMegapixels = 7.49088
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("viewfinder_resolution_engraving", useUnmergedTree = true)
+            .assertTextEquals("7.5MP")
     }
 }

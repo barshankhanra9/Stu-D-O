@@ -136,21 +136,62 @@ fun CameraBottomBar(
     val coroutineScope = rememberCoroutineScope()
     var isPressed by remember { mutableStateOf(false) }
 
-    val shutterScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
-        label = "shutter_press_scale"
+    // Press Down: smoothly compress inner shutter circle (0.88f, stiffness=600f); Release/Fire: bounce back (dampingRatio=0.65f)
+    val innerShutterScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.88f else 1.0f,
+        animationSpec = if (isPressed) {
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 600f)
+        } else {
+            spring(dampingRatio = 0.65f, stiffness = 480f)
+        },
+        label = "shutter_inner_press_scale"
+    )
+    // Press Down: illuminate outer metallic bezel ring with subtle Champagne Gold (#E2B144) rim glow
+    val pressRimGlowAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isPressed) 90 else 150, easing = FastOutSlowInEasing),
+        label = "shutter_press_rim_glow"
     )
     val shutterRingPulse = remember { Animatable(0f) }
+    val shutterSweepProgress = remember { Animatable(0f) }
+    val thumbPopScale = remember { Animatable(1f) }
+    val thumbRimFlashAlpha = remember { Animatable(0f) }
     val latestIsVideoBasedMode by androidx.compose.runtime.rememberUpdatedState(uiState.isVideoSessionMode)
     LaunchedEffect(uiState.shutterFlashTrigger) {
         if (uiState.shutterFlashTrigger > 0L) {
             shutterRingPulse.snapTo(0f)
-            val pulseMs = if (latestIsVideoBasedMode) 360 else 120
-            shutterRingPulse.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
-            )
+            shutterSweepProgress.snapTo(0f)
+            thumbPopScale.snapTo(0.82f)
+            thumbRimFlashAlpha.snapTo(1f)
+            launch {
+                val pulseMs = if (latestIsVideoBasedMode) 360 else 140
+                shutterRingPulse.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
+                )
+            }
+            launch {
+                shutterSweepProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                )
+            }
+            launch {
+                thumbPopScale.animateTo(
+                    targetValue = 1.04f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 920f)
+                )
+                thumbPopScale.animateTo(
+                    targetValue = 1.0f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f)
+                )
+            }
+            launch {
+                thumbRimFlashAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                )
+            }
         }
     }
 
@@ -315,18 +356,29 @@ fun CameraBottomBar(
                     val galleryClickable = (targetThumbUri != null || uiState.galleryItems.isNotEmpty()) &&
                         !uiState.isRecordingVideo &&
                         !uiState.isNightCapturing
+                    val thumbBorderFlash = thumbRimFlashAlpha.value
                     Box(
                         modifier = Modifier
                             .size(56.dp)
+                            .graphicsLayer {
+                                val s = thumbPopScale.value
+                                scaleX = s
+                                scaleY = s
+                            }
                             .liquidGlassSurface(
                                 shape = RoundedCornerShape(20.dp),
                                 cornerRadius = 20.dp,
                                 topColor = LiquidGlassSurfaceFill,
                                 bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
-                                borderWidth = 1.dp,
-                                coolHighlightAlpha = 0.28f,
-                                warmHighlightAlpha = 0.05f,
-                                specularSheenAlpha = 0.14f
+                                borderWidth = if (thumbBorderFlash > 0.05f) 1.5.dp else 1.dp,
+                                coolHighlightAlpha = (0.28f + thumbBorderFlash * 0.65f).coerceAtMost(0.95f),
+                                warmHighlightAlpha = (0.05f + thumbBorderFlash * 0.45f).coerceAtMost(0.65f),
+                                specularSheenAlpha = (0.14f + thumbBorderFlash * 0.30f).coerceAtMost(0.55f),
+                                activeGlowColor = if (thumbBorderFlash > 0.02f) {
+                                    ChampagneGold.copy(alpha = thumbBorderFlash * 0.95f)
+                                } else {
+                                    null
+                                }
                             )
                             .liquidTactileClickable(enabled = galleryClickable) {
                                 val resolvedUri = targetThumbUri ?: uiState.galleryItems.firstOrNull()?.uri
@@ -452,7 +504,6 @@ fun CameraBottomBar(
                 Box(
                     modifier = Modifier
                         .size(88.dp)
-                        .scale(shutterScale)
                         .semantics {
                             contentDescription = when {
                                 isVideoRecordingUnavailable -> "Video recording unavailable on this sensor"
@@ -482,11 +533,12 @@ fun CameraBottomBar(
                                     awaitFirstDown(requireUnconsumed = false)
                                     if (!latestIsCaptureLocked && !latestIsShutterDisabled) {
                                         isPressed = true
+                                        haptic.tick()
                                         coroutineScope.launch {
                                             shutterRingPulse.snapTo(0f)
                                             shutterRingPulse.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
                                             )
                                         }
                                         val pressCb = latestOnShutterPress
@@ -508,6 +560,7 @@ fun CameraBottomBar(
                                     onPress = {
                                         if (!latestIsCaptureLocked && !latestIsShutterDisabled) {
                                             isPressed = true
+                                            haptic.tick()
                                             try {
                                                 tryAwaitRelease()
                                             } finally {
@@ -523,11 +576,22 @@ fun CameraBottomBar(
                                             }
                                             coroutineScope.launch {
                                                 shutterRingPulse.snapTo(0f)
-                                                val pulseMs = if (latestIsStillCaptureClick) 120 else 360
-                                                shutterRingPulse.animateTo(
-                                                    targetValue = 1f,
-                                                    animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
-                                                )
+                                                shutterSweepProgress.snapTo(0f)
+                                                val pulseMs = if (latestIsStillCaptureClick) 140 else 360
+                                                launch {
+                                                    shutterRingPulse.animateTo(
+                                                        targetValue = 1f,
+                                                        animationSpec = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing)
+                                                    )
+                                                }
+                                                if (latestIsStillCaptureClick) {
+                                                    launch {
+                                                        shutterSweepProgress.animateTo(
+                                                            targetValue = 1f,
+                                                            animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                }
                                             }
                                             latestOnCaptureClick()
                                         }
@@ -567,6 +631,8 @@ fun CameraBottomBar(
                         label = "sports_burst_shutter_progress"
                     )
                     val pulseProgress = shutterRingPulse.value
+                    val sweepProgress = shutterSweepProgress.value
+                    val pressGlow = pressRimGlowAlpha
                     val recordingBreath by rememberInfiniteTransition(label = "rec_shutter_breath").animateFloat(
                         initialValue = 0f,
                         targetValue = 1f,
@@ -626,6 +692,20 @@ fun CameraBottomBar(
                             style = Stroke(width = ringStroke)
                         )
 
+                        // Press-down tactile bezel rim illumination in Champagne Gold (#E2B144)
+                        if (pressGlow > 0.01f && !isRecording) {
+                            drawCircle(
+                                color = ChampagneGold.copy(alpha = 0.36f * pressGlow),
+                                radius = radius - 0.5.dp.toPx(),
+                                style = Stroke(width = 3.2.dp.toPx())
+                            )
+                            drawCircle(
+                                color = ChampagneGold.copy(alpha = 0.78f * pressGlow),
+                                radius = ringRadius,
+                                style = Stroke(width = 1.6.dp.toPx())
+                            )
+                        }
+
                         // 1dp top-to-bottom specular optical lip
                         drawCircle(
                             brush = Brush.verticalGradient(
@@ -640,6 +720,30 @@ fun CameraBottomBar(
                             radius = radius - 0.5.dp.toPx(),
                             style = Stroke(width = 1.dp.toPx())
                         )
+
+                        // Quick 140ms sweeping specular light highlight around outer shutter ring on capture fire
+                        if (sweepProgress > 0.01f && sweepProgress < 0.99f && !isRecording) {
+                            val arcTopLeft = Offset(ringStroke / 2f, ringStroke / 2f)
+                            val arcSize = Size(size.width - ringStroke, size.height - ringStroke)
+                            val headAngle = -90f + sweepProgress * 360f
+                            val fadeFactor = (1f - (sweepProgress - 0.65f).coerceAtLeast(0f) / 0.35f).coerceIn(0f, 1f)
+                            drawArc(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        ChampagneGold.copy(alpha = 0.85f * fadeFactor),
+                                        Color.White.copy(alpha = 0.96f * fadeFactor),
+                                        Color.Transparent
+                                    )
+                                ),
+                                startAngle = headAngle,
+                                sweepAngle = 82f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
 
                         // Subtle recessed dark separation ring between outer glass housing and inner trigger
                         drawCircle(
@@ -759,6 +863,10 @@ fun CameraBottomBar(
                     Box(
                         modifier = Modifier
                             .size(triggerSize)
+                            .graphicsLayer {
+                                scaleX = innerShutterScale
+                                scaleY = innerShutterScale
+                            }
                             .clip(triggerShape)
                             .background(
                                 Brush.verticalGradient(

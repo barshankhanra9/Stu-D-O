@@ -179,6 +179,347 @@ data class CameraSensorCapability(
 
         return options
     }
+
+    fun resolveCaptureResolution(
+        resolutionTier: com.example.model.PhotoResolution,
+        aspectRatio: com.example.model.CaptureAspectRatio,
+        fullScreenAspectRatio: Float = 9f / 20f
+    ): ResolvedCapturePlan {
+        val standardAndHigh = (highResolutionJpegSizes + standardJpegSizes)
+            .filter { it.width > 0 && it.height > 0 }
+        val fallbackPool = if (standardAndHigh.isNotEmpty()) {
+            standardAndHigh
+        } else {
+            listOfNotNull(pixelArraySize?.takeIf { it.width > 0 && it.height > 0 })
+        }
+        return resolveCaptureResolutionPlan(
+            allStandardAndHighSizes = fallbackPool,
+            maxResolutionSizes = maxResolutionJpegSizes,
+            isUhrSupported = isUltraHighResolutionSupported,
+            recommendedUhrSize = recommendedUhrSize,
+            resolutionTier = resolutionTier,
+            aspectRatio = aspectRatio,
+            fullScreenAspectRatio = fullScreenAspectRatio
+        )
+    }
+}
+
+data class ResolvedCapturePlan(
+    val bindSize: Size,
+    val bindAspectRatio: com.example.model.CaptureAspectRatio,
+    val expectedOutputSize: Size,
+    val expectedOutputMegapixels: Double,
+    val needsCrop: Boolean
+)
+
+/**
+ * Dynamically selects the highest hardware JPEG output size matching the active [aspectRatio] and
+ * [resolutionTier], preventing 16:9 or FULL captures from dropping down to ~2MP streams when
+ * higher-resolution hardware streams exist.
+ *
+ * - 4:3: Highest 4:3 size for tier (e.g. 4080x3072 = 12.5MP for MAX).
+ * - 16:9: Highest 16:9 hardware size for tier (e.g. 4080x2296 = 9.4MP or 3840x2160 = 8.3MP);
+ *   never selects 1080p unless STANDARD_8MP is active. If the HAL lacks any >3.5MP 16:9 size
+ *   while offering high-res 4:3, binds max 4:3 and crops cleanly to 16:9.
+ * - 1:1: Highest 1:1 hardware size (e.g. 3072x3072 = 9.4MP) when comparable to a 4:3 square crop,
+ *   or binds 4:3 and center-crops to square (~9.4MP).
+ * - FULL: Always binds 4:3 sensor resolution (e.g. 4080x3072) and crops cleanly to match
+ *   [fullScreenAspectRatio] (yielding e.g. 4080x1836 = ~7.5MP instead of a low-res display stream).
+ */
+fun resolveCaptureResolutionPlan(
+    allStandardAndHighSizes: List<Size>,
+    maxResolutionSizes: List<Size> = emptyList(),
+    isUhrSupported: Boolean = false,
+    recommendedUhrSize: Size? = null,
+    resolutionTier: com.example.model.PhotoResolution,
+    aspectRatio: com.example.model.CaptureAspectRatio,
+    fullScreenAspectRatio: Float = 9f / 20f
+): ResolvedCapturePlan {
+    val sortedAll = allStandardAndHighSizes
+        .filter { it.width > 0 && it.height > 0 }
+        .distinctBy { it.width to it.height }
+        .sortedByDescending { it.width.toLong() * it.height.toLong() }
+
+    fun matchesAspect(size: Size, targetRatio: Double, tolerance: Double): Boolean {
+        val longSide = maxOf(size.width, size.height).toDouble()
+        val shortSide = minOf(size.width, size.height).toDouble()
+        if (shortSide <= 0.0) return false
+        return kotlin.math.abs((longSide / shortSide) - targetRatio) <= tolerance
+    }
+
+    fun areaOf(size: Size): Long = size.width.toLong() * size.height.toLong()
+    fun mpOf(size: Size): Double = areaOf(size).toDouble() / 1_000_000.0
+
+    fun computeCroppedOutput(bindSize: Size): Pair<Size, Boolean> {
+        val rect = com.example.util.AspectRatioCropUtil.computeCenterCropRect(
+            width = bindSize.width,
+            height = bindSize.height,
+            aspectRatio = aspectRatio,
+            fullScreenAspectRatio = fullScreenAspectRatio
+        )
+        return if (rect != null) {
+            Size(rect.width(), rect.height()) to true
+        } else {
+            bindSize to false
+        }
+    }
+
+    if (resolutionTier == com.example.model.PhotoResolution.ULTRA_RES &&
+        isUhrSupported &&
+        recommendedUhrSize != null &&
+        recommendedUhrSize.width > 0 &&
+        recommendedUhrSize.height > 0 &&
+        (maxResolutionSizes.isEmpty() || maxResolutionSizes.contains(recommendedUhrSize))
+    ) {
+        val (outSize, needsCrop) = computeCroppedOutput(recommendedUhrSize)
+        return ResolvedCapturePlan(
+            bindSize = recommendedUhrSize,
+            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+            expectedOutputSize = outSize,
+            expectedOutputMegapixels = mpOf(outSize),
+            needsCrop = needsCrop
+        )
+    }
+
+    if (sortedAll.isEmpty()) {
+        val default43 = when (resolutionTier) {
+            com.example.model.PhotoResolution.STANDARD_8MP -> Size(1920, 1440)
+            com.example.model.PhotoResolution.HIGH_12MP -> Size(3264, 2448)
+            else -> Size(4080, 3072)
+        }
+        val (outSize, needsCrop) = computeCroppedOutput(default43)
+        return ResolvedCapturePlan(
+            bindSize = default43,
+            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+            expectedOutputSize = outSize,
+            expectedOutputMegapixels = mpOf(outSize),
+            needsCrop = needsCrop
+        )
+    }
+
+    val ratio43Sizes = sortedAll.filter { matchesAspect(it, 4.0 / 3.0, 0.06) }
+    val base43Pool = ratio43Sizes.ifEmpty { sortedAll }
+    val max43Size = base43Pool.first()
+
+    fun select43ForTier(): Size {
+        return when (resolutionTier) {
+            com.example.model.PhotoResolution.ULTRA_RES,
+            com.example.model.PhotoResolution.MAX -> max43Size
+            com.example.model.PhotoResolution.HIGH_12MP -> {
+                val maxArea = areaOf(max43Size).toDouble().coerceAtLeast(1.0)
+                val highMid = base43Pool.filter { areaOf(it) < areaOf(max43Size) }
+                    .firstOrNull {
+                        val areaRatio = areaOf(it).toDouble() / maxArea
+                        val mp = mpOf(it)
+                        areaRatio in 0.50..0.88 && (mp >= 4.0 || mpOf(max43Size) < 4.5)
+                    }
+                highMid ?: max43Size
+            }
+            com.example.model.PhotoResolution.STANDARD_8MP -> {
+                val belowMax = base43Pool.filter { areaOf(it) < areaOf(max43Size) }
+                belowMax.minByOrNull { kotlin.math.abs(mpOf(it) - 2.4) } ?: max43Size
+            }
+        }
+    }
+
+    return when (aspectRatio) {
+        com.example.model.CaptureAspectRatio.RATIO_4_3 -> {
+            val bind = select43ForTier()
+            val (outSize, needsCrop) = computeCroppedOutput(bind)
+            ResolvedCapturePlan(
+                bindSize = bind,
+                bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                expectedOutputSize = outSize,
+                expectedOutputMegapixels = mpOf(outSize),
+                needsCrop = needsCrop
+            )
+        }
+
+        com.example.model.CaptureAspectRatio.RATIO_FULL -> {
+            // FULL always binds full 4:3 sensor resolution (scaled per tier) and crops cleanly to display aspect (~7.5MP at 12.5MP)
+            val bind = select43ForTier()
+            val (outSize, needsCrop) = computeCroppedOutput(bind)
+            ResolvedCapturePlan(
+                bindSize = bind,
+                bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                expectedOutputSize = outSize,
+                expectedOutputMegapixels = mpOf(outSize),
+                needsCrop = needsCrop
+            )
+        }
+
+        com.example.model.CaptureAspectRatio.RATIO_16_9 -> {
+            val ratio169Sizes = sortedAll.filter { matchesAspect(it, 16.0 / 9.0, 0.065) }
+            val max169 = ratio169Sizes.firstOrNull()
+            val canUseNative169 = max169 != null && (mpOf(max169) >= 3.5 || mpOf(max43Size) < 4.5)
+            when (resolutionTier) {
+                com.example.model.PhotoResolution.STANDARD_8MP -> {
+                    if (ratio169Sizes.isNotEmpty()) {
+                        val std169 = ratio169Sizes.minByOrNull { kotlin.math.abs(mpOf(it) - 2.1) }!!
+                        val (outSize, needsCrop) = computeCroppedOutput(std169)
+                        ResolvedCapturePlan(
+                            bindSize = std169,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = select43ForTier()
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+
+                com.example.model.PhotoResolution.HIGH_12MP -> {
+                    if (canUseNative169 && max169 != null) {
+                        val maxArea = areaOf(max169).toDouble().coerceAtLeast(1.0)
+                        val high169 = ratio169Sizes
+                            .filter { areaOf(it) < areaOf(max169) && mpOf(it) >= 3.5 }
+                            .firstOrNull { (areaOf(it).toDouble() / maxArea) in 0.50..0.92 }
+                            ?: max169
+                        val (outSize, needsCrop) = computeCroppedOutput(high169)
+                        ResolvedCapturePlan(
+                            bindSize = high169,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = select43ForTier()
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+
+                com.example.model.PhotoResolution.MAX,
+                com.example.model.PhotoResolution.ULTRA_RES -> {
+                    if (canUseNative169 && max169 != null) {
+                        val (outSize, needsCrop) = computeCroppedOutput(max169)
+                        ResolvedCapturePlan(
+                            bindSize = max169,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_16_9,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = max43Size
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+            }
+        }
+
+        com.example.model.CaptureAspectRatio.RATIO_1_1 -> {
+            val ratio11Sizes = sortedAll.filter { matchesAspect(it, 1.0, 0.05) }
+            val max43ShortSide = minOf(max43Size.width, max43Size.height).toDouble()
+            val expected43SquareArea = max43ShortSide * max43ShortSide
+            val max11 = ratio11Sizes.firstOrNull()
+            val hasFullSquareHardware = max11 != null &&
+                areaOf(max11).toDouble() >= expected43SquareArea * 0.70
+
+            when (resolutionTier) {
+                com.example.model.PhotoResolution.STANDARD_8MP -> {
+                    val std11 = ratio11Sizes.minByOrNull { kotlin.math.abs(mpOf(it) - 2.2) }
+                    if (std11 != null && mpOf(std11) <= 4.5) {
+                        val (outSize, needsCrop) = computeCroppedOutput(std11)
+                        ResolvedCapturePlan(
+                            bindSize = std11,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_1_1,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = select43ForTier()
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+
+                com.example.model.PhotoResolution.HIGH_12MP -> {
+                    val high11 = if (hasFullSquareHardware && max11 != null) {
+                        val maxArea = areaOf(max11).toDouble().coerceAtLeast(1.0)
+                        ratio11Sizes
+                            .filter { areaOf(it) < areaOf(max11) && mpOf(it) >= 3.5 }
+                            .firstOrNull { (areaOf(it).toDouble() / maxArea) in 0.50..0.90 }
+                            ?: max11
+                    } else null
+                    if (high11 != null) {
+                        val (outSize, needsCrop) = computeCroppedOutput(high11)
+                        ResolvedCapturePlan(
+                            bindSize = high11,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_1_1,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = select43ForTier()
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+
+                com.example.model.PhotoResolution.MAX,
+                com.example.model.PhotoResolution.ULTRA_RES -> {
+                    if (hasFullSquareHardware && max11 != null) {
+                        val (outSize, needsCrop) = computeCroppedOutput(max11)
+                        ResolvedCapturePlan(
+                            bindSize = max11,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_1_1,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    } else {
+                        val bind = max43Size
+                        val (outSize, needsCrop) = computeCroppedOutput(bind)
+                        ResolvedCapturePlan(
+                            bindSize = bind,
+                            bindAspectRatio = com.example.model.CaptureAspectRatio.RATIO_4_3,
+                            expectedOutputSize = outSize,
+                            expectedOutputMegapixels = mpOf(outSize),
+                            needsCrop = needsCrop
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 data class ResolutionCaptureRecord(

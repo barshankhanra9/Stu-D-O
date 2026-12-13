@@ -97,6 +97,7 @@ import com.example.ui.components.SpotColorLoupeOverlay
 import com.example.ui.components.SportsHudOverlay
 import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
+import com.example.ui.components.ViewfinderOpticalSpecEngraving
 import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -736,6 +737,7 @@ fun CameraScreen(
                 onExposureTelemetry = onExposureTelemetry,
                 onColorTransformTelemetry = onColorTransformTelemetry,
                 onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider },
+                onQuickThumbnailProviderReady = { provider -> viewModel.setQuickThumbnailProvider(provider) },
                 onFrameCaptureProviderReady = { provider -> viewModel.setFrameSnapshotProvider(provider) },
                 onHudBackdropBitmap = { bmp ->
                     liveGlassBackdropHolder.imageBitmap = bmp?.asImageBitmap()
@@ -919,6 +921,27 @@ fun CameraScreen(
                         onToggleAudio = onToggleAudio,
                         onClose = { viewModel.dismissVideoSettingsPanel() }
                     )
+                }
+
+                // Sleek Leica-style optical spec engraving above the viewfinder showing live output megapixels
+                AnimatedVisibility(
+                    visible = !uiState.isAnyVideoCaptureMode &&
+                        uiState.cameraMode != CameraMode.NIGHT &&
+                        uiState.cameraMode != CameraMode.PANORAMA &&
+                        uiState.cameraMode != CameraMode.TIMELAPSE &&
+                        !uiState.isQuickSettingsOpen &&
+                        !uiState.isFilterSelectorOpen &&
+                        !uiState.isVideoSettingsPanelOpen &&
+                        !uiState.isMoreDrawerExpanded &&
+                        !uiState.isSettingsOpen,
+                    enter = fadeIn(animationSpec = tween(180)),
+                    exit = fadeOut(animationSpec = tween(140)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 58.dp)
+                ) {
+                    ViewfinderOpticalSpecEngraving(uiState = uiState)
                 }
 
                 // Night Mode Top Viewfinder Liquid Glass Status & Auto/Max Pill

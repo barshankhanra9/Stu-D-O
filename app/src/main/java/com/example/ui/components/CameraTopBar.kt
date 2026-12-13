@@ -1554,3 +1554,93 @@ private fun CameraSourceSelectorDialog(
     }
 }
 
+/**
+ * Tactile Leica-inspired optical spec engraving positioned cleanly above the viewfinder.
+ * Dynamically reflects real effective capture megapixels (e.g. 12.5MP, 9.4MP, 7.5MP) as
+ * aspect ratio, resolution tier, or active lens changes.
+ */
+@Composable
+fun ViewfinderOpticalSpecEngraving(
+    uiState: CameraUiState,
+    modifier: Modifier = Modifier
+) {
+    val mpText = uiState.formattedEffectiveMegapixels
+    val focalPrefix = uiState.activeFocalLengthText?.takeIf { it.isNotBlank() }
+    val priorityLabel = when {
+        uiState.photoResolution == PhotoResolution.ULTRA_RES && uiState.isUhrSupportedOnCurrentLens -> "UHR"
+        uiState.capturePriority == CapturePriority.QUALITY -> "HI-RES"
+        uiState.isHdrEnabled -> "HDR"
+        else -> null
+    }
+    Row(
+        modifier = modifier
+            .liquidGlassChipSurface(
+                shape = RoundedCornerShape(50),
+                cornerRadius = 16.dp,
+                isActive = false,
+                activeFillAlpha = 0.14f
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Optical output spec ${uiState.aspectRatio.displayName} $mpText"
+            }
+            .testTag("viewfinder_optical_spec_engraving"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (focalPrefix != null) {
+            Text(
+                text = focalPrefix,
+                color = StuDOSilverMuted,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.4.sp
+            )
+            Text(
+                text = "·",
+                color = StuDOSilverMuted.copy(alpha = 0.6f),
+                fontSize = 9.5.sp
+            )
+        }
+        Text(
+            text = uiState.aspectRatio.displayName,
+            color = StuDOSilver,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.5.sp
+        )
+        Text(
+            text = "·",
+            color = StuDOSilverMuted.copy(alpha = 0.6f),
+            fontSize = 9.5.sp
+        )
+        Text(
+            text = mpText,
+            color = ChampagneGold.copy(alpha = 0.94f),
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
+            modifier = Modifier.testTag("viewfinder_resolution_engraving")
+        )
+        if (priorityLabel != null) {
+            Text(
+                text = "·",
+                color = StuDOSilverMuted.copy(alpha = 0.6f),
+                fontSize = 9.5.sp
+            )
+            Text(
+                text = priorityLabel,
+                color = StuDOWhite.copy(alpha = 0.80f),
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.4.sp
+            )
+        }
+    }
+}
+
+

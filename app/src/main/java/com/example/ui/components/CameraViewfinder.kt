@@ -116,8 +116,10 @@ import com.example.portrait.PortraitPipelineManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -133,6 +135,7 @@ private data class CameraCoreBindingConfig(
     val lensFacing: Int,
     val selectedCameraId: String? = null,
     val aspectRatio: CaptureAspectRatio,
+    val hardwareBindAspectRatio: CaptureAspectRatio = aspectRatio,
     val isVideoMode: Boolean,
     val isSlowMotionMode: Boolean = false,
     val selectedSlowMotionFps: Int = 60,
@@ -417,6 +420,7 @@ fun CameraViewfinder(
     proAssistFrameState: kotlinx.coroutines.flow.StateFlow<com.example.util.ProAssistOverlayFrame?>? = null,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {},
     onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
+    onQuickThumbnailProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onFrameCaptureProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onHudBackdropBitmap: ((Bitmap?) -> Unit)? = null,
     onDualCaptureGlReady: (DualCaptureGLSurfaceView?) -> Unit = {},
@@ -438,6 +442,7 @@ fun CameraViewfinder(
     var glSpotColorViewInstance by remember { mutableStateOf<SpotColorGLSurfaceView?>(null) }
     val session = remember { ViewfinderSessionHolder() }
     val shutterAlpha = remember { Animatable(0f) }
+    val borderGlowAlpha = remember { Animatable(0f) }
     var lensSwitchSnapshot by remember { mutableStateOf<Bitmap?>(null) }
     val lensSwitchCrossfadeAlpha = remember { Animatable(0f) }
     var lastObservedCameraKey by remember { mutableStateOf<Pair<Int, String?>?>(null) }
@@ -469,6 +474,7 @@ fun CameraViewfinder(
     val latestOnColorTransformTelemetry by rememberUpdatedState(onColorTransformTelemetry)
     val latestOnProAssistFrame by rememberUpdatedState(onProAssistFrame)
     val latestOnSnapshotProviderReady by rememberUpdatedState(onSnapshotProviderReady)
+    val latestOnQuickThumbnailProviderReady by rememberUpdatedState(onQuickThumbnailProviderReady)
     val latestOnFrameCaptureProviderReady by rememberUpdatedState(onFrameCaptureProviderReady)
     val latestOnHudBackdropBitmap by rememberUpdatedState(onHudBackdropBitmap)
     val latestOnDualCaptureGlReady by rememberUpdatedState(onDualCaptureGlReady)
@@ -533,7 +539,48 @@ fun CameraViewfinder(
                 null
             }
         }
+        val quickThumbnailProvider: () -> Bitmap? = {
+            try {
+                val pv = previewViewInstance
+                var tv: android.view.TextureView? = null
+                if (pv != null) {
+                    for (i in 0 until pv.childCount) {
+                        val child = pv.getChildAt(i)
+                        if (child is android.view.TextureView) {
+                            tv = child
+                            break
+                        }
+                    }
+                }
+                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    val maxEdge = 256f
+                    val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
+                    val scale = minOf(1f, maxEdge / longest)
+                    val targetW = (tv.width * scale).toInt().coerceAtLeast(48)
+                    val targetH = (tv.height * scale).toInt().coerceAtLeast(48)
+                    tv.getBitmap(targetW, targetH)
+                } else {
+                    pv?.bitmap?.let { fullBmp ->
+                        val maxEdge = 256f
+                        val longest = maxOf(fullBmp.width, fullBmp.height).toFloat().coerceAtLeast(1f)
+                        if (longest > maxEdge) {
+                            val scale = maxEdge / longest
+                            val tw = (fullBmp.width * scale).toInt().coerceAtLeast(48)
+                            val th = (fullBmp.height * scale).toInt().coerceAtLeast(48)
+                            val scaled = Bitmap.createScaledBitmap(fullBmp, tw, th, true)
+                            if (scaled !== fullBmp && !fullBmp.isRecycled) fullBmp.recycle()
+                            scaled
+                        } else {
+                            fullBmp
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
         latestOnSnapshotProviderReady?.invoke(provider)
+        latestOnQuickThumbnailProviderReady?.invoke(quickThumbnailProvider)
         latestOnFrameCaptureProviderReady?.invoke(frameCaptureProvider)
         onDispose { }
     }
@@ -607,16 +654,20 @@ fun CameraViewfinder(
         }
     }
 
-    LaunchedEffect(uiState.isStreaming, shouldPausePreview, isLowRamDevice, isFramedBackdropWanted, onHudBackdropBitmap != null) {
+    LaunchedEffect(uiState.isStreaming, shouldPausePreview, isLowRamDevice, isFramedBackdropWanted, onHudBackdropBitmap != null, uiState.isHistogramEnabled, uiState.cameraMode) {
         val cb = latestOnHudBackdropBitmap ?: return@LaunchedEffect
         if (shouldPausePreview || !uiState.isStreaming || isLowRamDevice) {
             cb(null)
             return@LaunchedEffect
         }
-        if (isFramedBackdropWanted) {
+        if (session.boundImageAnalysis != null && isFramedBackdropWanted) {
             return@LaunchedEffect
         }
         while (isActive) {
+            if (session.boundImageAnalysis != null && isFramedBackdropWanted) {
+                delay(180L)
+                continue
+            }
             val raw = try {
                 val pv = previewViewInstance
                 var tv: android.view.TextureView? = null
@@ -638,24 +689,28 @@ fun CameraViewfinder(
                 null
             }
             if (raw != null && !raw.isRecycled) {
-                val (blurred, sampledEdges) = withContext(Dispatchers.Default) {
-                    val b = try {
-                        blurSnapshotBitmap(raw, radius = 6)
-                    } catch (_: Throwable) {
-                        null
+                if (isFramedBackdropWanted) {
+                    blurredBackdropBitmap = raw
+                } else {
+                    val (blurred, sampledEdges) = withContext(Dispatchers.Default) {
+                        val b = try {
+                            blurSnapshotBitmap(raw, radius = 6)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val edges = try {
+                            sampleViewfinderEdgeColors(raw)
+                        } catch (_: Throwable) {
+                            ViewfinderEdgeColors()
+                        } finally {
+                            if (!raw.isRecycled) raw.recycle()
+                        }
+                        b to edges
                     }
-                    val edges = try {
-                        sampleViewfinderEdgeColors(raw)
-                    } catch (_: Throwable) {
-                        ViewfinderEdgeColors()
-                    } finally {
-                        if (!raw.isRecycled) raw.recycle()
+                    edgeColors = sampledEdges
+                    if (blurred != null) {
+                        latestOnHudBackdropBitmap?.invoke(blurred)
                     }
-                    b to edges
-                }
-                edgeColors = sampledEdges
-                if (blurred != null) {
-                    latestOnHudBackdropBitmap?.invoke(blurred)
                 }
             }
             delay(180L)
@@ -699,12 +754,13 @@ fun CameraViewfinder(
     }
 
     LaunchedEffect(uiState.isScreenFlashOverlayVisible) {
-        if (uiState.isScreenFlashOverlayVisible && shutterAlpha.value > 0f) {
+        if (uiState.isScreenFlashOverlayVisible && (shutterAlpha.value > 0f || borderGlowAlpha.value > 0f)) {
             shutterAlpha.snapTo(0f)
+            borderGlowAlpha.snapTo(0f)
         }
     }
 
-    // Flash dip animation on capture (suppressed when Screen Flash illumination is active)
+    // 85ms dark optical shutter-curtain dip (alpha = 0.55f) paired with crisp 120ms Champagne Gold 1.5dp rim glow
     LaunchedEffect(uiState.shutterFlashTrigger) {
         val state = latestUiState
         val isScreenFlashCapture = state.isScreenFlashOverlayVisible ||
@@ -712,11 +768,22 @@ fun CameraViewfinder(
                 (state.screenFlashMode == ScreenFlashMode.ON ||
                     (state.screenFlashMode == ScreenFlashMode.AUTO && state.isScreenFlashLowLightDetected)))
         if (uiState.shutterFlashTrigger > 0L && !isScreenFlashCapture) {
-            shutterAlpha.snapTo(0.85f)
-            shutterAlpha.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 120)
-            )
+            shutterAlpha.snapTo(0.55f)
+            borderGlowAlpha.snapTo(1f)
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    shutterAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                    )
+                }
+                launch {
+                    borderGlowAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
         }
     }
 
@@ -1063,33 +1130,58 @@ fun CameraViewfinder(
             label = "viewfinder_rim_alpha"
         )
 
-        val framedBorderModifier = if (rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) {
+        val activeBorderFlash = borderGlowAlpha.value
+        val framedBorderModifier = if ((rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) || activeBorderFlash > 0.01f) {
             Modifier.drawWithContent {
                 drawContent()
-                val strokePx = 1.dp.toPx()
+                val strokePx = 1.5.dp.toPx()
                 val inset = strokePx / 2f
                 val rPx = (cornerRadiusPx - inset).coerceAtLeast(0f)
                 val cr = CornerRadius(rPx, rPx)
-                // 1dp specular inner rim border: rgba(255, 255, 255, 0.22) at top fading to rgba(255, 255, 255, 0.06) at bottom
-                val innerRimBrush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.22f * rimAlpha),
-                        Color.White.copy(alpha = 0.12f * rimAlpha),
-                        Color.White.copy(alpha = 0.06f * rimAlpha)
-                    ),
-                    startY = 0f,
-                    endY = size.height
-                )
-                drawRoundRect(
-                    brush = innerRimBrush,
-                    topLeft = Offset(inset, inset),
-                    size = Size(
-                        (size.width - strokePx).coerceAtLeast(0f),
-                        (size.height - strokePx).coerceAtLeast(0f)
-                    ),
-                    cornerRadius = cr,
-                    style = Stroke(width = strokePx)
-                )
+                if (rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) {
+                    val innerRimBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.22f * rimAlpha),
+                            Color.White.copy(alpha = 0.12f * rimAlpha),
+                            Color.White.copy(alpha = 0.06f * rimAlpha)
+                        ),
+                        startY = 0f,
+                        endY = size.height
+                    )
+                    drawRoundRect(
+                        brush = innerRimBrush,
+                        topLeft = Offset(inset, inset),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f)
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = strokePx)
+                    )
+                }
+                if (activeBorderFlash > 0.01f) {
+                    val champagneGold = Color(0xFFE2B144)
+                    drawRoundRect(
+                        color = champagneGold.copy(alpha = 0.92f * activeBorderFlash),
+                        topLeft = Offset(inset, inset),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f)
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = strokePx)
+                    )
+                    drawRoundRect(
+                        color = champagneGold.copy(alpha = 0.34f * activeBorderFlash),
+                        topLeft = Offset(strokePx, strokePx),
+                        size = Size(
+                            (size.width - strokePx * 2f).coerceAtLeast(0f),
+                            (size.height - strokePx * 2f).coerceAtLeast(0f)
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = strokePx * 2.2f)
+                    )
+                }
             }
         } else {
             Modifier
@@ -1586,6 +1678,7 @@ fun CameraViewfinder(
                 lensFacing = uiState.lensFacing,
                 selectedCameraId = if (uiState.lensFacing == CameraSelector.LENS_FACING_BACK) uiState.activeRearCameraId else null,
                 aspectRatio = activeAspectRatio,
+                hardwareBindAspectRatio = if (!isVideoMode) uiState.hardwareBindAspectRatio else activeAspectRatio,
                 isVideoMode = isVideoMode,
                 isSlowMotionMode = isSlowMotionMode,
                 selectedSlowMotionFps = if (isSlowMotionMode) uiState.selectedSlowMotionFps else 60,
@@ -1609,8 +1702,7 @@ fun CameraViewfinder(
                 uiState.isHistogramEnabled ||
                     uiState.cameraMode == CameraMode.PORTRAIT ||
                     uiState.cameraMode == CameraMode.PRO ||
-                    isProAssistWanted ||
-                    (!isSportsMode && activeAspectRatio != CaptureAspectRatio.RATIO_FULL && !isLowRamDevice)
+                    isProAssistWanted
                 )
         )
         var targetBindingRequest by remember { mutableStateOf(liveRequest) }
@@ -1895,8 +1987,12 @@ fun CameraViewfinder(
                 }
 
                 val snapshotState = latestUiState
-                val is16_9 = (targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_16_9 ||
-                    targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_FULL)
+                val is16_9 = if (!targetBindingRequest.core.isVideoMode) {
+                    targetBindingRequest.core.hardwareBindAspectRatio == CaptureAspectRatio.RATIO_16_9
+                } else {
+                    targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_16_9 ||
+                        targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_FULL
+                }
                 val sharedAspectStrategy = if (is16_9) {
                     androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                 } else {
@@ -2140,46 +2236,48 @@ fun CameraViewfinder(
                         }
                         .setFlashMode(initialFlashMode)
 
-                    val allowedResolutionMode = if (
-                        captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG ||
-                        captureMode == ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                    ) {
-                        androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION
-                    } else {
+                    val allowedResolutionMode =
                         androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
-                    }
 
                     if (targetSize != null) {
-                        val is16_9Capture = targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_16_9 ||
-                            targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_FULL
-                        val effectiveTargetSize = if (is16_9Capture) {
-                            android.util.Size(targetSize.width, (targetSize.width * 9) / 16)
-                        } else {
-                            targetSize
-                        }
-                        val aspectStrategy = if (is16_9Capture) {
+                        val bindRatio = targetBindingRequest.core.hardwareBindAspectRatio
+                        val is16_9Bind = bindRatio == CaptureAspectRatio.RATIO_16_9
+                        val aspectStrategy = if (is16_9Bind) {
                             androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                         } else {
                             androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-                        }
-                        val fallbackRule = if (is16_9Capture) {
-                            androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
-                        } else {
-                            androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         }
                         val resolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                             .setAllowedResolutionMode(allowedResolutionMode)
                             .setResolutionStrategy(
                                 androidx.camera.core.resolutionselector.ResolutionStrategy(
-                                    effectiveTargetSize,
-                                    fallbackRule
+                                    targetSize,
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                                 )
                             )
+                            .setResolutionFilter { supportedSizes, _ ->
+                                val exact = supportedSizes.firstOrNull {
+                                    (it.width == targetSize.width && it.height == targetSize.height) ||
+                                        (it.width == targetSize.height && it.height == targetSize.width)
+                                }
+                                if (exact != null) {
+                                    listOf(exact) + supportedSizes.filterNot { it == exact }
+                                } else {
+                                    supportedSizes
+                                }
+                            }
                             .setAspectRatioStrategy(aspectStrategy)
                             .build()
                         imageCaptureBuilder.setResolutionSelector(resolutionSelector)
                     } else {
-                        imageCaptureBuilder.setResolutionSelector(defaultAspectResolutionSelector)
+                        val highestSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                            .setAllowedResolutionMode(allowedResolutionMode)
+                            .setResolutionStrategy(
+                                androidx.camera.core.resolutionselector.ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+                            )
+                            .setAspectRatioStrategy(sharedAspectStrategy)
+                            .build()
+                        imageCaptureBuilder.setResolutionSelector(highestSelector)
                     }
 
                     val imageCapture = imageCaptureBuilder.build()
@@ -2200,27 +2298,12 @@ fun CameraViewfinder(
                             var oemBoundCamera: androidx.camera.core.Camera? = null
                             if (capability.strategy == PortraitPreviewStrategy.NATIVE_OEM_BOKEH) {
                                 try {
-                                    // Extensions do not support CAPTURE_MODE_ZERO_SHUTTER_LAG and must bind Preview + ImageCapture only
+                                    // Extensions must bind Preview + ImageCapture only
                                     val oemPreview = Preview.Builder()
                                         .setResolutionSelector(defaultAspectResolutionSelector)
                                         .setTargetRotation(displayRotation)
                                         .build()
-                                    val oemImageCapture = if (captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
-                                        ImageCapture.Builder()
-                                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                                            .setJpegQuality(jpegQuality)
-                                            .setTargetRotation(displayRotation)
-                                            .apply {
-                                                if (screenFlashImpl != null) {
-                                                    setScreenFlash(screenFlashImpl)
-                                                }
-                                            }
-                                            .setFlashMode(initialFlashMode)
-                                            .setResolutionSelector(defaultAspectResolutionSelector)
-                                            .build()
-                                    } else {
-                                        imageCapture
-                                    }
+                                    val oemImageCapture = imageCapture
                                     val oemCamera = cameraProvider.bindToLifecycle(
                                         lifecycleOwner,
                                         capability.effectiveSelector,
@@ -2443,16 +2526,67 @@ fun CameraViewfinder(
                         } else {
                             latestOnPortraitOemExtensionChanged(false)
                             latestOnNightBindingChanged(false, null)
-                            val stillPreview = buildPreviewUseCase()
-                            val bound = cameraProvider.bindToLifecycle(
-                                lifecycleOwner,
-                                selector,
-                                stillPreview,
-                                imageCapture
-                            )
-                            attachBoundPreview(stillPreview)
-                            session.boundImageCapture = imageCapture
-                            bound
+                            val canUsePhotoExtension = snapshotState.cameraMode == CameraMode.PHOTO &&
+                                !targetBindingRequest.core.isSportsMode &&
+                                snapshotState.rawCaptureMode == com.example.model.RawCaptureMode.OFF
+                            val photoExtSelector = if (canUsePhotoExtension) {
+                                resolveStandardPhotoExtensionSelector(
+                                    context = context,
+                                    cameraProvider = cameraProvider,
+                                    baseSelector = selector,
+                                    isHdrEnabled = targetBindingRequest.core.isHdrEnabled,
+                                    mainExecutor = mainExecutor
+                                )
+                            } else {
+                                null
+                            }
+                            var extBoundCamera: androidx.camera.core.Camera? = null
+                            if (photoExtSelector != null) {
+                                try {
+                                    val extPreview = buildPreviewUseCase()
+                                    val boundExtCam = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        photoExtSelector,
+                                        extPreview,
+                                        imageCapture
+                                    )
+                                    val boundRes = imageCapture.resolutionInfo?.resolution
+                                    val isSevereDowngrade = targetSize != null &&
+                                        boundRes != null &&
+                                        (boundRes.width.toLong() * boundRes.height.toLong()) < (targetSize.width.toLong() * targetSize.height.toLong()) * 72L / 100L
+                                    if (isSevereDowngrade) {
+                                        android.util.Log.w(
+                                            "CameraViewfinder",
+                                            "Hardware Extension downgraded resolution to ${boundRes.width}x${boundRes.height} vs ${targetSize.width}x${targetSize.height}; using full-res base camera"
+                                        )
+                                        try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                    } else {
+                                        attachBoundPreview(extPreview)
+                                        session.boundImageCapture = imageCapture
+                                        extBoundCamera = boundExtCam
+                                    }
+                                } catch (extErr: Throwable) {
+                                    android.util.Log.w(
+                                        "CameraViewfinder",
+                                        "Hardware Extension (${if (targetBindingRequest.core.isHdrEnabled) "HDR" else "AUTO"}) bind failed, falling back to base camera: ${extErr.message}"
+                                    )
+                                    try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                }
+                            }
+                            if (extBoundCamera != null) {
+                                extBoundCamera
+                            } else {
+                                val stillPreview = buildPreviewUseCase()
+                                val bound = cameraProvider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    selector,
+                                    stillPreview,
+                                    imageCapture
+                                )
+                                attachBoundPreview(stillPreview)
+                                session.boundImageCapture = imageCapture
+                                bound
+                            }
                         }
                     } catch (e: Throwable) {
                         android.util.Log.w(
@@ -2466,11 +2600,7 @@ fun CameraViewfinder(
                         } catch (_: Throwable) {}
                         try {
                             val fallbackPreview = buildPreviewUseCase()
-                            val fallbackCaptureMode = if (captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
-                                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                            } else {
-                                captureMode
-                            }
+                            val fallbackCaptureMode = captureMode
                             val fallbackCapture = ImageCapture.Builder()
                                 .setCaptureMode(fallbackCaptureMode)
                                 .setJpegQuality(jpegQuality)
@@ -2910,7 +3040,6 @@ private fun buildTargetCameraSelector(
     return builder.build()
 }
 
-@androidx.annotation.OptIn(androidx.camera.core.ExperimentalZeroShutterLag::class)
 internal fun computeStillCaptureMode(
     capturePriority: CapturePriority?,
     isSportsMode: Boolean,
@@ -2919,17 +3048,54 @@ internal fun computeStillCaptureMode(
     isFlashOff: Boolean,
     isZslSupported: Boolean
 ): Int {
-    if (isNightMode) {
+    // Never use CAPTURE_MODE_ZERO_SHUTTER_LAG (caps hardware streams at 8MP on many devices)
+    if (isNightMode || isSportsMode || capturePriority == CapturePriority.LATENCY) {
         return ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
     }
-    if (!isSportsMode && capturePriority != CapturePriority.LATENCY) {
-        return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-    }
-    val canUseZsl = isZslSupported && isFlashOff && (isSportsMode || !isHdrEnabled)
-    return if (canUseZsl) {
-        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-    } else {
-        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+    return ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+}
+
+private suspend fun resolveStandardPhotoExtensionSelector(
+    context: Context,
+    cameraProvider: ProcessCameraProvider,
+    baseSelector: CameraSelector,
+    isHdrEnabled: Boolean,
+    mainExecutor: java.util.concurrent.Executor
+): CameraSelector? {
+    return try {
+        val future = androidx.camera.extensions.ExtensionsManager.getInstanceAsync(
+            context.applicationContext,
+            cameraProvider
+        )
+        val extManager = kotlinx.coroutines.suspendCancellableCoroutine<androidx.camera.extensions.ExtensionsManager?> { cont ->
+            future.addListener(
+                {
+                    try {
+                        if (cont.isActive) cont.resume(future.get())
+                    } catch (_: Throwable) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+                mainExecutor
+            )
+        } ?: return null
+
+        val preferredMode = if (isHdrEnabled) {
+            androidx.camera.extensions.ExtensionMode.HDR
+        } else {
+            androidx.camera.extensions.ExtensionMode.AUTO
+        }
+        when {
+            extManager.isExtensionAvailable(baseSelector, preferredMode) -> {
+                extManager.getExtensionEnabledCameraSelector(baseSelector, preferredMode)
+            }
+            isHdrEnabled && extManager.isExtensionAvailable(baseSelector, androidx.camera.extensions.ExtensionMode.AUTO) -> {
+                extManager.getExtensionEnabledCameraSelector(baseSelector, androidx.camera.extensions.ExtensionMode.AUTO)
+            }
+            else -> null
+        }
+    } catch (_: Throwable) {
+        null
     }
 }
 

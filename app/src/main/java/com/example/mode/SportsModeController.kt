@@ -127,7 +127,7 @@ class SportsModeController(
             mediaCaptureManager = context.mediaCaptureManager,
             isBurstFrame = false,
             onCaptureStarted = {
-                host.triggerClockTickHaptic()
+                host.triggerHeavyClickHaptic()
                 host.playShutterSound()
             },
             onCaptureFinished = {}

@@ -57,6 +57,7 @@ interface ModeControllerHost {
     )
     fun triggerHaptic()
     fun triggerClockTickHaptic()
+    fun triggerHeavyClickHaptic() { triggerClockTickHaptic() }
     fun playShutterSound()
     fun showUserMessage(message: String)
     fun onInstantThumbnailPreview(bitmap: Bitmap)
