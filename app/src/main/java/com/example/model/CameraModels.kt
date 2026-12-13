@@ -664,7 +664,11 @@ data class MediaItem(
     val sizeBytes: Long,
     val width: Int,
     val height: Int,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val burstGroupId: String? = null,
+    val burstFrameIndex: Int = 0,
+    val burstSharpnessScore: Double = 0.0,
+    val isBurstBestShot: Boolean = false
 )
 
 @Immutable

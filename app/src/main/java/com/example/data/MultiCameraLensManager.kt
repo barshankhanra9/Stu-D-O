@@ -141,9 +141,27 @@ object MultiCameraLensManager {
             ) ?: 0f
 
             val zoomState = info.zoomState.value
-            val minZoom = (zoomState?.minZoomRatio ?: 1.0f).takeIf { it.isFinite() && it > 0f } ?: 1.0f
-            val maxZoom = (zoomState?.maxZoomRatio ?: 1.0f)
-                .takeIf { it.isFinite() && it >= minZoom } ?: minZoom
+            val charZoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                getCharacteristicCompat(cam2Info, chars, CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            } else {
+                null
+            }
+            val stateMin = zoomState?.minZoomRatio?.takeIf { it.isFinite() && it > 0f }
+            val rangeMin = charZoomRange?.lower?.takeIf { it.isFinite() && it > 0f }
+            val minZoom = when {
+                stateMin != null && rangeMin != null -> minOf(stateMin, rangeMin)
+                stateMin != null -> stateMin
+                rangeMin != null -> rangeMin
+                else -> 1.0f
+            }
+            val stateMax = zoomState?.maxZoomRatio?.takeIf { it.isFinite() && it >= minZoom }
+            val rangeMax = charZoomRange?.upper?.takeIf { it.isFinite() && it >= minZoom }
+            val maxZoom = when {
+                stateMax != null && rangeMax != null -> maxOf(stateMax, rangeMax)
+                stateMax != null -> stateMax
+                rangeMax != null -> rangeMax
+                else -> minZoom
+            }
 
             val subDescriptors = mutableListOf<RearPhysicalSubDescriptor>()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && chars != null && cameraManager != null) {
@@ -400,7 +418,25 @@ object MultiCameraLensManager {
         )
 
         // 4. Telephoto lenses: combine separate physical telephotos + logical optical sub-cameras + 2x crop preset
-        val allTeleList = teleCandidates.toMutableList()
+        // When primary is a logical multi-camera covering the focal ratio via CONTROL_ZOOM_RATIO_RANGE,
+        // route through logical zoom (isSeparatePhysicalCamera = false) so setZoomRatio transitions flicker-free.
+        val allTeleList = teleCandidates.map { candidate ->
+            if (primary.isLogicalMultiCamera && primary.maxZoomRatio >= (candidate.displayMagnification * 0.92f)) {
+                candidate.copy(
+                    id = "lens_tele_logical_${primary.cameraId}_${candidate.displayMagnification}",
+                    cameraId = primary.cameraId,
+                    hardwareMinZoom = primary.minZoomRatio,
+                    hardwareMaxZoom = primary.maxZoomRatio,
+                    baseHardwareScale = 1.0f,
+                    minDisplayZoom = primary.minZoomRatio,
+                    maxDisplayZoom = primary.maxZoomRatio,
+                    isSeparatePhysicalCamera = false,
+                    isCropPreset = false
+                )
+            } else {
+                candidate
+            }
+        }.toMutableList()
 
         // Logical optical telephoto sub-sensors exposed through primary logical camera zoom
         for (sub in primary.physicalSubCameras) {

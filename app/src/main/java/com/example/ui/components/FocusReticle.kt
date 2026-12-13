@@ -2,8 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -80,7 +85,8 @@ fun FocusReticle(
     exposureResetTrigger: Long = 0L,
     exposureResetFromIndex: Int = exposureIndex,
     containerSize: IntSize = IntSize.Zero,
-    onDragStateChanged: (Boolean) -> Unit = {}
+    onDragStateChanged: (Boolean) -> Unit = {},
+    isSportsTrackingMode: Boolean = false
 ) {
     if (!visible) return
 
@@ -222,6 +228,21 @@ fun FocusReticle(
     val sunTopYPx = sunCenterYPx - (handleSizePx / 2f)
     val zeroCenterYPx = verticalTrackPaddingPx + (handleSizePx / 2f) + (1f - zeroFraction) * trackTravelPx
 
+    val trackingPulse = if (isSportsTrackingMode) {
+        val infiniteTransition = rememberInfiniteTransition(label = "sports_tracking_pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.05f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sports_tracking_scale"
+        ).value
+    } else {
+        1f
+    }
+
     Box(
         modifier = modifier
             .offset {
@@ -231,56 +252,92 @@ fun FocusReticle(
                 )
             }
             .graphicsLayer {
-                alpha = idleAlpha
+                alpha = if (isSportsTrackingMode) 1f else idleAlpha
             }
-            .testTag("camera_focus_reticle")
+            .testTag(if (isSportsTrackingMode) "sports_tracking_reticle" else "camera_focus_reticle")
     ) {
-        // 1. Champagne Gold (#E2B144) Rounded-Square Precision Focus Reticle (64dp)
+        // 1. Champagne Gold (#E2B144) Focus Reticle (Precision Rounded Square OR Sports Corner-Bracket [ + ] Tracker)
         Canvas(
             modifier = Modifier
                 .size(reticleSize)
                 .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
+                    scaleX = scaleAnim.value * trackingPulse
+                    scaleY = scaleAnim.value * trackingPulse
                 }
         ) {
             val w = size.width
             val h = size.height
-            val cornerRadius = 14.dp.toPx()
-            val frameStroke = 1.65.dp.toPx()
-            val accentStroke = 2.4.dp.toPx()
-            val tickLen = 7.dp.toPx()
+            if (isSportsTrackingMode) {
+                val bracketLen = 15.dp.toPx()
+                val bracketStroke = 2.4.dp.toPx()
+                val inset = bracketStroke / 2f
+                val crossArm = 5.5.dp.toPx()
+                val crossStroke = 1.8.dp.toPx()
+                val cx = w / 2f
+                val cy = h / 2f
 
-            // Outer rounded-square frame
-            drawRoundRect(
-                color = ChampagneGold.copy(alpha = 0.92f),
-                topLeft = Offset(frameStroke / 2f, frameStroke / 2f),
-                size = Size(w - frameStroke, h - frameStroke),
-                cornerRadius = CornerRadius(cornerRadius, cornerRadius),
-                style = Stroke(width = frameStroke)
-            )
+                // Top-left corner bracket
+                drawLine(ChampagneGold, Offset(inset, inset), Offset(bracketLen, inset), bracketStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(inset, inset), Offset(inset, bracketLen), bracketStroke, StrokeCap.Round)
+                // Top-right corner bracket
+                drawLine(ChampagneGold, Offset(w - bracketLen, inset), Offset(w - inset, inset), bracketStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(w - inset, inset), Offset(w - inset, bracketLen), bracketStroke, StrokeCap.Round)
+                // Bottom-left corner bracket
+                drawLine(ChampagneGold, Offset(inset, h - inset), Offset(bracketLen, h - inset), bracketStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(inset, h - bracketLen), Offset(inset, h - inset), bracketStroke, StrokeCap.Round)
+                // Bottom-right corner bracket
+                drawLine(ChampagneGold, Offset(w - bracketLen, h - inset), Offset(w - inset, h - inset), bracketStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(w - inset, h - bracketLen), Offset(w - inset, h - inset), bracketStroke, StrokeCap.Round)
 
-            // Subtle inner Champagne Gold optical halo
-            drawRoundRect(
-                color = ChampagneGold.copy(alpha = 0.22f),
-                topLeft = Offset(3.5.dp.toPx(), 3.5.dp.toPx()),
-                size = Size(w - 7.dp.toPx(), h - 7.dp.toPx()),
-                cornerRadius = CornerRadius((cornerRadius - 3.dp.toPx()).coerceAtLeast(4f)),
-                style = Stroke(width = 0.8.dp.toPx())
-            )
+                // Soft Champagne Gold inner halo
+                drawRoundRect(
+                    color = ChampagneGold.copy(alpha = 0.24f),
+                    topLeft = Offset(5.dp.toPx(), 5.dp.toPx()),
+                    size = Size(w - 10.dp.toPx(), h - 10.dp.toPx()),
+                    cornerRadius = CornerRadius(10.dp.toPx()),
+                    style = Stroke(width = 0.9.dp.toPx())
+                )
 
-            // Precision edge reticle ticks (top, bottom, left, right midpoints)
-            drawLine(ChampagneGold, Offset(w / 2f, 0f), Offset(w / 2f, tickLen), accentStroke, StrokeCap.Round)
-            drawLine(ChampagneGold, Offset(w / 2f, h), Offset(w / 2f, h - tickLen), accentStroke, StrokeCap.Round)
-            drawLine(ChampagneGold, Offset(0f, h / 2f), Offset(tickLen, h / 2f), accentStroke, StrokeCap.Round)
-            drawLine(ChampagneGold, Offset(w, h / 2f), Offset(w - tickLen, h / 2f), accentStroke, StrokeCap.Round)
+                // Center [ + ] tracking crosshair
+                drawLine(ChampagneGold, Offset(cx - crossArm, cy), Offset(cx + crossArm, cy), crossStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(cx, cy - crossArm), Offset(cx, cy + crossArm), crossStroke, StrokeCap.Round)
+            } else {
+                val cornerRadius = 14.dp.toPx()
+                val frameStroke = 1.65.dp.toPx()
+                val accentStroke = 2.4.dp.toPx()
+                val tickLen = 7.dp.toPx()
 
-            // Crisp center focal point
-            drawCircle(
-                color = ChampagneGold,
-                radius = 2.2.dp.toPx(),
-                center = Offset(w / 2f, h / 2f)
-            )
+                // Outer rounded-square frame
+                drawRoundRect(
+                    color = ChampagneGold.copy(alpha = 0.92f),
+                    topLeft = Offset(frameStroke / 2f, frameStroke / 2f),
+                    size = Size(w - frameStroke, h - frameStroke),
+                    cornerRadius = CornerRadius(cornerRadius, cornerRadius),
+                    style = Stroke(width = frameStroke)
+                )
+
+                // Subtle inner Champagne Gold optical halo
+                drawRoundRect(
+                    color = ChampagneGold.copy(alpha = 0.22f),
+                    topLeft = Offset(3.5.dp.toPx(), 3.5.dp.toPx()),
+                    size = Size(w - 7.dp.toPx(), h - 7.dp.toPx()),
+                    cornerRadius = CornerRadius((cornerRadius - 3.dp.toPx()).coerceAtLeast(4f)),
+                    style = Stroke(width = 0.8.dp.toPx())
+                )
+
+                // Precision edge reticle ticks (top, bottom, left, right midpoints)
+                drawLine(ChampagneGold, Offset(w / 2f, 0f), Offset(w / 2f, tickLen), accentStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(w / 2f, h), Offset(w / 2f, h - tickLen), accentStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(0f, h / 2f), Offset(tickLen, h / 2f), accentStroke, StrokeCap.Round)
+                drawLine(ChampagneGold, Offset(w, h / 2f), Offset(w - tickLen, h / 2f), accentStroke, StrokeCap.Round)
+
+                // Crisp center focal point
+                drawCircle(
+                    color = ChampagneGold,
+                    radius = 2.2.dp.toPx(),
+                    center = Offset(w / 2f, h / 2f)
+                )
+            }
         }
 
         // 2. Floating Vertical Liquid Glass Sun Exposure Slider (140dp tall, continuous drag)

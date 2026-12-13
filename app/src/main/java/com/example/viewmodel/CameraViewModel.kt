@@ -153,6 +153,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var developerTapCount = 0
     private var frameSnapshotProvider: (() -> android.graphics.Bitmap?)? = null
     private var quickThumbnailProvider: (() -> android.graphics.Bitmap?)? = null
+    val sportsFrameRingBuffer = com.example.mode.SportsFrameRingBuffer()
+    private val sportsBurstSessionsLock = Any()
+    private val sportsBurstSessions = mutableMapOf<String, MutableList<kotlinx.coroutines.Deferred<Pair<Int, com.example.mode.SavedSportsFrame?>>>>()
 
     private val modeControllerHost = object : com.example.mode.ModeControllerHost {
         override val appContext: Context
@@ -294,6 +297,54 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onInstantThumbnailPreview(bitmap: android.graphics.Bitmap) {
             _instantThumbnailBitmap.value = bitmap
+        }
+
+        override fun triggerSportsShutterFeedback() {
+            pushInstantCapturePreview()
+            _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
+        }
+
+        override fun grabLatestSportsFrame(): com.example.mode.YuvFrameSnapshot? {
+            return sportsFrameRingBuffer.grabLatestFrame()
+        }
+
+        override fun drainSportsPreCaptureFrames(excludeAtOrAfterTimestampNs: Long): List<com.example.mode.YuvFrameSnapshot> {
+            return sportsFrameRingBuffer.drainPreCaptureFrames(excludeAtOrAfterTimestampNs)
+        }
+
+        override fun releaseSportsFrame(snapshot: com.example.mode.YuvFrameSnapshot) {
+            sportsFrameRingBuffer.release(snapshot)
+        }
+
+        override fun dispatchSportsSingleYuvCapture(
+            mediaCaptureManager: MediaCaptureManager,
+            snapshot: com.example.mode.YuvFrameSnapshot
+        ) {
+            saveSportsSingleYuvFrame(mediaCaptureManager, snapshot)
+        }
+
+        override fun startSportsBurstSession(
+            mediaCaptureManager: MediaCaptureManager,
+            burstGroupId: String,
+            initialFrames: List<com.example.mode.YuvFrameSnapshot>
+        ) {
+            this@CameraViewModel.startSportsBurstSession(mediaCaptureManager, burstGroupId, initialFrames)
+        }
+
+        override fun appendSportsBurstFrame(
+            mediaCaptureManager: MediaCaptureManager,
+            burstGroupId: String,
+            frameIndex: Int,
+            snapshot: com.example.mode.YuvFrameSnapshot
+        ) {
+            this@CameraViewModel.appendSportsBurstFrame(mediaCaptureManager, burstGroupId, frameIndex, snapshot)
+        }
+
+        override fun finalizeSportsBurstSession(
+            mediaCaptureManager: MediaCaptureManager,
+            burstGroupId: String
+        ) {
+            this@CameraViewModel.finalizeSportsBurstSession(mediaCaptureManager, burstGroupId)
         }
 
         override fun dispatchSportsShot(
@@ -1372,21 +1423,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isOemBokehExtensionActive = false
                 portraitPipelineManager.onEnterPortraitMode()
             }
+            if (currentMode == CameraMode.SPORTS && mode != CameraMode.SPORTS) {
+                sportsFrameRingBuffer.clear()
+                if (_uiState.value.showFocusRing) {
+                    scheduleFocusIdleFade(dimDelayMs = 800L, hideAfterDimDelayMs = 600L)
+                }
+            }
             if (!enteringNight) {
                 nightExtensionLatencyMs = null
             }
 
+            val switchingVideoSession = wasVideoSession != enteringVideoSession
+            val switchingSlowMo = wasSlowMo != enteringSlowMo
+            val switchingPortrait = wasPortrait != enteringPortrait
+            val switchingNight = wasNight != enteringNight
+            val switchingDual = wasDual != enteringDual
+            val switchingSpotColor = wasSpotColor != enteringSpotColor
+            val keepsCameraSessionBound = !(switchingVideoSession ||
+                switchingSlowMo ||
+                switchingPortrait ||
+                switchingNight ||
+                switchingDual ||
+                switchingSpotColor)
+
             val updatedState = _uiState.updateAndGet {
-                val switchingVideoSession = wasVideoSession != enteringVideoSession
-                val switchingSlowMo = wasSlowMo != enteringSlowMo
-                val switchingPortrait = wasPortrait != enteringPortrait
-                val switchingNight = wasNight != enteringNight
-                val switchingDual = wasDual != enteringDual
-                val switchingSpotColor = wasSpotColor != enteringSpotColor
                 it.copy(
                     cameraMode = mode,
                     isMoreDrawerExpanded = false,
-                    isCameraReady = if (switchingVideoSession || switchingSlowMo || switchingPortrait || switchingNight || switchingDual || switchingSpotColor) false else it.isCameraReady,
+                    isCameraReady = if (!keepsCameraSessionBound) false else it.isCameraReady,
                     activeCameraPanel = com.example.model.ActiveCameraPanel.NONE,
                     isFilterSelectorOpen = false,
                     isQuickSettingsOpen = false,
@@ -1434,10 +1498,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 applyProSettingsToPreview(immediate = true)
-            } else if (mode != CameraMode.SLOW_MOTION && mode != CameraMode.SPORTS) {
+            } else if (mode != CameraMode.SLOW_MOTION) {
                 proPreviewThrottleJob?.cancel()
                 proPreviewThrottleJob = null
                 clearProSettingsFromPreview()
+            }
+
+            if (keepsCameraSessionBound) {
+                val cam = activeCamera
+                val provider = activeCameraProvider
+                val ctrl = activeCameraControl
+                val info = activeCameraInfo
+                if (cam != null && provider != null && ctrl != null && info != null) {
+                    val bindContext = com.example.mode.CameraBindContext(
+                        camera = cam,
+                        cameraProvider = provider,
+                        cameraControl = ctrl,
+                        cameraInfo = info,
+                        imageCapture = activeImageCapture,
+                        videoCapture = activeVideoCapture,
+                        uiState = _uiState.value,
+                        activeCapability = cap
+                    )
+                    modeRegistry.getController(mode).bindUseCases(bindContext)
+                }
             }
         } else if (curState.isMoreDrawerExpanded) {
             _uiState.update { it.copy(isMoreDrawerExpanded = false) }
@@ -1718,7 +1802,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val targetMinZoom = if (lens.lensType == com.example.model.HardwareLensType.MACRO) lens.minDisplayZoom else overallMin
         val targetMaxZoom = if (lens.lensType == com.example.model.HardwareLensType.MACRO) lens.maxDisplayZoom else overallMax
 
-        if (currentCamId != null && currentCamId == lens.cameraId) {
+        if ((currentCamId != null && currentCamId == lens.cameraId) ||
+            (!lens.isSeparatePhysicalCamera && activeCameraControl != null)
+        ) {
             val targetHw = lens.toHardwareZoom(lens.displayMagnification)
                 .coerceIn(activeBoundHwMinZoom, activeBoundHwMaxZoom)
             activeCameraControl?.setZoomRatio(targetHw)
@@ -1868,7 +1954,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        scheduleFocusIdleFade()
+        if (stateSnapshot.cameraMode == CameraMode.SPORTS) {
+            focusResetJob?.cancel()
+        } else {
+            scheduleFocusIdleFade()
+        }
     }
 
     private fun scheduleFocusIdleFade(
@@ -2869,6 +2959,216 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun saveSportsSingleYuvFrame(
+        mediaCaptureManager: MediaCaptureManager,
+        snapshot: com.example.mode.YuvFrameSnapshot
+    ) {
+        val state = _uiState.value
+        val captureLocation = mediaCaptureManager.getCaptureLocationOrNull(state.isSaveLocationEnabled)
+        _uiState.update {
+            it.copy(
+                inFlightCapturesCount = it.inFlightCapturesCount + 1,
+                isSavingMedia = true
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = try {
+                com.example.mode.SportsBurstProcessor.saveYuvSnapshotToMediaStore(
+                    context = appContext,
+                    snapshot = snapshot,
+                    aspectRatio = state.aspectRatio,
+                    fullScreenAspectRatio = state.fullScreenAspectRatio,
+                    filter = state.selectedFilter,
+                    mirrorSelfie = state.isSelfieMirrorEnabled,
+                    watermarkConfig = state.watermarkConfig,
+                    isSaveLocation = state.isSaveLocationEnabled,
+                    captureLocation = captureLocation,
+                    activeFocalLengthMm = state.activeFocalLengthMm,
+                    filenamePrefix = "StuDO_SPORT_"
+                )
+            } finally {
+                sportsFrameRingBuffer.release(snapshot)
+            }
+            withContext(Dispatchers.Main) {
+                if (saved != null) {
+                    saved.previewBitmap?.takeUnless { it.isRecycled }?.let { bmp ->
+                        _instantThumbnailBitmap.value = bmp
+                    }
+                    val quickItem = MediaItem(
+                        id = saved.uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                        uri = saved.uri,
+                        isVideo = false,
+                        displayName = "StuDO_SPORT_${System.currentTimeMillis()}.jpg",
+                        dateAdded = System.currentTimeMillis() / 1000L,
+                        mimeType = "image/jpeg",
+                        sizeBytes = saved.sizeBytes,
+                        width = saved.width,
+                        height = saved.height
+                    )
+                    _uiState.update { cur ->
+                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
+                        cur.copy(
+                            isCapturing = false,
+                            isShutterSpinnerVisible = false,
+                            lastCapturedUri = saved.uri,
+                            latestMediaItem = quickItem,
+                            galleryItems = if (cur.galleryItems.any { it.uri == saved.uri }) cur.galleryItems else listOf(quickItem) + cur.galleryItems,
+                            inFlightCapturesCount = remaining,
+                            isSavingMedia = remaining > 0
+                        )
+                    }
+                    scheduleGalleryRefresh(
+                        mediaCaptureManager = mediaCaptureManager,
+                        actualSize = android.util.Size(saved.width, saved.height),
+                        actualMp = (saved.width.toDouble() * saved.height.toDouble()) / 1_000_000.0
+                    )
+                } else {
+                    _uiState.update { cur ->
+                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
+                        cur.copy(
+                            isCapturing = false,
+                            isShutterSpinnerVisible = false,
+                            inFlightCapturesCount = remaining,
+                            isSavingMedia = remaining > 0
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSportsBurstSession(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String,
+        initialFrames: List<com.example.mode.YuvFrameSnapshot>
+    ) {
+        synchronized(sportsBurstSessionsLock) {
+            sportsBurstSessions[burstGroupId] = mutableListOf()
+        }
+        initialFrames.forEachIndexed { idx, frame ->
+            appendSportsBurstFrame(mediaCaptureManager, burstGroupId, idx, frame)
+        }
+    }
+
+    private fun appendSportsBurstFrame(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String,
+        frameIndex: Int,
+        snapshot: com.example.mode.YuvFrameSnapshot
+    ) {
+        val state = _uiState.value
+        val captureLocation = mediaCaptureManager.getCaptureLocationOrNull(state.isSaveLocationEnabled)
+        _uiState.update {
+            it.copy(
+                inFlightCapturesCount = it.inFlightCapturesCount + 1,
+                isSavingMedia = true
+            )
+        }
+        val task = kotlinx.coroutines.CompletableDeferred<Pair<Int, com.example.mode.SavedSportsFrame?>>()
+        synchronized(sportsBurstSessionsLock) {
+            sportsBurstSessions.getOrPut(burstGroupId) { mutableListOf() }.add(task)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = com.example.mode.SportsBurstProcessor.saveYuvSnapshotToMediaStore(
+                    context = appContext,
+                    snapshot = snapshot,
+                    aspectRatio = state.aspectRatio,
+                    fullScreenAspectRatio = state.fullScreenAspectRatio,
+                    filter = state.selectedFilter,
+                    mirrorSelfie = state.isSelfieMirrorEnabled,
+                    watermarkConfig = state.watermarkConfig,
+                    isSaveLocation = state.isSaveLocationEnabled,
+                    captureLocation = captureLocation,
+                    activeFocalLengthMm = state.activeFocalLengthMm,
+                    filenamePrefix = "StuDO_BURST_"
+                )
+                if (res?.previewBitmap != null && !res.previewBitmap.isRecycled) {
+                    withContext(Dispatchers.Main) {
+                        _instantThumbnailBitmap.value = res.previewBitmap
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    _uiState.update { cur ->
+                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
+                        cur.copy(
+                            lastCapturedUri = res?.uri ?: cur.lastCapturedUri,
+                            inFlightCapturesCount = remaining,
+                            isSavingMedia = remaining > 0
+                        )
+                    }
+                }
+                task.complete(frameIndex to res)
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    _uiState.update { cur ->
+                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
+                        cur.copy(inFlightCapturesCount = remaining, isSavingMedia = remaining > 0)
+                    }
+                }
+                task.complete(frameIndex to null)
+            } finally {
+                sportsFrameRingBuffer.release(snapshot)
+            }
+        }
+    }
+
+    private fun finalizeSportsBurstSession(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String
+    ) {
+        val tasks = synchronized(sportsBurstSessionsLock) {
+            sportsBurstSessions.remove(burstGroupId)?.toList().orEmpty()
+        }
+        if (tasks.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val results = tasks.mapNotNull {
+                try {
+                    it.await()
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            val savedResults = results.mapNotNull { (idx, frame) ->
+                frame?.let { idx to it }
+            }
+            if (savedResults.isNotEmpty()) {
+                val bestEntry = savedResults.maxByOrNull { it.second.sharpnessScore }
+                val metaMap = LinkedHashMap<String, com.example.mode.BurstFrameMeta>(savedResults.size)
+                for ((idx, frame) in savedResults) {
+                    metaMap[frame.uri.toString()] = com.example.mode.BurstFrameMeta(
+                        burstGroupId = burstGroupId,
+                        frameIndex = idx,
+                        sharpnessScore = frame.sharpnessScore,
+                        isBestShot = (frame.uri == bestEntry?.second?.uri)
+                    )
+                }
+                mediaCaptureManager.burstMetadataStore.putBurstBatch(metaMap)
+            }
+            val refreshedMedia = mediaCaptureManager.getAllMedia()
+            withContext(Dispatchers.Main) {
+                val newest = refreshedMedia.firstOrNull()
+                _instantThumbnailBitmap.value = null
+                _uiState.update { cur ->
+                    cur.copy(
+                        galleryItems = refreshedMedia,
+                        latestMediaItem = newest ?: cur.latestMediaItem,
+                        lastCapturedUri = newest?.uri ?: cur.lastCapturedUri,
+                        galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                        userMessage = if (savedResults.size > 1) {
+                            "Saved ${savedResults.size} burst frames · ★ Best selected"
+                        } else if (savedResults.size == 1) {
+                            "Saved Sports action shot"
+                        } else {
+                            cur.userMessage
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     private fun captureHardwareDepthWithTemporaryUnbind(
         cap: com.example.data.CameraSensorCapability,
         targetRotation: Int,
@@ -3572,6 +3872,59 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 height = 0
             )
             deleteGalleryItem(mediaCaptureManager, fallbackItem)
+        }
+    }
+
+    fun keepBestBurstFrameOnly(mediaCaptureManager: MediaCaptureManager, burstGroupId: String) {
+        val groupItems = _uiState.value.galleryItems.filter { it.burstGroupId == burstGroupId }
+        if (groupItems.size <= 1) return
+
+        val winner = groupItems.firstOrNull { it.isBurstBestShot }
+            ?: groupItems.maxByOrNull { it.burstSharpnessScore }
+            ?: groupItems.first()
+        val losers = groupItems.filter { it.uri != winner.uri }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val removedUris = mutableListOf<String>()
+            var movedCount = 0
+            for (loser in losers) {
+                val res = recycleBinManager.moveToBin(mediaCaptureManager, loser)
+                if (res is com.example.data.RecycleResult.MovedToBin) {
+                    privateOriginalStorage.unlinkGalleryUri(loser.uri)
+                    portraitSidecarStorage.unlinkGalleryUri(loser.uri)
+                    removedUris.add(loser.uri.toString())
+                    movedCount++
+                }
+            }
+            if (removedUris.isNotEmpty()) {
+                mediaCaptureManager.burstMetadataStore.removeEntries(removedUris)
+            }
+            mediaCaptureManager.burstMetadataStore.markBestShotForGroup(burstGroupId, winner.uri.toString())
+
+            val updatedItems = mediaCaptureManager.getAllMedia()
+            val updatedBin = recycleBinManager.getBinItems()
+            val winnerIdx = updatedItems.indexOfFirst { it.uri == winner.uri }.coerceAtLeast(0)
+            val latestValid = updatedItems.firstOrNull()
+
+            withContext(Dispatchers.Main) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        galleryItems = updatedItems,
+                        latestMediaItem = latestValid,
+                        currentGalleryIndex = if (updatedItems.isEmpty()) 0 else winnerIdx,
+                        selectedQuickPhotoUri = updatedItems.getOrNull(winnerIdx)?.uri,
+                        lastCapturedUri = latestValid?.uri,
+                        binItems = updatedBin,
+                        binCount = updatedBin.size,
+                        galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                        userMessage = if (movedCount > 0) {
+                            "Kept ★ Best shot · Moved $movedCount frames to StuDO Bin"
+                        } else {
+                            "Kept ★ Best shot"
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -5335,6 +5688,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         frameSnapshotProvider = null
         quickThumbnailProvider = null
+        sportsFrameRingBuffer.clear()
         modeRegistry.dualPhotoController.releaseDualSessionImmediate()
         modeRegistry.releaseAll()
         dismissScreenFlash()

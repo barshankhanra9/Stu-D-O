@@ -35,7 +35,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -78,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -100,6 +103,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -112,11 +116,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size as CoilSize
+import com.example.R
 import com.example.model.MediaItem
 import com.example.model.PhotoDetails
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassCoolBlueSpecular
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LiquidGlassSurfaceFill
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOCarbon
@@ -138,6 +147,63 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
+sealed interface GalleryEntry {
+    val key: String
+    val primaryItem: MediaItem
+    val allItems: List<MediaItem>
+
+    data class Single(val item: MediaItem) : GalleryEntry {
+        override val key: String = "single_${item.id}_${item.uri}"
+        override val primaryItem: MediaItem = item
+        override val allItems: List<MediaItem> = listOf(item)
+    }
+
+    data class BurstStack(
+        val burstGroupId: String,
+        val frames: List<MediaItem>,
+        val bestFrame: MediaItem
+    ) : GalleryEntry {
+        override val key: String = "burst_$burstGroupId"
+        override val primaryItem: MediaItem = bestFrame
+        override val allItems: List<MediaItem> = frames
+    }
+}
+
+internal fun groupGalleryEntries(items: List<MediaItem>): List<GalleryEntry> {
+    if (items.isEmpty()) return emptyList()
+    val groupedById = items.filter { !it.isVideo && !it.burstGroupId.isNullOrBlank() }
+        .groupBy { it.burstGroupId!! }
+    val emittedGroups = HashSet<String>()
+    val result = ArrayList<GalleryEntry>(items.size)
+
+    for (item in items) {
+        val groupId = item.burstGroupId
+        if (!item.isVideo && !groupId.isNullOrBlank()) {
+            val groupFrames = groupedById[groupId].orEmpty()
+            if (groupFrames.size > 1) {
+                if (emittedGroups.add(groupId)) {
+                    val sortedFrames = groupFrames.sortedWith(
+                        compareBy<MediaItem> { it.burstFrameIndex }.thenBy { it.id }
+                    )
+                    val best = sortedFrames.firstOrNull { it.isBurstBestShot }
+                        ?: sortedFrames.maxByOrNull { it.burstSharpnessScore }
+                        ?: sortedFrames.first()
+                    result.add(
+                        GalleryEntry.BurstStack(
+                            burstGroupId = groupId,
+                            frames = sortedFrames,
+                            bestFrame = best
+                        )
+                    )
+                }
+                continue
+            }
+        }
+        result.add(GalleryEntry.Single(item))
+    }
+    return result
+}
+
 @Composable
 fun PhotoPreviewDialog(
     items: List<MediaItem>,
@@ -155,7 +221,8 @@ fun PhotoPreviewDialog(
     mediaRevision: Long = 0L,
     watermarkUnavailableMessage: String? = null,
     onDismissWatermarkUnavailable: () -> Unit = {},
-    onFallbackEditPhoto: (() -> Unit)? = null
+    onFallbackEditPhoto: (() -> Unit)? = null,
+    onKeepBestBurstFrame: ((burstGroupId: String) -> Unit)? = null
 ) {
     if (items.isEmpty() || currentIndex !in items.indices) {
         return
@@ -166,7 +233,30 @@ fun PhotoPreviewDialog(
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val currentItem = items[currentIndex]
+    val galleryEntries = remember(items) { groupGalleryEntries(items) }
+    val selectedBurstUriByGroup = remember { mutableStateMapOf<String, Uri>() }
+
+    val rawCurrentItem = items[currentIndex]
+    val activeEntryIndex = remember(galleryEntries, rawCurrentItem, currentIndex) {
+        galleryEntries.indexOfFirst { entry ->
+            entry.allItems.any { it.id == rawCurrentItem.id && it.uri == rawCurrentItem.uri }
+        }.takeIf { it >= 0 }
+            ?: galleryEntries.indexOfFirst { entry ->
+                entry.allItems.any { it.uri == rawCurrentItem.uri }
+            }.coerceIn(0, (galleryEntries.size - 1).coerceAtLeast(0))
+    }
+    val activeEntry = galleryEntries.getOrNull(activeEntryIndex)
+    val currentItem = remember(activeEntry, rawCurrentItem, selectedBurstUriByGroup[rawCurrentItem.burstGroupId]) {
+        when (activeEntry) {
+            is GalleryEntry.BurstStack -> {
+                val chosenUri = selectedBurstUriByGroup[activeEntry.burstGroupId]
+                activeEntry.frames.firstOrNull { it.uri == chosenUri }
+                    ?: activeEntry.bestFrame
+            }
+            is GalleryEntry.Single -> activeEntry.item
+            null -> rawCurrentItem
+        }
+    }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showDetailsSheet by remember { mutableStateOf(false) }
@@ -175,12 +265,14 @@ fun PhotoPreviewDialog(
     var isCurrentPhotoZoomed by remember { mutableStateOf(false) }
     val filmstripListState = rememberLazyListState()
 
-    // Smooth horizontal swipe pager
+    // Smooth horizontal swipe pager across stacked gallery entries
     val pagerState = rememberPagerState(
-        initialPage = currentIndex.coerceIn(0, items.size - 1),
-        pageCount = { items.size }
+        initialPage = activeEntryIndex.coerceIn(0, (galleryEntries.size - 1).coerceAtLeast(0)),
+        pageCount = { galleryEntries.size.coerceAtLeast(1) }
     )
 
+    val latestItems by rememberUpdatedState(items)
+    val latestEntries by rememberUpdatedState(galleryEntries)
     val latestCurrentIndex by rememberUpdatedState(currentIndex)
     val latestOnIndexChange by rememberUpdatedState(onIndexChange)
 
@@ -188,18 +280,32 @@ fun PhotoPreviewDialog(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }.collect { page ->
             isCurrentPhotoZoomed = false
-            if (page in items.indices && page != latestCurrentIndex) {
-                latestOnIndexChange(page)
+            val entry = latestEntries.getOrNull(page) ?: return@collect
+            val displayed = when (entry) {
+                is GalleryEntry.BurstStack -> {
+                    val chosen = selectedBurstUriByGroup[entry.burstGroupId] ?: entry.bestFrame.uri
+                    selectedBurstUriByGroup.putIfAbsent(entry.burstGroupId, chosen)
+                    entry.frames.firstOrNull { it.uri == chosen } ?: entry.bestFrame
+                }
+                is GalleryEntry.Single -> entry.item
+            }
+            val flatIndex = latestItems.indexOfFirst { it.id == displayed.id && it.uri == displayed.uri }
+                .takeIf { it >= 0 }
+                ?: latestItems.indexOfFirst { it.uri == displayed.uri }
+            if (flatIndex in latestItems.indices && flatIndex != latestCurrentIndex) {
+                latestOnIndexChange(flatIndex)
             }
         }
     }
 
     // Sync external currentIndex changes to pager and filmstrip
-    LaunchedEffect(currentIndex) {
-        if (pagerState.currentPage != currentIndex && currentIndex in items.indices) {
-            pagerState.animateScrollToPage(currentIndex)
+    LaunchedEffect(activeEntryIndex, galleryEntries.size) {
+        if (activeEntryIndex in galleryEntries.indices) {
+            if (pagerState.currentPage != activeEntryIndex) {
+                pagerState.animateScrollToPage(activeEntryIndex)
+            }
+            filmstripListState.animateScrollToItem(activeEntryIndex)
         }
-        filmstripListState.animateScrollToItem(currentIndex)
     }
 
     // Load authentic EXIF / container metadata asynchronously when Info sheet opens or item updates
@@ -214,6 +320,9 @@ fun PhotoPreviewDialog(
         }
     }
 
+    val activeBurstStack = activeEntry as? GalleryEntry.BurstStack
+    val bottomContentPadding = if (activeBurstStack != null) 208.dp else 124.dp
+
     // Fullscreen Liquid Glass Media Browser Overlay (renders directly in Activity window for accurate edge-to-edge insets)
     Box(
         modifier = Modifier
@@ -224,7 +333,7 @@ fun PhotoPreviewDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 74.dp, bottom = 124.dp),
+                .padding(top = 74.dp, bottom = bottomContentPadding),
             contentAlignment = Alignment.Center
         ) {
             HorizontalPager(
@@ -234,7 +343,15 @@ fun PhotoPreviewDialog(
                     .fillMaxSize()
                     .testTag("gallery_horizontal_pager")
             ) { page ->
-                val pageItem = items.getOrNull(page)
+                val pageEntry = galleryEntries.getOrNull(page)
+                val pageItem = when (pageEntry) {
+                    is GalleryEntry.BurstStack -> {
+                        val chosenUri = selectedBurstUriByGroup[pageEntry.burstGroupId] ?: pageEntry.bestFrame.uri
+                        pageEntry.frames.firstOrNull { it.uri == chosenUri } ?: pageEntry.bestFrame
+                    }
+                    is GalleryEntry.Single -> pageEntry.item
+                    null -> null
+                }
                 if (pageItem != null) {
                     if (pageItem.isVideo) {
                         VideoPlayerView(
@@ -263,8 +380,8 @@ fun PhotoPreviewDialog(
             onEditPortrait != null &&
             (isPortraitEditable?.invoke(currentItem) == true)
         PhotoPreviewTopToolbar(
-            currentIndex = currentIndex,
-            totalCount = items.size,
+            currentIndex = activeEntryIndex,
+            totalCount = galleryEntries.size,
             currentItem = currentItem,
             showDetailsSheet = showDetailsSheet,
             binCount = binCount,
@@ -288,7 +405,33 @@ fun PhotoPreviewDialog(
             onRequestDelete = { showDeleteConfirm = true }
         )
 
-        // Bottom Filmstrip Carousel: Completely visible above the navigation bar
+        // Burst Stack Frame Scrubber + ★ BEST indicator + Keep Best Only CTA
+        if (activeBurstStack != null && !showDetailsSheet) {
+            val activeFrame = currentItem
+            BurstStackControlBar(
+                stack = activeBurstStack,
+                selectedFrame = activeFrame,
+                mediaRevision = mediaRevision,
+                onSelectFrame = { frame ->
+                    selectedBurstUriByGroup[activeBurstStack.burstGroupId] = frame.uri
+                    val flatIdx = items.indexOfFirst { it.id == frame.id && it.uri == frame.uri }
+                        .takeIf { it >= 0 }
+                        ?: items.indexOfFirst { it.uri == frame.uri }
+                    if (flatIdx in items.indices) {
+                        onIndexChange(flatIdx)
+                    }
+                },
+                onKeepBestOnly = if (onKeepBestBurstFrame != null) {
+                    { onKeepBestBurstFrame(activeBurstStack.burstGroupId) }
+                } else null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 104.dp, start = 12.dp, end = 12.dp)
+            )
+        }
+
+        // Bottom Filmstrip Carousel (Burst stacks collapse into single stacked cards with BURST • XX badge)
         if (!showDetailsSheet) {
             Box(
                 modifier = Modifier
@@ -314,30 +457,87 @@ fun PhotoPreviewDialog(
                         .fillMaxWidth()
                         .testTag("gallery_filmstrip_row")
                 ) {
-                    itemsIndexed(items, key = { _, item -> "${item.id}_${item.uri}" }) { index, item ->
-                        val isSelected = (index == currentIndex)
+                    itemsIndexed(galleryEntries, key = { _, entry -> entry.key }) { entryIdx, entry ->
+                        val isSelected = (entryIdx == activeEntryIndex)
+                        val repItem = when (entry) {
+                            is GalleryEntry.BurstStack -> {
+                                val chosen = selectedBurstUriByGroup[entry.burstGroupId]
+                                entry.frames.firstOrNull { it.uri == chosen } ?: entry.bestFrame
+                            }
+                            is GalleryEntry.Single -> entry.item
+                        }
                         Box(
                             modifier = Modifier
                                 .size(62.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(StuDOCarbon)
-                                .border(
-                                    width = if (isSelected) 2.5.dp else 0.8.dp,
-                                    color = if (isSelected) StuDOFocusYellow else Color.White.copy(alpha = 0.25f),
-                                    shape = RoundedCornerShape(10.dp)
+                                .then(
+                                    if (entry is GalleryEntry.BurstStack) {
+                                        Modifier.testTag("burst_stack_filmstrip_card_${entry.burstGroupId}")
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                                 .clickable {
-                                    onIndexChange(index)
+                                    val flatIdx = items.indexOfFirst { it.id == repItem.id && it.uri == repItem.uri }
+                                        .takeIf { it >= 0 }
+                                        ?: items.indexOfFirst { it.uri == repItem.uri }
+                                    if (flatIdx in items.indices) {
+                                        onIndexChange(flatIdx)
+                                    }
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(index)
+                                        pagerState.animateScrollToPage(entryIdx)
                                     }
                                 }
                         ) {
-                            MediaThumbnailView(
-                                item = item,
-                                modifier = Modifier.fillMaxSize(),
-                                mediaRevision = mediaRevision
-                            )
+                            if (entry is GalleryEntry.BurstStack) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .offset(x = 3.dp, y = (-3).dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = ChampagneGold.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StuDOCarbon)
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 0.8.dp,
+                                        color = if (isSelected) StuDOFocusYellow else Color.White.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                            ) {
+                                MediaThumbnailView(
+                                    item = repItem,
+                                    modifier = Modifier.fillMaxSize(),
+                                    mediaRevision = mediaRevision
+                                )
+                                if (entry is GalleryEntry.BurstStack) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .padding(vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.burst_stack_badge, entry.frames.size),
+                                            color = ChampagneGold,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 7.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1593,3 +1793,167 @@ private fun VideoPlayerView(
         }
     }
 }
+
+@Composable
+private fun BurstStackControlBar(
+    stack: GalleryEntry.BurstStack,
+    selectedFrame: MediaItem,
+    mediaRevision: Long,
+    onSelectFrame: (MediaItem) -> Unit,
+    onKeepBestOnly: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val selectedIdx = remember(stack.frames, selectedFrame.uri) {
+        stack.frames.indexOfFirst { it.uri == selectedFrame.uri }.coerceAtLeast(0)
+    }
+    val bestBadgeText = stringResource(R.string.burst_best_badge)
+    val keepBestText = stringResource(R.string.burst_keep_best_only)
+    val burstHeader = stringResource(R.string.burst_stack_badge, stack.frames.size)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                cornerRadius = 20.dp,
+                topColor = GlassObsidianTop.copy(alpha = 0.72f),
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.84f),
+                borderWidth = 0.9.dp,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.14f,
+                specularSheenAlpha = 0.12f
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("burst_stack_control_bar"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ChampagneGold.copy(alpha = 0.16f))
+                        .border(
+                            width = 0.8.dp,
+                            color = ChampagneGold.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "$burstHeader · ${selectedIdx + 1}/${stack.frames.size}",
+                        color = ChampagneGold,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (selectedFrame.isBurstBestShot || selectedFrame.uri == stack.bestFrame.uri) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ChampagneGold)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .testTag("burst_best_shot_badge")
+                    ) {
+                        Text(
+                            text = bestBadgeText,
+                            color = StuDOBlack,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            if (onKeepBestOnly != null) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            isActive = true,
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.24f
+                        )
+                        .clickable { onKeepBestOnly() }
+                        .padding(horizontal = 12.dp)
+                        .testTag("burst_keep_best_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = keepBestText,
+                        color = ChampagneGold,
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("burst_frame_scrubber")
+        ) {
+            itemsIndexed(stack.frames, key = { idx, frame -> "scrub_${idx}_${frame.uri}" }) { idx, frame ->
+                val isSelected = frame.uri == selectedFrame.uri
+                val isBest = frame.isBurstBestShot || frame.uri == stack.bestFrame.uri
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(StuDOCarbon)
+                        .border(
+                            width = if (isSelected) 2.2.dp else if (isBest) 1.4.dp else 0.8.dp,
+                            color = when {
+                                isSelected -> StuDOWhite
+                                isBest -> ChampagneGold
+                                else -> Color.White.copy(alpha = 0.22f)
+                            },
+                            shape = RoundedCornerShape(9.dp)
+                        )
+                        .clickable { onSelectFrame(frame) }
+                        .testTag("burst_scrubber_item_$idx")
+                ) {
+                    MediaThumbnailView(
+                        item = frame,
+                        modifier = Modifier.fillMaxSize(),
+                        mediaRevision = mediaRevision
+                    )
+                    if (isBest) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(ChampagneGold)
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "★",
+                                color = StuDOBlack,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

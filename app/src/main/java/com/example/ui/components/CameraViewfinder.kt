@@ -141,7 +141,6 @@ private data class CameraCoreBindingConfig(
     val selectedSlowMotionFps: Int = 60,
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
-    val isSportsMode: Boolean = false,
     val isDualMode: Boolean = false,
     val isSpotColorMode: Boolean = false,
     val isSpotColorVideo: Boolean = false,
@@ -227,6 +226,7 @@ private class ViewfinderSessionHolder {
     val isHistogramActive = AtomicBoolean(false)
     val isBackdropActive = AtomicBoolean(false)
     val isPortraitActive = AtomicBoolean(false)
+    val isSportsModeActive = AtomicBoolean(false)
     val portraitBlurIntensity = AtomicReference(0.62f)
     val portraitFocusX = AtomicReference<Float?>(null)
     val portraitFocusY = AtomicReference<Float?>(null)
@@ -431,6 +431,7 @@ fun CameraViewfinder(
     onDualPipOffsetChanged: (Offset) -> Unit = {},
     onSpotColorGlReady: (SpotColorGLSurfaceView?) -> Unit = {},
     onSpotColorSampled: (SpotColorSample, Float, Float) -> Unit = { _, _, _ -> },
+    sportsFrameRingBuffer: com.example.mode.SportsFrameRingBuffer? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -485,6 +486,7 @@ fun CameraViewfinder(
     val latestOnDualPipOffsetChanged by rememberUpdatedState(onDualPipOffsetChanged)
     val latestOnSpotColorGlReady by rememberUpdatedState(onSpotColorGlReady)
     val latestOnSpotColorSampled by rememberUpdatedState(onSpotColorSampled)
+    val latestSportsFrameRingBuffer by rememberUpdatedState(sportsFrameRingBuffer)
 
     DisposableEffect(Unit) {
         val provider: () -> Bitmap? = {
@@ -730,9 +732,15 @@ fun CameraViewfinder(
     }
 
     SideEffect {
+        val isSportsActive = uiState.cameraMode == CameraMode.SPORTS && !shouldPausePreview
+        session.isSportsModeActive.set(isSportsActive)
         session.isAnalysisPaused.set(
             shouldPausePreview ||
-                (!uiState.isHistogramEnabled && !isFramedBackdropWanted && !isPortraitWanted && !isProAssistWanted) ||
+                (!uiState.isHistogramEnabled &&
+                    !isFramedBackdropWanted &&
+                    !isPortraitWanted &&
+                    !isProAssistWanted &&
+                    !isSportsActive) ||
                 isVideoMode
         )
         session.isHistogramActive.set(!shouldPausePreview && uiState.isHistogramEnabled && !isVideoMode)
@@ -760,7 +768,7 @@ fun CameraViewfinder(
         }
     }
 
-    // 85ms dark optical shutter-curtain dip (alpha = 0.55f) paired with crisp 120ms Champagne Gold 1.5dp rim glow
+    // 85ms dark optical shutter-curtain dip paired with crisp 140ms Champagne Gold (#E2B144, 2dp stroke) border glow
     LaunchedEffect(uiState.shutterFlashTrigger) {
         val state = latestUiState
         val isScreenFlashCapture = state.isScreenFlashOverlayVisible ||
@@ -780,7 +788,7 @@ fun CameraViewfinder(
                 launch {
                     borderGlowAlpha.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
                     )
                 }
             }
@@ -1161,25 +1169,29 @@ fun CameraViewfinder(
                 }
                 if (activeBorderFlash > 0.01f) {
                     val champagneGold = Color(0xFFE2B144)
+                    val goldStrokePx = 2.dp.toPx()
+                    val goldInset = goldStrokePx / 2f
+                    val goldRadius = (cornerRadiusPx - goldInset).coerceAtLeast(0f)
+                    val goldCornerRadius = CornerRadius(goldRadius, goldRadius)
                     drawRoundRect(
-                        color = champagneGold.copy(alpha = 0.92f * activeBorderFlash),
-                        topLeft = Offset(inset, inset),
+                        color = champagneGold.copy(alpha = 0.96f * activeBorderFlash),
+                        topLeft = Offset(goldInset, goldInset),
                         size = Size(
-                            (size.width - strokePx).coerceAtLeast(0f),
-                            (size.height - strokePx).coerceAtLeast(0f)
+                            (size.width - goldStrokePx).coerceAtLeast(0f),
+                            (size.height - goldStrokePx).coerceAtLeast(0f)
                         ),
-                        cornerRadius = cr,
-                        style = Stroke(width = strokePx)
+                        cornerRadius = goldCornerRadius,
+                        style = Stroke(width = goldStrokePx)
                     )
                     drawRoundRect(
-                        color = champagneGold.copy(alpha = 0.34f * activeBorderFlash),
-                        topLeft = Offset(strokePx, strokePx),
+                        color = champagneGold.copy(alpha = 0.42f * activeBorderFlash),
+                        topLeft = Offset(goldStrokePx, goldStrokePx),
                         size = Size(
-                            (size.width - strokePx * 2f).coerceAtLeast(0f),
-                            (size.height - strokePx * 2f).coerceAtLeast(0f)
+                            (size.width - goldStrokePx * 2f).coerceAtLeast(0f),
+                            (size.height - goldStrokePx * 2f).coerceAtLeast(0f)
                         ),
-                        cornerRadius = cr,
-                        style = Stroke(width = strokePx * 2.2f)
+                        cornerRadius = goldCornerRadius,
+                        style = Stroke(width = goldStrokePx * 2.4f)
                     )
                 }
             }
@@ -1603,6 +1615,7 @@ fun CameraViewfinder(
                         point = uiState.focusPoint,
                         visible = uiState.showFocusRing,
                         isDimmed = uiState.isFocusRingDimmed,
+                        isSportsTrackingMode = uiState.cameraMode == CameraMode.SPORTS,
                         exposureIndex = uiState.exposureIndex,
                         minExposureIndex = uiState.minExposureIndex,
                         maxExposureIndex = uiState.maxExposureIndex,
@@ -1658,21 +1671,27 @@ fun CameraViewfinder(
         }
 
         // Scope binding config strictly to hardware-session parameters:
-        // - Switching PHOTO <-> PRO reuses the identical still pipeline without camera restart
+        // - Switching PHOTO <-> PRO <-> SPORTS reuses the identical Preview + ImageCapture + High-Res ImageAnalysis session (0ms flicker)
         // - Switching into or out of PORTRAIT triggers clean unbindAll() and lifecycle isolation
-        // - Toggling HDR never unbinds CameraX
+        // - Toggling HDR never unbinds CameraX unless needed on PHOTO
         // - Opening Settings/Overlays freezes camera rebinding so changes apply once upon close
         val isSlowMotionMode = uiState.cameraMode == CameraMode.SLOW_MOTION
-        val isSportsMode = uiState.cameraMode == CameraMode.SPORTS
         val isDualMode = uiState.isDualCaptureMode
         val isSpotColorMode = uiState.isSpotColorMode
         val isSpotColorVideo = uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO
+        val effectiveHdrEnabled = uiState.cameraMode == CameraMode.PHOTO && uiState.isHdrEnabled
         val isFlashOffForZsl = if (uiState.lensFacing == CameraSelector.LENS_FACING_FRONT) {
             uiState.screenFlashMode == ScreenFlashMode.OFF ||
                 (uiState.screenFlashMode == ScreenFlashMode.AUTO && !uiState.isScreenFlashLowLightDetected)
         } else {
             uiState.flashMode == FlashMode.OFF
         }
+        val isStillCoreAnalysisMode = !isVideoMode &&
+            !isDualMode &&
+            !isSpotColorMode &&
+            uiState.cameraMode != CameraMode.PORTRAIT &&
+            uiState.cameraMode != CameraMode.NIGHT &&
+            !effectiveHdrEnabled
         val liveRequest = CameraBindingRequest(
             core = CameraCoreBindingConfig(
                 lensFacing = uiState.lensFacing,
@@ -1684,11 +1703,10 @@ fun CameraViewfinder(
                 selectedSlowMotionFps = if (isSlowMotionMode) uiState.selectedSlowMotionFps else 60,
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
-                isSportsMode = isSportsMode,
                 isDualMode = isDualMode,
                 isSpotColorMode = isSpotColorMode,
                 isSpotColorVideo = isSpotColorVideo,
-                isHdrEnabled = uiState.isHdrEnabled,
+                isHdrEnabled = effectiveHdrEnabled,
                 isFlashOffForZsl = isFlashOffForZsl,
                 capturePriority = if (!isVideoMode) uiState.capturePriority else null,
                 videoQuality = if (isVideoMode) uiState.videoQuality else null,
@@ -1699,9 +1717,11 @@ fun CameraViewfinder(
                 viewfinderRebindKey = uiState.viewfinderRebindKey
             ),
             isAnalysisNeeded = !isVideoMode && !isDualMode && !isSpotColorMode && (
-                uiState.isHistogramEnabled ||
+                isStillCoreAnalysisMode ||
+                    uiState.isHistogramEnabled ||
                     uiState.cameraMode == CameraMode.PORTRAIT ||
                     uiState.cameraMode == CameraMode.PRO ||
+                    uiState.cameraMode == CameraMode.SPORTS ||
                     isProAssistWanted
                 )
         )
@@ -1738,6 +1758,7 @@ fun CameraViewfinder(
                     try {
                         session.boundImageCapture?.targetRotation = rotation
                         session.boundVideoCapture?.targetRotation = rotation
+                        session.boundImageAnalysis?.targetRotation = rotation
                     } catch (_: Throwable) {}
                 }
             }
@@ -2217,7 +2238,7 @@ fun CameraViewfinder(
                         cameraProvider = cameraProvider,
                         selector = selector,
                         capturePriority = targetBindingRequest.core.capturePriority,
-                        isSportsMode = targetBindingRequest.core.isSportsMode,
+                        isSportsMode = false,
                         isNightMode = targetBindingRequest.core.isNightMode,
                         isHdrEnabled = snapshotState.isHdrEnabled,
                         initialFlashMode = initialFlashMode
@@ -2428,7 +2449,10 @@ fun CameraViewfinder(
                                     val (analysis, exec) = buildCombinedImageAnalysis(
                                         mainExecutor = mainExecutor,
                                         session = session,
-                                        aspectRatio = targetBindingRequest.core.aspectRatio,
+                                        aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                        targetRotation = displayRotation,
+                                        preferHighResolution = false,
+                                        sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
                                         onHistogramData = { bins -> latestOnHistogramData(bins) },
                                         onHistogramSampled = { data -> latestOnHistogramSampled(data) },
                                         onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
@@ -2478,17 +2502,20 @@ fun CameraViewfinder(
                         } else if (targetBindingRequest.isAnalysisNeeded) {
                             latestOnPortraitOemExtensionChanged(false)
                             latestOnNightBindingChanged(false, null)
-                            val (analysis, exec) = buildCombinedImageAnalysis(
+                            val (highResAnalysis, highResExec) = buildCombinedImageAnalysis(
                                 mainExecutor = mainExecutor,
                                 session = session,
-                                aspectRatio = targetBindingRequest.core.aspectRatio,
+                                aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                targetRotation = displayRotation,
+                                preferHighResolution = true,
+                                sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
                                 onHistogramData = { bins -> latestOnHistogramData(bins) },
                                 onHistogramSampled = { data -> latestOnHistogramSampled(data) },
                                 onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
                                 onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
                             )
-                            session.analysisExecutor = exec
-                            session.boundImageAnalysis = analysis
+                            session.analysisExecutor = highResExec
+                            session.boundImageAnalysis = highResAnalysis
 
                             try {
                                 val primaryPreview = buildPreviewUseCase()
@@ -2497,7 +2524,7 @@ fun CameraViewfinder(
                                     selector,
                                     primaryPreview,
                                     imageCapture,
-                                    analysis
+                                    highResAnalysis
                                 )
                                 attachBoundPreview(primaryPreview)
                                 session.boundImageCapture = imageCapture
@@ -2505,29 +2532,65 @@ fun CameraViewfinder(
                             } catch (e: Throwable) {
                                 android.util.Log.w(
                                     "CameraViewfinder",
-                                    "3-use-case binding unsupported or failed; disabling live histogram analysis",
+                                    "High-res 3-use-case binding unsupported; retrying with VGA ImageAnalysis before 2-use-case fallback",
                                     e
                                 )
                                 session.clearAnalysis()
                                 try {
                                     cameraProvider.unbindAll()
                                 } catch (_: Throwable) {}
-                                val twoUseCasePreview = buildPreviewUseCase()
-                                val bound = cameraProvider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    selector,
-                                    twoUseCasePreview,
-                                    imageCapture
+                                val (vgaAnalysis, vgaExec) = buildCombinedImageAnalysis(
+                                    mainExecutor = mainExecutor,
+                                    session = session,
+                                    aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                    targetRotation = displayRotation,
+                                    preferHighResolution = false,
+                                    sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
+                                    onHistogramData = { bins -> latestOnHistogramData(bins) },
+                                    onHistogramSampled = { data -> latestOnHistogramSampled(data) },
+                                    onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
+                                    onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
                                 )
-                                attachBoundPreview(twoUseCasePreview)
-                                session.boundImageCapture = imageCapture
-                                bound
+                                session.analysisExecutor = vgaExec
+                                session.boundImageAnalysis = vgaAnalysis
+                                try {
+                                    val vgaThreePreview = buildPreviewUseCase()
+                                    val bound = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        selector,
+                                        vgaThreePreview,
+                                        imageCapture,
+                                        vgaAnalysis
+                                    )
+                                    attachBoundPreview(vgaThreePreview)
+                                    session.boundImageCapture = imageCapture
+                                    bound
+                                } catch (e2: Throwable) {
+                                    android.util.Log.w(
+                                        "CameraViewfinder",
+                                        "3-use-case binding unsupported; falling back to 2-use-case Preview + ImageCapture",
+                                        e2
+                                    )
+                                    session.clearAnalysis()
+                                    try {
+                                        cameraProvider.unbindAll()
+                                    } catch (_: Throwable) {}
+                                    val twoUseCasePreview = buildPreviewUseCase()
+                                    val bound = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        selector,
+                                        twoUseCasePreview,
+                                        imageCapture
+                                    )
+                                    attachBoundPreview(twoUseCasePreview)
+                                    session.boundImageCapture = imageCapture
+                                    bound
+                                }
                             }
                         } else {
                             latestOnPortraitOemExtensionChanged(false)
                             latestOnNightBindingChanged(false, null)
                             val canUsePhotoExtension = snapshotState.cameraMode == CameraMode.PHOTO &&
-                                !targetBindingRequest.core.isSportsMode &&
                                 snapshotState.rawCaptureMode == com.example.model.RawCaptureMode.OFF
                             val photoExtSelector = if (canUsePhotoExtension) {
                                 resolveStandardPhotoExtensionSelector(
@@ -3701,25 +3764,46 @@ private fun buildPortraitImageAnalysis(
 private fun buildCombinedImageAnalysis(
     mainExecutor: java.util.concurrent.Executor,
     session: ViewfinderSessionHolder,
-    @Suppress("UNUSED_PARAMETER") aspectRatio: CaptureAspectRatio,
+    aspectRatio: CaptureAspectRatio,
+    targetRotation: Int = Surface.ROTATION_0,
+    preferHighResolution: Boolean = true,
+    sportsFrameRingBufferProvider: () -> com.example.mode.SportsFrameRingBuffer? = { null },
     onHistogramData: (List<Float>) -> Unit,
     onHistogramSampled: (com.example.model.HistogramData) -> Unit,
     onBackdropBitmap: (Bitmap) -> Unit,
     onProAssistFrame: (com.example.util.ProAssistOverlayFrame?) -> Unit = {}
 ): Pair<ImageAnalysis, java.util.concurrent.Executor> {
     val exec = Dispatchers.Default.asExecutor()
-    val analysisSize = android.util.Size(640, 480)
-    val analysisRes = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-        .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-        .setResolutionStrategy(
-            androidx.camera.core.resolutionselector.ResolutionStrategy(
-                analysisSize,
-                androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+    val aspectStrategy = if (aspectRatio == CaptureAspectRatio.RATIO_16_9) {
+        androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+    } else {
+        androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+    }
+    val analysisRes = if (preferHighResolution) {
+        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+            .setAllowedResolutionMode(
+                androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
             )
-        )
-        .build()
+            .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(
+                androidx.camera.core.resolutionselector.ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+            )
+            .build()
+    } else {
+        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(
+                androidx.camera.core.resolutionselector.ResolutionStrategy(
+                    android.util.Size(640, 480),
+                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                )
+            )
+            .build()
+    }
     val analysis = ImageAnalysis.Builder()
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+        .setTargetRotation(targetRotation)
         .setResolutionSelector(analysisRes)
         .build()
     var lastHistogramNs = 0L
@@ -3732,6 +3816,13 @@ private fun buildCombinedImageAnalysis(
         try {
             if (!session.isDisposed.get() && !session.isAnalysisPaused.get()) {
                 val nowNs = System.nanoTime()
+                if (session.isSportsModeActive.get()) {
+                    sportsFrameRingBufferProvider()?.offerImageProxy(
+                        imageProxy = imageProxy,
+                        isFrontCamera = session.isFrontCamera.get()
+                    )
+                }
+
                 val wantHistogram = session.isHistogramActive.get() && (nowNs - lastHistogramNs >= 66_000_000L)
                 val wantBackdrop = session.isBackdropActive.get() && (nowNs - lastBackdropNs >= 260_000_000L)
                 val wantPeaking = session.isProPeakingActive.get()
@@ -3766,6 +3857,7 @@ private fun buildCombinedImageAnalysis(
                     } catch (_: Throwable) {
                         0f
                     }
+                    val adaptiveStep = maxOf(com.example.util.ProAssistAnalyzer.DEFAULT_SUBSAMPLE_STEP, imageProxy.width / 320)
                     val frame = proAssistAnalyzer.analyzeImageProxy(
                         imageProxy = imageProxy,
                         isFrontCamera = session.isFrontCamera.get(),
@@ -3774,7 +3866,8 @@ private fun buildCombinedImageAnalysis(
                         peakingThreshold = session.proPeakingThreshold.get(),
                         enableZebra = wantZebra,
                         zebraLumaThreshold = session.proZebraLumaThreshold.get(),
-                        previewAspectRatio = previewAspect
+                        previewAspectRatio = previewAspect,
+                        subsampleStepOverride = adaptiveStep
                     )
                     mainExecutor.execute {
                         if (!session.isDisposed.get() &&
@@ -3801,7 +3894,8 @@ private fun sampleHistogramBins(
     onHistogramData: (List<Float>) -> Unit,
     onHistogramSampled: (com.example.model.HistogramData) -> Unit
 ) {
-    val sampled = com.example.util.HistogramSampler.sampleImageProxy(imageProxy, scratch)
+    val adaptiveStep = maxOf(com.example.util.HistogramSampler.SUBSAMPLE_STEP, imageProxy.width / 160)
+    val sampled = com.example.util.HistogramSampler.sampleImageProxy(imageProxy, scratch, step = adaptiveStep)
     if (!sampled.hasData) return
     mainExecutor.execute {
         if (!session.isDisposed.get() && session.isHistogramActive.get()) {

@@ -97,7 +97,6 @@ import com.example.ui.components.SpotColorLoupeOverlay
 import com.example.ui.components.SportsHudOverlay
 import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
-import com.example.ui.components.ViewfinderOpticalSpecEngraving
 import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -759,7 +758,8 @@ fun CameraScreen(
                 onSpotColorGlReady = { glView -> viewModel.attachSpotColorGlView(glView) },
                 onSpotColorSampled = { sample, nx, ny ->
                     viewModel.setSpotColorSampled(sample, nx, ny)
-                }
+                },
+                sportsFrameRingBuffer = viewModel.sportsFrameRingBuffer
             )
 
             val isFullScreenModalOpen = uiState.isSettingsOpen ||
@@ -923,27 +923,6 @@ fun CameraScreen(
                     )
                 }
 
-                // Sleek Leica-style optical spec engraving above the viewfinder showing live output megapixels
-                AnimatedVisibility(
-                    visible = !uiState.isAnyVideoCaptureMode &&
-                        uiState.cameraMode != CameraMode.NIGHT &&
-                        uiState.cameraMode != CameraMode.PANORAMA &&
-                        uiState.cameraMode != CameraMode.TIMELAPSE &&
-                        !uiState.isQuickSettingsOpen &&
-                        !uiState.isFilterSelectorOpen &&
-                        !uiState.isVideoSettingsPanelOpen &&
-                        !uiState.isMoreDrawerExpanded &&
-                        !uiState.isSettingsOpen,
-                    enter = fadeIn(animationSpec = tween(180)),
-                    exit = fadeOut(animationSpec = tween(140)),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 58.dp)
-                ) {
-                    ViewfinderOpticalSpecEngraving(uiState = uiState)
-                }
-
                 // Night Mode Top Viewfinder Liquid Glass Status & Auto/Max Pill
                 AnimatedVisibility(
                     visible = uiState.cameraMode == CameraMode.NIGHT &&
@@ -1078,11 +1057,13 @@ fun CameraScreen(
                     )
                 }
 
-                // Sports / Action Floating Liquid Glass Motion-Freeze & Burst HUD
+                // Sports / Action Floating Liquid Glass Burst Counter Pill (visible only while bursting)
                 AnimatedVisibility(
-                    visible = uiState.cameraMode == CameraMode.SPORTS && !uiState.isMoreDrawerExpanded,
-                    enter = slideInVertically { it / 2 } + fadeIn(tween(180)),
-                    exit = slideOutVertically { it / 2 } + fadeOut(tween(150)),
+                    visible = uiState.cameraMode == CameraMode.SPORTS &&
+                        uiState.isSportsBurstActive &&
+                        !uiState.isMoreDrawerExpanded,
+                    enter = slideInVertically { it / 2 } + fadeIn(tween(120)),
+                    exit = slideOutVertically { it / 2 } + fadeOut(tween(110)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -1169,7 +1150,10 @@ fun CameraScreen(
                             viewModel.dismissWatermarkOriginalUnavailableDialog()
                             viewModel.openPhotoEditor(unavailableUri)
                         }
-                    } else null
+                    } else null,
+                    onKeepBestBurstFrame = { burstGroupId ->
+                        viewModel.keepBestBurstFrameOnly(mediaCaptureManager, burstGroupId)
+                    }
                 )
             }
 

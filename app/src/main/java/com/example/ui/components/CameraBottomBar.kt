@@ -161,7 +161,7 @@ fun CameraBottomBar(
         if (uiState.shutterFlashTrigger > 0L) {
             shutterRingPulse.snapTo(0f)
             shutterSweepProgress.snapTo(0f)
-            thumbPopScale.snapTo(0.82f)
+            thumbPopScale.snapTo(0.84f)
             thumbRimFlashAlpha.snapTo(1f)
             launch {
                 val pulseMs = if (latestIsVideoBasedMode) 360 else 140
@@ -178,18 +178,18 @@ fun CameraBottomBar(
             }
             launch {
                 thumbPopScale.animateTo(
-                    targetValue = 1.04f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 920f)
+                    targetValue = 1.06f,
+                    animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing)
                 )
                 thumbPopScale.animateTo(
                     targetValue = 1.0f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f)
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f)
                 )
             }
             launch {
                 thumbRimFlashAlpha.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
                 )
             }
         }
@@ -370,14 +370,25 @@ fun CameraBottomBar(
                                 cornerRadius = 20.dp,
                                 topColor = LiquidGlassSurfaceFill,
                                 bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
-                                borderWidth = if (thumbBorderFlash > 0.05f) 1.5.dp else 1.dp,
-                                coolHighlightAlpha = (0.28f + thumbBorderFlash * 0.65f).coerceAtMost(0.95f),
-                                warmHighlightAlpha = (0.05f + thumbBorderFlash * 0.45f).coerceAtMost(0.65f),
-                                specularSheenAlpha = (0.14f + thumbBorderFlash * 0.30f).coerceAtMost(0.55f),
+                                borderWidth = if (thumbBorderFlash > 0.02f) 2.dp else 1.dp,
+                                coolHighlightAlpha = (0.28f + thumbBorderFlash * 0.70f).coerceAtMost(1f),
+                                warmHighlightAlpha = (0.05f + thumbBorderFlash * 0.50f).coerceAtMost(0.8f),
+                                specularSheenAlpha = (0.14f + thumbBorderFlash * 0.45f).coerceAtMost(0.75f),
                                 activeGlowColor = if (thumbBorderFlash > 0.02f) {
-                                    ChampagneGold.copy(alpha = thumbBorderFlash * 0.95f)
+                                    Color.White.copy(alpha = thumbBorderFlash)
                                 } else {
                                     null
+                                }
+                            )
+                            .then(
+                                if (thumbBorderFlash > 0.02f) {
+                                    Modifier.border(
+                                        width = 2.dp,
+                                        color = Color.White.copy(alpha = thumbBorderFlash * 0.96f),
+                                        shape = RoundedCornerShape(20.dp)
+                                    )
+                                } else {
+                                    Modifier
                                 }
                             )
                             .liquidTactileClickable(enabled = galleryClickable) {

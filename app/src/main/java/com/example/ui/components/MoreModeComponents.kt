@@ -715,53 +715,56 @@ fun PanoramaHudOverlay(
 }
 
 /**
- * Floating Liquid Glass Sports / Action HUD above the shutter:
- * - Idle: displays live motion-freeze status (`⚡ 1/1000s • HOLD FOR BURST`) in JetBrains Mono.
- * - Active Burst: highlights live frame counter (`BURST • 01`, `02`...) in Champagne Gold.
+ * Floating Liquid Glass Sports / Action Burst HUD above the shutter:
+ * - Hidden when idle to keep the Sports viewfinder clean.
+ * - While actively holding the shutter button, displays a compact frosted Liquid Glass
+ *   `BURST • 01`, `BURST • 02` counter pill, fading out immediately on release.
  */
 @Composable
 fun SportsHudOverlay(
     uiState: CameraUiState,
     modifier: Modifier = Modifier
 ) {
-    val isBurst = uiState.isSportsBurstActive
-    val statusText = if (isBurst) {
-        stringResource(R.string.sports_hud_burst_counter, uiState.sportsBurstCount.coerceAtLeast(1))
-    } else {
-        stringResource(R.string.sports_hud_hold_hint, uiState.sportsShutterSpeedText)
-    }
-
-    Row(
+    AnimatedVisibility(
+        visible = uiState.isSportsBurstActive,
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(110)),
         modifier = modifier
-            .liquidGlassSurface(
-                shape = RoundedCornerShape(20.dp),
-                cornerRadius = 20.dp,
-                topColor = MoreDrawerFrostedFill,
-                bottomColor = MoreDrawerFrostedBottom,
-                activeGlowColor = if (isBurst) ChampagneGold else null
-            )
-            .padding(horizontal = 14.dp, vertical = 7.dp)
-            .testTag("sports_hud_pill"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (isBurst) {
+        val burstText = stringResource(
+            R.string.sports_hud_burst_counter,
+            uiState.sportsBurstCount.coerceAtLeast(1)
+        )
+        Row(
+            modifier = Modifier
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    cornerRadius = 20.dp,
+                    topColor = MoreDrawerFrostedFill,
+                    bottomColor = MoreDrawerFrostedBottom,
+                    activeGlowColor = ChampagneGold
+                )
+                .padding(horizontal = 14.dp, vertical = 7.dp)
+                .testTag("sports_hud_pill"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(ChampagneGold)
             )
+            Text(
+                text = burstText,
+                color = ChampagneGold,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Text(
-            text = statusText,
-            color = if (isBurst) ChampagneGold else StuDOWhite,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

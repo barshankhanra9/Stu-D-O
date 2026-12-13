@@ -2,6 +2,7 @@ package com.example.mode
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.os.SystemClock
 import android.util.Log
 import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraControl
@@ -15,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -24,18 +26,31 @@ import kotlin.math.roundToInt
  * and prioritizes motion-freeze shutter speeds (1/1000s–1/2000s clamped to hardware
  * `SENSOR_INFO_EXPOSURE_TIME_RANGE`) while auto-scaling ISO within `SENSOR_INFO_SENSITIVITY_RANGE`.
  *
- * Supports both instantaneous single-tap zero-lag photos and press-and-hold rapid bursts
- * (~10 fps, up to [MAX_BURST_FRAMES] frames) saved asynchronously on `Dispatchers.IO`.
+ * Captures directly from high-resolution `ImageAnalysis` (`SportsFrameRingBuffer`):
+ * - Single taps grab the latest live YUV_420_888 frame instantaneously (<15ms) with a 60ms
+ *   anti-bounce cooldown and zero MediaStore/session backlog.
+ * - Press-and-hold prepends up to 5 pre-capture frames (~0.4s rolling buffer) and samples
+ *   live frames every 80ms (~12 FPS, up to 20 frames max), encoding asynchronously on `Dispatchers.IO`
+ *   with Laplacian sharpness scoring to tag `★ BEST`.
  */
 class SportsModeController(
-    private val host: ModeControllerHost
+    private val host: ModeControllerHost,
+    private val elapsedTimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) : CameraModeController {
 
     override val mode: CameraMode = CameraMode.SPORTS
 
     private val isShutterHeld = AtomicBoolean(false)
     private val activeBurstFrames = AtomicInteger(0)
+    private val pressStateLock = Any()
+    private val burstSeqCounter = AtomicLong(0L)
+
     private var burstJob: Job? = null
+    private var lastTapElapsedMs: Long = 0L
+    private var pendingPressFrame: YuvFrameSnapshot? = null
+    private var pendingPressContext: CameraCaptureContext? = null
+    private var hasEnteredBurstMode: Boolean = false
+    private var activeBurstGroupId: String? = null
 
     @Volatile
     private var cachedExposureRangeNs: Range<Long>? = null
@@ -122,119 +137,207 @@ class SportsModeController(
     }
 
     override fun onShutterClick(context: CameraCaptureContext) {
-        if (burstJob?.isActive == true || isShutterHeld.get()) return
-        host.dispatchSportsShot(
-            mediaCaptureManager = context.mediaCaptureManager,
-            isBurstFrame = false,
-            onCaptureStarted = {
-                host.triggerHeavyClickHaptic()
-                host.playShutterSound()
-            },
-            onCaptureFinished = {}
-        )
+        if (isShutterHeld.get() || burstJob?.isActive == true) return
+        val now = elapsedTimeProvider()
+        if (lastTapElapsedMs > 0L && (now - lastTapElapsedMs) < SINGLE_TAP_COOLDOWN_MS) {
+            return
+        }
+        lastTapElapsedMs = now
+
+        val snap = host.grabLatestSportsFrame()
+        host.triggerClockTickHaptic()
+        host.playShutterSound()
+        host.triggerSportsShutterFeedback()
+
+        if (snap != null) {
+            host.dispatchSportsSingleYuvCapture(
+                mediaCaptureManager = context.mediaCaptureManager,
+                snapshot = snap
+            )
+        } else {
+            host.dispatchSportsShot(
+                mediaCaptureManager = context.mediaCaptureManager,
+                isBurstFrame = false,
+                onCaptureStarted = {},
+                onCaptureFinished = {}
+            )
+        }
     }
 
     override fun onShutterPress(context: CameraCaptureContext) {
-        if (burstJob?.isActive == true) return
+        if (isShutterHeld.get() || burstJob?.isActive == true) return
+        val now = elapsedTimeProvider()
+        if (lastTapElapsedMs > 0L && (now - lastTapElapsedMs) < SINGLE_TAP_COOLDOWN_MS) {
+            return
+        }
+        lastTapElapsedMs = now
+
         isShutterHeld.set(true)
         activeBurstFrames.set(0)
 
-        burstJob = host.scope.launch {
-            val inFlightFrame = AtomicBoolean(true)
-            // Fire first instant zero-lag shot immediately on press
-            host.dispatchSportsShot(
-                mediaCaptureManager = context.mediaCaptureManager,
-                isBurstFrame = true,
-                onCaptureStarted = {
-                    val count = activeBurstFrames.incrementAndGet()
-                    host.triggerClockTickHaptic()
-                    host.playShutterSound()
-                    if (isShutterHeld.get()) {
-                        host.updateUiState {
-                            it.copy(
-                                isSportsBurstActive = true,
-                                sportsBurstCount = count.coerceAtMost(MAX_BURST_FRAMES)
-                            )
-                        }
-                    }
-                },
-                onCaptureFinished = {
-                    inFlightFrame.set(false)
-                }
-            )
+        // Immediately grab live frame (<15ms) and give instant visual + haptic feedback on finger-down
+        val immediateFrame = host.grabLatestSportsFrame()
+        host.triggerClockTickHaptic()
+        host.playShutterSound()
+        host.triggerSportsShutterFeedback()
 
-            // Wait hold threshold before entering continuous high-speed burst
+        synchronized(pressStateLock) {
+            pendingPressFrame?.let { host.releaseSportsFrame(it) }
+            pendingPressFrame = immediateFrame
+            pendingPressContext = context
+            hasEnteredBurstMode = false
+            activeBurstGroupId = null
+        }
+
+        burstJob = host.scope.launch {
             delay(HOLD_THRESHOLD_MS)
-            if (!isShutterHeld.get()) {
-                host.updateUiState {
-                    it.copy(isSportsBurstActive = false, sportsBurstCount = 0)
-                }
-                return@launch
+            if (!isShutterHeld.get()) return@launch
+
+            val initialFrame: YuvFrameSnapshot?
+            val groupId: String
+            synchronized(pressStateLock) {
+                if (!isShutterHeld.get()) return@launch
+                hasEnteredBurstMode = true
+                initialFrame = pendingPressFrame
+                pendingPressFrame = null
+                groupId = "burst_${System.currentTimeMillis()}_${burstSeqCounter.incrementAndGet()}"
+                activeBurstGroupId = groupId
             }
 
+            // Prepend 0.4s rolling pre-capture ring buffer (up to 5 frames before the tap)
+            val preFrames = if (initialFrame != null) {
+                host.drainSportsPreCaptureFrames(excludeAtOrAfterTimestampNs = initialFrame.timestampNs)
+            } else {
+                host.drainSportsPreCaptureFrames()
+            }
+            val combinedInitial = ArrayList<YuvFrameSnapshot>(preFrames.size + 1)
+            combinedInitial.addAll(preFrames)
+            if (initialFrame != null) {
+                combinedInitial.add(initialFrame)
+            }
+            val initialBatch = if (combinedInitial.size > MAX_BURST_FRAMES) {
+                val excess = combinedInitial.drop(MAX_BURST_FRAMES)
+                excess.forEach { host.releaseSportsFrame(it) }
+                combinedInitial.take(MAX_BURST_FRAMES)
+            } else {
+                combinedInitial
+            }
+
+            val startCount = initialBatch.size
+            activeBurstFrames.set(startCount)
             host.updateUiState {
                 it.copy(
                     isSportsBurstActive = true,
-                    sportsBurstCount = activeBurstFrames.get().coerceIn(1, MAX_BURST_FRAMES)
+                    sportsBurstCount = startCount.coerceIn(1, MAX_BURST_FRAMES)
                 )
             }
+            host.startSportsBurstSession(
+                mediaCaptureManager = context.mediaCaptureManager,
+                burstGroupId = groupId,
+                initialFrames = initialBatch
+            )
 
             while (isActive && isShutterHeld.get() && activeBurstFrames.get() < MAX_BURST_FRAMES) {
-                if (!inFlightFrame.get()) {
-                    inFlightFrame.set(true)
-                    host.dispatchSportsShot(
-                        mediaCaptureManager = context.mediaCaptureManager,
-                        isBurstFrame = true,
-                        onCaptureStarted = {
-                            val nextCount = activeBurstFrames.incrementAndGet()
-                            host.triggerClockTickHaptic()
-                            host.playShutterSound()
-                            host.updateUiState {
-                                it.copy(
-                                    isSportsBurstActive = true,
-                                    sportsBurstCount = nextCount.coerceAtMost(MAX_BURST_FRAMES)
-                                )
-                            }
-                        },
-                        onCaptureFinished = {
-                            inFlightFrame.set(false)
-                        }
+                delay(BURST_INTERVAL_MS)
+                if (!isActive || !isShutterHeld.get()) break
+
+                val liveSnap = host.grabLatestSportsFrame() ?: continue
+                val frameIdx = activeBurstFrames.get()
+                if (frameIdx >= MAX_BURST_FRAMES) {
+                    host.releaseSportsFrame(liveSnap)
+                    break
+                }
+                val newCount = activeBurstFrames.incrementAndGet()
+                host.triggerClockTickHaptic()
+                host.playShutterSound()
+                host.triggerSportsShutterFeedback()
+                host.updateUiState {
+                    it.copy(
+                        isSportsBurstActive = true,
+                        sportsBurstCount = newCount.coerceAtMost(MAX_BURST_FRAMES)
                     )
                 }
-                delay(BURST_INTERVAL_MS)
-            }
-
-            val totalCaptured = activeBurstFrames.get()
-            isShutterHeld.set(false)
-            host.updateUiState {
-                it.copy(
-                    isSportsBurstActive = false,
-                    sportsBurstCount = 0,
-                    userMessage = if (totalCaptured > 1) {
-                        "Saved $totalCaptured burst frames"
-                    } else {
-                        it.userMessage
-                    }
+                host.appendSportsBurstFrame(
+                    mediaCaptureManager = context.mediaCaptureManager,
+                    burstGroupId = groupId,
+                    frameIndex = frameIdx,
+                    snapshot = liveSnap
                 )
             }
+
+            // Reached MAX_BURST_FRAMES while holding: finalize cleanly
+            isShutterHeld.set(false)
+            finalizeActiveBurstSession()
         }
     }
 
     override fun onShutterRelease() {
         val wasHolding = isShutterHeld.getAndSet(false)
-        if (!wasHolding) return
-        val totalCaptured = activeBurstFrames.get()
+        val singleFrameToSave: YuvFrameSnapshot?
+        val capContext: CameraCaptureContext?
+        val enteredBurst: Boolean
+
+        synchronized(pressStateLock) {
+            enteredBurst = hasEnteredBurstMode
+            capContext = pendingPressContext
+            if (!enteredBurst) {
+                singleFrameToSave = pendingPressFrame
+                pendingPressFrame = null
+                pendingPressContext = null
+            } else {
+                singleFrameToSave = null
+            }
+        }
+
+        if (!wasHolding && singleFrameToSave == null && !enteredBurst) return
+
         burstJob?.cancel()
         burstJob = null
+
+        if (!enteredBurst) {
+            host.updateUiState {
+                it.copy(isSportsBurstActive = false, sportsBurstCount = 0)
+            }
+            if (singleFrameToSave != null && capContext != null) {
+                host.dispatchSportsSingleYuvCapture(
+                    mediaCaptureManager = capContext.mediaCaptureManager,
+                    snapshot = singleFrameToSave
+                )
+            } else if (singleFrameToSave != null) {
+                host.releaseSportsFrame(singleFrameToSave)
+            } else if (capContext != null) {
+                host.dispatchSportsShot(
+                    mediaCaptureManager = capContext.mediaCaptureManager,
+                    isBurstFrame = false,
+                    onCaptureStarted = {},
+                    onCaptureFinished = {}
+                )
+            }
+        } else {
+            finalizeActiveBurstSession()
+        }
+    }
+
+    private fun finalizeActiveBurstSession() {
+        val groupId: String?
+        val capCtx: CameraCaptureContext?
+        synchronized(pressStateLock) {
+            groupId = activeBurstGroupId
+            capCtx = pendingPressContext
+            activeBurstGroupId = null
+            pendingPressContext = null
+            hasEnteredBurstMode = false
+        }
         host.updateUiState {
             it.copy(
                 isSportsBurstActive = false,
-                sportsBurstCount = 0,
-                userMessage = if (totalCaptured > 1) {
-                    "Saved $totalCaptured burst frames"
-                } else {
-                    it.userMessage
-                }
+                sportsBurstCount = 0
+            )
+        }
+        if (groupId != null && capCtx != null) {
+            host.finalizeSportsBurstSession(
+                mediaCaptureManager = capCtx.mediaCaptureManager,
+                burstGroupId = groupId
             )
         }
     }
@@ -244,12 +347,11 @@ class SportsModeController(
         isShutterHeld.set(false)
         burstJob?.cancel()
         burstJob = null
-        host.updateUiState {
-            it.copy(
-                isSportsBurstActive = false,
-                sportsBurstCount = 0
-            )
+        synchronized(pressStateLock) {
+            pendingPressFrame?.let { host.releaseSportsFrame(it) }
+            pendingPressFrame = null
         }
+        finalizeActiveBurstSession()
         val control = host.getActiveCameraControl()
         if (control != null) {
             try {
@@ -267,8 +369,9 @@ class SportsModeController(
     companion object {
         private const val TAG = "SportsModeController"
         const val MAX_BURST_FRAMES = 20
-        private const val HOLD_THRESHOLD_MS = 180L
-        private const val BURST_INTERVAL_MS = 95L // ~10.5 fps target burst cadence
+        const val SINGLE_TAP_COOLDOWN_MS = 60L
+        const val HOLD_THRESHOLD_MS = 150L
+        const val BURST_INTERVAL_MS = 80L // ~12.5 FPS target burst cadence
         const val TARGET_SHUTTER_FAST_NS = 500_000L // 1/2000s
         const val TARGET_SHUTTER_STANDARD_NS = 1_000_000L // 1/1000s
 

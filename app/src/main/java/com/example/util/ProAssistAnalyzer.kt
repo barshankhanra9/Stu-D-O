@@ -58,7 +58,8 @@ class ProAssistAnalyzer(
         peakingThreshold: Int,
         enableZebra: Boolean,
         zebraLumaThreshold: Int,
-        previewAspectRatio: Float = 0f
+        previewAspectRatio: Float = 0f,
+        subsampleStepOverride: Int = subsampleStep
     ): ProAssistOverlayFrame? {
         if (!enablePeaking && !enableZebra) return null
         val planes = imageProxy.planes
@@ -86,7 +87,8 @@ class ProAssistAnalyzer(
             cropTop = crop.top,
             cropRight = crop.right,
             cropBottom = crop.bottom,
-            previewAspectRatio = previewAspectRatio
+            previewAspectRatio = previewAspectRatio,
+            subsampleStepOverride = subsampleStepOverride
         )
     }
 
@@ -107,7 +109,8 @@ class ProAssistAnalyzer(
         cropTop: Int = 0,
         cropRight: Int = width,
         cropBottom: Int = height,
-        previewAspectRatio: Float = 0f
+        previewAspectRatio: Float = 0f,
+        subsampleStepOverride: Int = subsampleStep
     ): ProAssistOverlayFrame? {
         if ((!enablePeaking && !enableZebra) || width <= 2 || height <= 2 || yPixelStride <= 0) {
             return null
@@ -121,7 +124,7 @@ class ProAssistAnalyzer(
         val cropH = cBottom - cTop
         if (cropW <= 2 || cropH <= 2) return null
 
-        val step = subsampleStep.coerceAtLeast(1)
+        val step = subsampleStepOverride.coerceAtLeast(1)
         val subW = (cropW + step - 1) / step
         val subH = (cropH + step - 1) / step
         if (subW < 3 || subH < 3) return null

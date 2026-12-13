@@ -23,6 +23,7 @@ import com.example.mode.SportsModeController
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CapturePriority
+import com.example.model.MediaItem
 import com.example.ui.components.CameraBottomBar
 import com.example.ui.components.CameraQuickSettingsDrawer
 import com.example.ui.components.CameraTopBar
@@ -174,20 +175,25 @@ class SportsModeAndCapturePriorityTest {
         composeTestRule.onNodeWithText("ACTION • BURST").assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithText("COMING SOON").fetchSemanticsNodes().isEmpty())
 
-        // Selecting SPORTS closes drawer and shows SPORTS dock pill with X button + Sports HUD pill
+        // Selecting SPORTS closes drawer and shows SPORTS dock pill with X button while keeping Sports HUD clean/hidden when idle
         composeTestRule.onNodeWithTag("more_tile_sports").performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(CameraMode.SPORTS, state.cameraMode)
         composeTestRule.onNodeWithTag("more_mode_exit_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("sports_hud_pill").assertIsDisplayed()
-        composeTestRule.onNodeWithText("⚡ 1/1000s • HOLD FOR BURST").assertIsDisplayed()
+        assertTrue(composeTestRule.onAllNodesWithText("HOLD FOR BURST", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("BURST •", substring = true).fetchSemanticsNodes().isEmpty())
 
-        // Active burst state switches pill to BURST • 05 and renders radial progress ring
+        // Active burst state fades in FROSTED BURST • 05 pill + radial progress ring, then disappears immediately on release
         state = state.copy(isSportsBurstActive = true, sportsBurstCount = 5)
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sports_hud_pill").assertIsDisplayed()
         composeTestRule.onNodeWithText("BURST • 05").assertIsDisplayed()
         composeTestRule.onNodeWithTag("sports_burst_progress_ring").assertIsDisplayed()
+
+        state = state.copy(isSportsBurstActive = false, sportsBurstCount = 0)
+        composeTestRule.waitForIdle()
+        assertTrue(composeTestRule.onAllNodesWithText("BURST • 05").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -459,5 +465,223 @@ class SportsModeAndCapturePriorityTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("viewfinder_resolution_engraving", useUnmergedTree = true)
             .assertTextEquals("7.5MP")
+    }
+
+    @Test
+    fun `SportsFrameRingBuffer maintains 5-frame rolling history and grabLatestFrame works zero-backlog`() {
+        val buffer = com.example.mode.SportsFrameRingBuffer()
+        val w = 32
+        val h = 32
+        val y = ByteArray(w * h) { 120.toByte() }
+        val u = ByteArray(16 * 16) { 128.toByte() }
+        val v = ByteArray(16 * 16) { 128.toByte() }
+
+        // Push 7 frames spaced 80ms apart (~560ms history); ring should hold exactly 5 pre-capture frames + 1 latest
+        for (i in 1..7) {
+            y[0] = i.toByte()
+            buffer.offerPackedFrame(
+                width = w,
+                height = h,
+                rotationDegrees = 0,
+                isFrontCamera = false,
+                timestampNs = i * 80_000_000L,
+                nowElapsedMs = i * 80L,
+                yData = y,
+                uData = u,
+                vData = v
+            )
+        }
+        assertTrue(buffer.hasLatestFrame())
+        assertEquals(5, buffer.ringSize())
+
+        val grabbed = buffer.grabLatestFrame()!!
+        assertEquals(7.toByte(), grabbed.yPlane[0])
+
+        val preFrames = buffer.drainPreCaptureFrames(excludeAtOrAfterTimestampNs = grabbed.timestampNs)
+        assertEquals(5, preFrames.size)
+        // Chronological order: frames 2..6
+        assertEquals(2.toByte(), preFrames.first().yPlane[0])
+        assertEquals(6.toByte(), preFrames.last().yPlane[0])
+
+        buffer.release(grabbed)
+        preFrames.forEach { buffer.release(it) }
+        assertEquals(0, buffer.ringSize())
+    }
+
+    @Test
+    fun `SportsSharpnessScorer ranks crisp high-contrast edges higher than blurry flat frames`() {
+        val w = 64
+        val h = 64
+        val flatBlurY = ByteArray(w * h) { 128.toByte() }
+        val crispEdgeY = ByteArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (((x / 4) + (y / 4)) % 2 == 0) 230.toByte() else 25.toByte()
+        }
+
+        val blurScore = com.example.mode.SportsSharpnessScorer.computeLaplacianSharpness(flatBlurY, w, h)
+        val crispScore = com.example.mode.SportsSharpnessScorer.computeLaplacianSharpness(crispEdgeY, w, h)
+
+        assertTrue("Crisp checkerboard must score much higher sharpness than flat blur ($crispScore vs $blurScore)", crispScore > blurScore + 100.0)
+    }
+
+    @Test
+    fun `SportsModeController enforces 60ms single-tap anti-bounce cooldown with zero backlog`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val ringBuffer = com.example.mode.SportsFrameRingBuffer()
+        val y = ByteArray(32 * 32) { 100.toByte() }
+        val u = ByteArray(16 * 16) { 128.toByte() }
+        val v = ByteArray(16 * 16) { 128.toByte() }
+        ringBuffer.offerPackedFrame(32, 32, 0, false, 100L, 100L, y, u, v)
+
+        var virtualNowMs = 1000L
+        var dispatchedSingles = 0
+        var hapticTicks = 0
+        val mainScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+
+        val host = object : com.example.mode.ModeControllerHost {
+            override val appContext = app
+            override val scope = mainScope
+            override val currentUiState = CameraUiState(cameraMode = CameraMode.SPORTS)
+            override fun updateUiState(transform: (CameraUiState) -> CameraUiState) {}
+            override fun getActiveCapability(): com.example.data.CameraSensorCapability? = null
+            override fun getActiveCameraControl(): androidx.camera.core.CameraControl? = null
+            override fun getActiveCameraInfo(): androidx.camera.core.CameraInfo? = null
+            override fun dispatchStandardPhotoCapture(mediaCaptureManager: com.example.data.MediaCaptureManager) {}
+            override fun startVideoSessionRecording(mediaCaptureManager: com.example.data.MediaCaptureManager, filenamePrefix: String) {}
+            override fun stopVideoSessionRecording() {}
+            override fun applyProSettingsToCamera() {}
+            override fun clearProSettingsFromCamera() {}
+            override fun applyVideoSettingsToCamera() {}
+            override fun captureLatestFrameBitmap(): android.graphics.Bitmap? = null
+            override fun onExternalMediaSaved(uri: android.net.Uri, isVideo: Boolean, displayName: String, message: String) {}
+            override fun triggerHaptic() {}
+            override fun triggerClockTickHaptic() { hapticTicks++ }
+            override fun playShutterSound() {}
+            override fun showUserMessage(message: String) {}
+            override fun onInstantThumbnailPreview(bitmap: android.graphics.Bitmap) {}
+            override fun grabLatestSportsFrame() = ringBuffer.grabLatestFrame()
+            override fun releaseSportsFrame(snapshot: com.example.mode.YuvFrameSnapshot) = ringBuffer.release(snapshot)
+            override fun dispatchSportsSingleYuvCapture(
+                mediaCaptureManager: com.example.data.MediaCaptureManager,
+                snapshot: com.example.mode.YuvFrameSnapshot
+            ) {
+                dispatchedSingles++
+                ringBuffer.release(snapshot)
+            }
+            override fun dispatchSportsShot(
+                mediaCaptureManager: com.example.data.MediaCaptureManager,
+                isBurstFrame: Boolean,
+                onCaptureStarted: () -> Unit,
+                onCaptureFinished: (Boolean) -> Unit
+            ) {}
+            override fun getLastAutoExposureTimeNs() = 16_666_666L
+            override fun getLastAutoIso() = 100
+        }
+
+        val controller = SportsModeController(host = host, elapsedTimeProvider = { virtualNowMs })
+        val capCtx = com.example.mode.CameraCaptureContext(
+            mediaCaptureManager = com.example.data.MediaCaptureManager(app),
+            uiState = CameraUiState(cameraMode = CameraMode.SPORTS)
+        )
+
+        // Tap 1 at 1000ms -> fires immediately
+        controller.onShutterClick(capCtx)
+        assertEquals(1, dispatchedSingles)
+
+        // Bounce tap at 1030ms (<60ms) -> ignored
+        virtualNowMs = 1030L
+        controller.onShutterClick(capCtx)
+        assertEquals(1, dispatchedSingles)
+
+        // Rapid intentional tap at 1065ms (>=60ms) -> fires immediately
+        virtualNowMs = 1065L
+        controller.onShutterClick(capCtx)
+        assertEquals(2, dispatchedSingles)
+        assertEquals(2, hapticTicks)
+    }
+
+    @Test
+    fun `PhotoPreviewDialog groups burst stacks with BURST badge, ★ BEST marker, and Keep Best Only action`() {
+        val groupId = "burst_group_42"
+        val items = listOf(
+            MediaItem(
+                id = 1L,
+                uri = android.net.Uri.parse("content://media/external/images/media/101"),
+                isVideo = false,
+                displayName = "StuDO_BURST_1.jpg",
+                dateAdded = 1700000100L,
+                mimeType = "image/jpeg",
+                sizeBytes = 1024L,
+                width = 4080,
+                height = 3072,
+                burstGroupId = groupId,
+                burstFrameIndex = 0,
+                burstSharpnessScore = 120.0,
+                isBurstBestShot = false
+            ),
+            MediaItem(
+                id = 2L,
+                uri = android.net.Uri.parse("content://media/external/images/media/102"),
+                isVideo = false,
+                displayName = "StuDO_BURST_2.jpg",
+                dateAdded = 1700000100L,
+                mimeType = "image/jpeg",
+                sizeBytes = 1024L,
+                width = 4080,
+                height = 3072,
+                burstGroupId = groupId,
+                burstFrameIndex = 1,
+                burstSharpnessScore = 980.0,
+                isBurstBestShot = true
+            ),
+            MediaItem(
+                id = 3L,
+                uri = android.net.Uri.parse("content://media/external/images/media/103"),
+                isVideo = false,
+                displayName = "StuDO_SINGLE.jpg",
+                dateAdded = 1700000050L,
+                mimeType = "image/jpeg",
+                sizeBytes = 1024L,
+                width = 4080,
+                height = 3072
+            )
+        )
+
+        val entries = com.example.ui.components.groupGalleryEntries(items)
+        assertEquals(2, entries.size)
+        val stack = entries.first() as com.example.ui.components.GalleryEntry.BurstStack
+        assertEquals(2, stack.frames.size)
+        assertEquals(2L, stack.bestFrame.id)
+
+        var keptGroupId: String? = null
+        composeTestRule.setContent {
+            com.example.ui.components.PhotoPreviewDialog(
+                items = items,
+                currentIndex = 0,
+                onIndexChange = {},
+                onDismiss = {},
+                onDelete = {},
+                onGetDetails = { item ->
+                    com.example.model.PhotoDetails(
+                        uri = item.uri,
+                        title = item.displayName,
+                        dateTaken = "Recent",
+                        dimensions = "4080 × 3072",
+                        fileSize = "1.0 KB",
+                        path = "Pictures/StuDO",
+                        mimeType = item.mimeType
+                    )
+                },
+                onKeepBestBurstFrame = { gid -> keptGroupId = gid }
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("burst_stack_control_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("burst_best_shot_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("burst_stack_filmstrip_card_$groupId").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("burst_keep_best_button").performClick()
+        assertEquals(groupId, keptGroupId)
     }
 }

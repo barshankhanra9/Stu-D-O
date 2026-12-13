@@ -52,6 +52,7 @@ class MediaCaptureManager(private val context: Context) {
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val saveChannel = Channel<PendingImageSaveTask>(Channel.UNLIMITED)
+    val burstMetadataStore = com.example.mode.BurstMetadataStore(context)
 
     private data class PendingImageSaveTask(
         val image: ImageProxy,
@@ -112,6 +113,20 @@ class MediaCaptureManager(private val context: Context) {
             if (total <= 0L) true else stat.availableBytes >= minBytes
         } catch (_: Throwable) {
             true
+        }
+    }
+
+    fun getCaptureLocationOrNull(isSaveLocation: Boolean): android.location.Location? {
+        if (!isSaveLocation) return null
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+        return try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+            lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+        } catch (_: SecurityException) {
+            null
         }
     }
 
@@ -1196,6 +1211,7 @@ class MediaCaptureManager(private val context: Context) {
                     val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "image/jpeg" else "image/jpeg"
                     val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
                     val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                    val burstMeta = burstMetadataStore.getFrameMeta(uri.toString())
 
                     items.add(
                         MediaItem(
@@ -1207,7 +1223,11 @@ class MediaCaptureManager(private val context: Context) {
                             mimeType = mime,
                             sizeBytes = size,
                             width = width,
-                            height = height
+                            height = height,
+                            burstGroupId = burstMeta?.burstGroupId,
+                            burstFrameIndex = burstMeta?.frameIndex ?: 0,
+                            burstSharpnessScore = burstMeta?.sharpnessScore ?: 0.0,
+                            isBurstBestShot = burstMeta?.isBestShot == true
                         )
                     )
                 }
@@ -1321,6 +1341,7 @@ class MediaCaptureManager(private val context: Context) {
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(imgUri, id)
                     if (!isMediaUriValid(uri)) continue
+                    val burstMeta = burstMetadataStore.getFrameMeta(uri.toString())
                     latestImage = MediaItem(
                         id = id,
                         uri = uri,
@@ -1330,7 +1351,11 @@ class MediaCaptureManager(private val context: Context) {
                         mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "image/jpeg" else "image/jpeg",
                         sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
                         width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
-                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0,
+                        burstGroupId = burstMeta?.burstGroupId,
+                        burstFrameIndex = burstMeta?.frameIndex ?: 0,
+                        burstSharpnessScore = burstMeta?.sharpnessScore ?: 0.0,
+                        isBurstBestShot = burstMeta?.isBestShot == true
                     )
                     break
                 }

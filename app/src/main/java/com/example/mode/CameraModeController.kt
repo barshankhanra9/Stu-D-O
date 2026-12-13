@@ -61,6 +61,29 @@ interface ModeControllerHost {
     fun playShutterSound()
     fun showUserMessage(message: String)
     fun onInstantThumbnailPreview(bitmap: Bitmap)
+    fun triggerSportsShutterFeedback() {}
+    fun grabLatestSportsFrame(): YuvFrameSnapshot? = null
+    fun drainSportsPreCaptureFrames(excludeAtOrAfterTimestampNs: Long = Long.MAX_VALUE): List<YuvFrameSnapshot> = emptyList()
+    fun releaseSportsFrame(snapshot: YuvFrameSnapshot) {}
+    fun dispatchSportsSingleYuvCapture(
+        mediaCaptureManager: MediaCaptureManager,
+        snapshot: YuvFrameSnapshot
+    ) {}
+    fun startSportsBurstSession(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String,
+        initialFrames: List<YuvFrameSnapshot>
+    ) {}
+    fun appendSportsBurstFrame(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String,
+        frameIndex: Int,
+        snapshot: YuvFrameSnapshot
+    ) {}
+    fun finalizeSportsBurstSession(
+        mediaCaptureManager: MediaCaptureManager,
+        burstGroupId: String
+    ) {}
     fun dispatchSportsShot(
         mediaCaptureManager: MediaCaptureManager,
         isBurstFrame: Boolean,
