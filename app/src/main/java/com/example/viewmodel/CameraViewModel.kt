@@ -84,6 +84,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var isOemBokehExtensionActive = false
     @Volatile
+    private var isHdrHardwareExtensionActive = false
+    @Volatile
     private var nightExtensionLatencyMs: Long? = null
     @Volatile
     private var lastExposureTimeNs: Long = 0L
@@ -1432,6 +1434,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (!enteringNight) {
                 nightExtensionLatencyMs = null
             }
+            if (mode != CameraMode.PHOTO) {
+                isHdrHardwareExtensionActive = false
+            }
 
             val switchingVideoSession = wasVideoSession != enteringVideoSession
             val switchingSlowMo = wasSlowMo != enteringSlowMo
@@ -1446,6 +1451,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 switchingDual ||
                 switchingSpotColor)
 
+            val restoredPhotoHdr = if (mode == CameraMode.PHOTO) preferencesRepo.isHdrEnabled() else false
             val updatedState = _uiState.updateAndGet {
                 it.copy(
                     cameraMode = mode,
@@ -1459,6 +1465,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     activeProAssistPopover = com.example.model.ProAssistPopover.NONE,
                     isFocusPeakingEnabled = if (mode == CameraMode.PRO) it.isFocusPeakingEnabled else false,
                     isZebraStripesEnabled = if (mode == CameraMode.PRO) it.isZebraStripesEnabled else false,
+                    isHdrEnabled = restoredPhotoHdr,
                     showExposureSlider = false,
                     isVideoRecordingSupported = if (enteringVideoSession) videoSupportedForLens else if (enteringDual || enteringSpotColor) true else it.isVideoRecordingSupported,
                     isPortraitSubjectDetected = if (enteringPortrait) it.isPortraitSubjectDetected else false,
@@ -1530,6 +1537,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPortraitExtensionBindingChanged(isOemBokehActive: Boolean) {
         isOemBokehExtensionActive = isOemBokehActive && (_uiState.value.cameraMode == CameraMode.PORTRAIT)
+    }
+
+    fun onHdrExtensionBindingChanged(isHardwareHdrActive: Boolean) {
+        val state = _uiState.value
+        isHdrHardwareExtensionActive = isHardwareHdrActive && state.cameraMode == CameraMode.PHOTO && state.isHdrEnabled
     }
 
     fun setNightExposureMode(mode: com.example.model.NightExposureMode) {
@@ -2158,9 +2170,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (cap != null) {
-            if ((isUhrRequested && _uiState.value.isUhrSupportedOnCurrentLens) ||
-                (isRawRequested && _uiState.value.isRawSupportedOnCurrentLens) ||
-                (isProMode && isRawRequested && _uiState.value.isRawSupportedOnCurrentLens)) {
+            val useUhrInPhoto = !isProMode && isUhrRequested && _uiState.value.isUhrSupportedOnCurrentLens
+            val useRawOnLens = isRawRequested && _uiState.value.isRawSupportedOnCurrentLens
+            if (useUhrInPhoto || useRawOnLens) {
                 captureUltraHighResolutionPhoto(mediaCaptureManager, cap)
                 return
             }
@@ -2487,7 +2499,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Atomically reserve capture slot before unbind/Camera2 open to prevent double-tap races
-        _uiState.update { it.copy(isCapturing = true, isShutterSpinnerVisible = true) }
+        val isProModeCapture = _uiState.value.cameraMode == CameraMode.PRO
+        val isHdrPhotoCapture = _uiState.value.cameraMode == CameraMode.PHOTO && _uiState.value.isHdrEnabled
+        val applySoftwareHdrToneMap = isHdrPhotoCapture && !isHdrHardwareExtensionActive
+        _uiState.update { it.copy(isCapturing = true, isShutterSpinnerVisible = !isProModeCapture) }
         triggerHapticFeedback()
 
         if (_uiState.value.isShutterSoundEnabled) {
@@ -2547,7 +2562,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 mirrorSelfie = _uiState.value.isSelfieMirrorEnabled && isFront,
                 watermarkConfig = _uiState.value.watermarkConfig,
                 oemAdapter = oemAdapter,
-                isHdrEnabled = _uiState.value.isHdrEnabled,
+                isHdrEnabled = isHdrPhotoCapture,
+                applySoftwareHdrToneMapping = applySoftwareHdrToneMap,
                 proSettings = currentProSettings,
                 defaultAutoIso = lastAutoIso,
                 defaultAutoShutterNanos = lastAutoExposureTimeNs,
@@ -2685,14 +2701,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
 
-        val isStandardFastMode = (snapshot.capturePriority == CapturePriority.LATENCY &&
+        val isProMode = snapshot.cameraMode == CameraMode.PRO
+        val isHdrPhotoCapture = snapshot.cameraMode == CameraMode.PHOTO && snapshot.isHdrEnabled
+        val applySoftwareHdrToneMap = isHdrPhotoCapture && !isHdrHardwareExtensionActive
+        val isStandardFastMode = (isProMode || snapshot.capturePriority == CapturePriority.LATENCY) &&
             snapshot.cameraMode != CameraMode.NIGHT &&
-            snapshot.photoResolution != PhotoResolution.ULTRA_RES &&
-            hwDepthProvider == null)
+            (isProMode || snapshot.photoResolution != PhotoResolution.ULTRA_RES) &&
+            hwDepthProvider == null
         val showSpinnerForShot = !isStandardFastMode
         val token = captureTokenCounter.incrementAndGet()
 
-        // Reserve capture slot briefly; Standard mode never shows a spinner wheel
+        // Reserve capture slot briefly; Standard and Pro modes never show a HI-RES spinner wheel
         _uiState.update {
             it.copy(
                 isCapturing = true,
@@ -2702,7 +2721,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         // Ensure ImageCapture carries latest hardware or Screen Flash mode before capture begins
         syncImageCaptureFlashMode(imageCapture)
-        if (snapshot.cameraMode == CameraMode.PRO) {
+        if (isProMode) {
             applyProSettingsToPreview(immediate = true)
         }
 
@@ -2730,6 +2749,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             portraitSidecarStorage = if (isPortraitMode) portraitSidecarStorage else null,
             portraitPipelineManager = if (isPortraitMode) portraitPipelineManager else null,
             isPortraitOemBokehCapture = isOemBokeh,
+            isHdrActive = isHdrPhotoCapture,
+            applySoftwareHdrToneMapping = applySoftwareHdrToneMap,
             onPortraitProcessed = { source, subjectCount, captureTier ->
                 _uiState.update {
                     it.copy(
@@ -2805,7 +2826,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
                     uri = uri,
                     isVideo = false,
-                    displayName = "StuDO_${System.currentTimeMillis()}.jpg",
+                    displayName = com.example.util.HdrToneMapper.buildHdrPhotoDisplayName(
+                        prefix = "StuDO_",
+                        timeStamp = System.currentTimeMillis().toString(),
+                        isHdrActive = isHdrPhotoCapture
+                    ),
                     dateAdded = System.currentTimeMillis() / 1000L,
                     mimeType = "image/jpeg",
                     sizeBytes = bytes,
@@ -4233,8 +4258,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleHdr() {
+        if (_uiState.value.cameraMode != CameraMode.PHOTO) return
         val next = !_uiState.value.isHdrEnabled
         preferencesRepo.saveHdrEnabled(next)
+        if (!next) {
+            isHdrHardwareExtensionActive = false
+        }
         _uiState.update { it.copy(isHdrEnabled = next) }
     }
 

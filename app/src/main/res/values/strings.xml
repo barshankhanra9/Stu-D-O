@@ -120,4 +120,8 @@
     <string name="spot_video_saving">Finalizing Spot Video…</string>
     <string name="editor_open_studo_camera">Open STU•D•O Camera</string>
     <string name="editor_loading_external_photo">Opening image…</string>
+    <string name="hdr_toggle_cd_on">HDR: On, tap to disable</string>
+    <string name="hdr_toggle_cd_off">HDR: Off, tap to enable</string>
+    <string name="preview_hdr_badge_cd">Captured with HDR</string>
+    <string name="quick_settings_hdr_label">HDR</string>
 </resources>

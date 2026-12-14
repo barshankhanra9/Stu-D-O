@@ -78,6 +78,7 @@ class MediaCaptureManager(private val context: Context) {
         val portraitSidecarStorage: com.example.portrait.PortraitSidecarStorage?,
         val portraitPipelineManager: com.example.portrait.PortraitPipelineManager?,
         val isPortraitOemBokehCapture: Boolean,
+        val applySoftwareHdrToneMapping: Boolean = false,
         val onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)?,
         val onThumbnailPreviewReady: ((Bitmap) -> Unit)?,
         val onPhotoSaved: (Uri, Int, Int, Long) -> Unit,
@@ -152,6 +153,8 @@ class MediaCaptureManager(private val context: Context) {
         portraitSidecarStorage: com.example.portrait.PortraitSidecarStorage? = null,
         portraitPipelineManager: com.example.portrait.PortraitPipelineManager? = null,
         isPortraitOemBokehCapture: Boolean = false,
+        isHdrActive: Boolean = false,
+        applySoftwareHdrToneMapping: Boolean = false,
         onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)? = null,
         filenamePrefix: String = "StuDO_",
         onThumbnailPreviewReady: ((Bitmap) -> Unit)? = null,
@@ -161,7 +164,11 @@ class MediaCaptureManager(private val context: Context) {
         onError: (ImageCaptureException) -> Unit
     ) {
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val fileName = "${filenamePrefix}$timeStamp.jpg"
+        val fileName = com.example.util.HdrToneMapper.buildHdrPhotoDisplayName(
+            prefix = filenamePrefix,
+            timeStamp = timeStamp,
+            isHdrActive = isHdrActive
+        )
 
         val captureLocation: android.location.Location? = if (isSaveLocation) {
             val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -218,6 +225,7 @@ class MediaCaptureManager(private val context: Context) {
                         portraitSidecarStorage = portraitSidecarStorage,
                         portraitPipelineManager = portraitPipelineManager,
                         isPortraitOemBokehCapture = isPortraitOemBokehCapture,
+                        applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
                         onPortraitProcessed = onPortraitProcessed,
                         onThumbnailPreviewReady = onThumbnailPreviewReady,
                         onPhotoSaved = onPhotoSaved,
@@ -286,7 +294,7 @@ class MediaCaptureManager(private val context: Context) {
             aspectRatio = task.aspectRatio,
             fullScreenAspectRatio = task.fullScreenAspectRatio
         )
-        val canDirectZeroCopy = !hasFilter && !shouldMirror && !hasWatermark && !needsCrop && !task.isPortraitMode
+        val canDirectZeroCopy = !hasFilter && !shouldMirror && !hasWatermark && !needsCrop && !task.isPortraitMode && !task.applySoftwareHdrToneMapping
 
         if (canDirectZeroCopy) {
             val contentValues = ContentValues().apply {
@@ -422,6 +430,7 @@ class MediaCaptureManager(private val context: Context) {
                 portraitSidecarStorage = task.portraitSidecarStorage,
                 portraitPipelineManager = task.portraitPipelineManager,
                 isPortraitOemBokehCapture = task.isPortraitOemBokehCapture,
+                applySoftwareHdrToneMapping = task.applySoftwareHdrToneMapping,
                 onPortraitProcessed = task.onPortraitProcessed,
                 onThumbnailPreviewReady = { previewBmp ->
                     task.onThumbnailPreviewReady?.let { cb ->
@@ -463,6 +472,7 @@ class MediaCaptureManager(private val context: Context) {
         portraitSidecarStorage: com.example.portrait.PortraitSidecarStorage? = null,
         portraitPipelineManager: com.example.portrait.PortraitPipelineManager? = null,
         isPortraitOemBokehCapture: Boolean = false,
+        applySoftwareHdrToneMapping: Boolean = false,
         onPortraitProcessed: ((com.example.model.PortraitDepthSource, Int, com.example.model.PortraitCaptureTier) -> Unit)? = null,
         onThumbnailPreviewReady: ((Bitmap) -> Unit)? = null,
         onComplete: (Uri, Int, Int, Long) -> Unit,
@@ -600,7 +610,7 @@ class MediaCaptureManager(private val context: Context) {
             } catch (_: Throwable) {}
         }
 
-        val needsPixelProcessing = hasFilter || shouldMirror || needsCrop || hasWatermark || isPortraitMode
+        val needsPixelProcessing = applySoftwareHdrToneMapping || hasFilter || shouldMirror || needsCrop || hasWatermark || isPortraitMode
         val shouldRetainCleanOriginal = hasWatermark && retainCleanOriginal && privateOriginalStorage != null
         var retainedEntry: PrivateOriginalEntry? = null
         var savedSidecarEntry: com.example.portrait.PortraitSidecarEntry? = null
@@ -709,8 +719,8 @@ class MediaCaptureManager(private val context: Context) {
         var currentBitmap: Bitmap? = null
         var wroteProcessedBytes = false
         try {
-            // Preserve raw untouched JPEG stream bytes when no crop/filter/portrait/mirror is applied
-            if (shouldRetainCleanOriginal && !hasFilter && !needsCrop && !isPortraitMode && !shouldMirror) {
+            // Preserve raw untouched JPEG stream bytes when no HDR tone-map/crop/filter/portrait/mirror is applied
+            if (shouldRetainCleanOriginal && !applySoftwareHdrToneMapping && !hasFilter && !needsCrop && !isPortraitMode && !shouldMirror) {
                 val baseMeta = photoMetadata ?: com.example.util.CameraMetadataUtil.fromByteArray(jpegBytes, orientedW, orientedH)
                 val metaWithLens = com.example.util.CameraMetadataUtil.withActiveFocalLengthIfMissing(baseMeta, activeFocalLengthMm)
                 retainedEntry = withContext(Dispatchers.IO) {
@@ -763,6 +773,15 @@ class MediaCaptureManager(private val context: Context) {
                     uprightBitmap = cropped
                 }
                 currentBitmap = uprightBitmap
+
+                // Step 1.5: Apply universal software HDR tone-mapping (shadow recovery & highlight compression) before LUT filter
+                if (applySoftwareHdrToneMapping) {
+                    val active = currentBitmap!!
+                    currentBitmap = com.example.util.HdrToneMapper.applyHdrToneMapping(
+                        source = active,
+                        recycleSource = (active !== original)
+                    )
+                }
 
                 // Step 2: Apply professional filmic color filter at full resolution
                 if (hasFilter) {

@@ -104,6 +104,7 @@ fun CameraTopBar(
     onToggleQuickSettings: () -> Unit,
     onToggleFilterSelector: () -> Unit,
     onCycleRawMode: () -> Unit = {},
+    onToggleHdr: () -> Unit = {},
     onCyclePortraitAperture: (() -> Unit)? = null,
     onCycleVideoQualityAndFps: (() -> Unit)? = null,
     onToggleVideoSettingsPanel: (() -> Unit)? = null,
@@ -352,7 +353,16 @@ fun CameraTopBar(
                             )
                             .let { mod ->
                                 if (onCyclePortraitAperture != null) {
-                                    mod.liquidTactileClickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
+                                    mod.liquidTactileClickable(
+                                        enabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                        onLongClick = {
+                                            if (canImportFromBrand) {
+                                                isBrandPressed = false
+                                                onTriggerHaptic()
+                                                showSourceSelector = true
+                                            }
+                                        }
+                                    ) {
                                         onCyclePortraitAperture()
                                     }
                                 } else {
@@ -375,8 +385,9 @@ fun CameraTopBar(
                     }
                 }
 
+                val isPhotoMode = uiState.cameraMode == CameraMode.PHOTO
                 val isPortraitOrNight = uiState.cameraMode == CameraMode.PORTRAIT || uiState.cameraMode == CameraMode.NIGHT
-                if (!isPortraitOrNight && uiState.photoResolution == PhotoResolution.ULTRA_RES) {
+                if (isPhotoMode && uiState.photoResolution == PhotoResolution.ULTRA_RES) {
                     val uhrText = if (uiState.uhrMegapixels > 0.0) {
                         "UHR ${String.format(Locale.US, "%.0f", uiState.uhrMegapixels)}MP"
                     } else {
@@ -403,8 +414,8 @@ fun CameraTopBar(
                     }
                 }
 
-                // In PRO mode or when RAW is active (excluding Portrait & Night modes, which only capture JPEG),
-                // show interactive JPEG -> RAW -> JPEG+RAW format selector
+                // In PRO mode show ONLY the interactive JPEG -> RAW -> JPEG+RAW format selector;
+                // in PHOTO mode also show it when RAW is active.
                 val isPro = uiState.cameraMode == CameraMode.PRO
                 if (!isPortraitOrNight && (isPro || uiState.rawCaptureMode != RawCaptureMode.OFF)) {
                     val rawLabel = when (uiState.rawCaptureMode) {
@@ -429,7 +440,16 @@ fun CameraTopBar(
                                 accentColor = ChampagneGold,
                                 activeFillAlpha = 0.20f
                             )
-                            .liquidTactileClickable(enabled = !uiState.isRecordingVideo && !uiState.isCapturing) {
+                            .liquidTactileClickable(
+                                enabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                onLongClick = {
+                                    if (canImportFromBrand) {
+                                        isBrandPressed = false
+                                        onTriggerHaptic()
+                                        showSourceSelector = true
+                                    }
+                                }
+                            ) {
                                 onCycleRawMode()
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -448,49 +468,74 @@ fun CameraTopBar(
                     }
                 }
 
-                if (!isPortraitOrNight && uiState.isHdrEnabled) {
+                // HDR interactive toggle chip: strictly exclusive to PHOTO mode
+                if (isPhotoMode) {
+                    val isHdrOn = uiState.isHdrEnabled
+                    val hdrCd = stringResource(
+                        if (isHdrOn) R.string.hdr_toggle_cd_on else R.string.hdr_toggle_cd_off
+                    )
+                    Box(
+                        modifier = Modifier
+                            .liquidGlassChipSurface(
+                                shape = RoundedCornerShape(8.dp),
+                                cornerRadius = 8.dp,
+                                isActive = isHdrOn,
+                                isEnabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                accentColor = ChampagneGold,
+                                activeFillAlpha = 0.20f
+                            )
+                            .liquidTactileClickable(
+                                enabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                role = androidx.compose.ui.semantics.Role.Switch,
+                                onLongClick = {
+                                    if (canImportFromBrand) {
+                                        isBrandPressed = false
+                                        onTriggerHaptic()
+                                        showSourceSelector = true
+                                    }
+                                }
+                            ) {
+                                onToggleHdr()
+                            }
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .semantics { contentDescription = hdrCd }
+                            .testTag("top_hdr_badge")
+                    ) {
+                        Text(
+                            text = "HDR",
+                            color = if (isHdrOn) ChampagneGold else StuDOSilver.copy(alpha = 0.78f),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    // STANDARD / HI-RES Capture Priority badge: strictly exclusive to PHOTO mode
+                    val isHiResPriority = uiState.capturePriority == CapturePriority.QUALITY
                     Box(
                         modifier = Modifier
                             .liquidGlassChipSurface(
                                 shape = RoundedCornerShape(8.dp),
                                 cornerRadius = 8.dp,
                                 isActive = true,
-                                accentColor = ChampagneGold,
-                                activeFillAlpha = 0.20f
+                                accentColor = if (isHiResPriority) ChampagneGold else StuDOGreen,
+                                activeFillAlpha = 0.18f
                             )
                             .padding(horizontal = 5.dp, vertical = 2.dp)
-                            .testTag("top_hdr_badge")
+                            .testTag("top_capture_priority_badge")
                     ) {
                         Text(
-                            text = "HDR",
-                            color = ChampagneGold,
+                            text = if (isHiResPriority) "HI-RES" else "STANDARD",
+                            color = if (isHiResPriority) ChampagneGold else Color(0xFFA5D6A7),
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                }
-
-                val isHiResPriority = uiState.capturePriority == CapturePriority.QUALITY
-                Box(
-                    modifier = Modifier
-                        .liquidGlassChipSurface(
-                            shape = RoundedCornerShape(8.dp),
-                            cornerRadius = 8.dp,
-                            isActive = true,
-                            accentColor = if (isHiResPriority) ChampagneGold else StuDOGreen,
-                            activeFillAlpha = 0.18f
-                        )
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                        .testTag("top_capture_priority_badge")
-                ) {
-                    Text(
-                        text = if (isHiResPriority) "HI-RES" else "STANDARD",
-                        color = if (isHiResPriority) ChampagneGold else Color(0xFFA5D6A7),
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
                 } // end Photo/Pro badges
             }
@@ -1566,11 +1611,15 @@ fun ViewfinderOpticalSpecEngraving(
 ) {
     val mpText = uiState.formattedEffectiveMegapixels
     val focalPrefix = uiState.activeFocalLengthText?.takeIf { it.isNotBlank() }
-    val priorityLabel = when {
-        uiState.photoResolution == PhotoResolution.ULTRA_RES && uiState.isUhrSupportedOnCurrentLens -> "UHR"
-        uiState.capturePriority == CapturePriority.QUALITY -> "HI-RES"
-        uiState.isHdrEnabled -> "HDR"
-        else -> null
+    val priorityLabel = if (uiState.cameraMode == CameraMode.PHOTO) {
+        when {
+            uiState.photoResolution == PhotoResolution.ULTRA_RES && uiState.isUhrSupportedOnCurrentLens -> "UHR"
+            uiState.capturePriority == CapturePriority.QUALITY -> "HI-RES"
+            uiState.isHdrEnabled -> "HDR"
+            else -> null
+        }
+    } else {
+        null
     }
     Row(
         modifier = modifier

@@ -605,6 +605,7 @@ fun CameraScreen(
             val onToggleQuickSettings = remember(viewModel) { { viewModel.toggleQuickSettings() } }
             val onToggleFilterSelector = remember(viewModel) { { viewModel.toggleFilterSelector() } }
             val onCycleRawMode = remember(viewModel) { { viewModel.cycleRawModeFromTopBar() } }
+            val onToggleHdr = remember(viewModel) { { viewModel.toggleHdr() } }
             val onCycleVideoQualityAndFps = remember(viewModel) { { viewModel.cycleVideoQualityAndFps() } }
             val onToggleVideoSettingsPanel = remember(viewModel) { { viewModel.toggleVideoSettingsPanel() } }
             val onDismissActivePanel = remember(viewModel) { { viewModel.dismissActivePanel() } }
@@ -687,6 +688,11 @@ fun CameraScreen(
                     viewModel.onNightBindingChanged(isExtensionActive, estimatedLatencyMs)
                 }
             }
+            val onHdrExtensionBindingChanged = remember(viewModel) {
+                { isHardwareHdrActive: Boolean ->
+                    viewModel.onHdrExtensionBindingChanged(isHardwareHdrActive)
+                }
+            }
             val onExposureTelemetry = remember(viewModel) {
                 { exposureNs: Long, iso: Int ->
                     viewModel.onExposureTelemetry(exposureNs, iso)
@@ -733,6 +739,7 @@ fun CameraScreen(
                 onPortraitOemExtensionChanged = onPortraitOemExtensionChanged,
                 nightPipelineManager = viewModel.nightPipelineManager,
                 onNightBindingChanged = onNightBindingChanged,
+                onHdrExtensionBindingChanged = onHdrExtensionBindingChanged,
                 onExposureTelemetry = onExposureTelemetry,
                 onColorTransformTelemetry = onColorTransformTelemetry,
                 onSnapshotProviderReady = { provider -> viewfinderSnapshotProvider = provider },
@@ -850,6 +857,7 @@ fun CameraScreen(
                     onToggleQuickSettings = onToggleQuickSettings,
                     onToggleFilterSelector = onToggleFilterSelector,
                     onCycleRawMode = onCycleRawMode,
+                    onToggleHdr = onToggleHdr,
                     onCyclePortraitAperture = onCyclePortraitAperture,
                     onCycleVideoQualityAndFps = onCycleVideoQualityAndFps,
                     onToggleVideoSettingsPanel = onToggleVideoSettingsPanel,
@@ -881,6 +889,7 @@ fun CameraScreen(
                         onToggleLevel = { viewModel.toggleLevelIndicator() },
                         onToggleShutterSound = { viewModel.toggleShutterSound() },
                         onSelectCapturePriority = { viewModel.setCapturePriority(it) },
+                        onToggleHdr = onToggleHdr,
                         onSetCustomTimerSeconds = { viewModel.setCustomTimerSeconds(it) }
                     )
                 }

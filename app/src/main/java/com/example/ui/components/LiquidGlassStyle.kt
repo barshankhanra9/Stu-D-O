@@ -8,9 +8,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -504,10 +506,12 @@ fun Modifier.liquidGlassChipSurface(
 /**
  * Tactile spring scale-down (`0.94f`) + subtle border brightness boost + `CLOCK_TICK` haptic on click.
  */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.liquidTactileClickable(
     enabled: Boolean = true,
     role: Role? = null,
     pressScale: Float = 0.94f,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val hapticsEnabled = LocalStuDOHapticsEnabled.current
@@ -542,14 +546,29 @@ fun Modifier.liquidTactileClickable(
                 }
             }
         }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            role = role
-        ) {
-            haptic.tick()
-            onClick()
+        .let { mod ->
+            if (onLongClick != null) {
+                mod.combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = role,
+                    onLongClick = onLongClick
+                ) {
+                    haptic.tick()
+                    onClick()
+                }
+            } else {
+                mod.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = role
+                ) {
+                    haptic.tick()
+                    onClick()
+                }
+            }
         }
 }
 

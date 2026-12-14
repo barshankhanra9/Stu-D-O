@@ -78,6 +78,7 @@ class UltraResCaptureManager(private val context: Context) {
         watermarkConfig: WatermarkConfig?,
         oemAdapter: com.example.oem.OemCameraAdapter? = null,
         isHdrEnabled: Boolean = false,
+        applySoftwareHdrToneMapping: Boolean = false,
         proSettings: com.example.model.ProCameraSettings? = null,
         defaultAutoIso: Int = 100,
         defaultAutoShutterNanos: Long = 16_666_666L,
@@ -323,6 +324,8 @@ class UltraResCaptureManager(private val context: Context) {
                                     watermarkCacheLimitBytes = watermarkCacheLimitBytes,
                                     aspectRatio = aspectRatio,
                                     fullScreenAspectRatio = fullScreenAspectRatio,
+                                    isHdrActive = isHdrEnabled,
+                                    applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
                                     onEvictionNotice = onEvictionNotice
                                 )
                                 if (outUri == null) {
@@ -369,7 +372,7 @@ class UltraResCaptureManager(private val context: Context) {
                                     var outUri: Uri? = null
                                     var errStr: String? = null
                                     try {
-                                        outUri = writeDngToMediaStore(characteristics, res, image, targetRotation, isSaveLocation)
+                                        outUri = writeDngToMediaStore(characteristics, res, image, targetRotation, isSaveLocation, isHdrEnabled)
                                         if (outUri == null) {
                                             errStr = "Failed to write DNG file to MediaStore"
                                         }
@@ -578,7 +581,7 @@ class UltraResCaptureManager(private val context: Context) {
                                                                     var outUri: Uri? = null
                                                                     var errStr: String? = null
                                                                     try {
-                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation)
+                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
                                                                         if (outUri == null) {
                                                                             errStr = "Failed to write DNG file to MediaStore"
                                                                         }
@@ -684,7 +687,7 @@ class UltraResCaptureManager(private val context: Context) {
                                                                     var outUri: Uri? = null
                                                                     var errStr: String? = null
                                                                     try {
-                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation)
+                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
                                                                         if (outUri == null) errStr = "Failed to write DNG"
                                                                     } catch (t: Throwable) {
                                                                         errStr = t.localizedMessage
@@ -781,10 +784,16 @@ class UltraResCaptureManager(private val context: Context) {
         watermarkCacheLimitBytes: Long = 0L,
         aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
         fullScreenAspectRatio: Float = 9f / 20f,
+        isHdrActive: Boolean = false,
+        applySoftwareHdrToneMapping: Boolean = false,
         onEvictionNotice: ((CacheEvictionResult) -> Unit)? = null
     ): Uri? {
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val fileName = "StuDO_UHR_$timeStamp.jpg"
+        val fileName = com.example.util.HdrToneMapper.buildHdrPhotoDisplayName(
+            prefix = "StuDO_UHR_",
+            timeStamp = timeStamp,
+            isHdrActive = isHdrActive
+        )
 
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -812,7 +821,8 @@ class UltraResCaptureManager(private val context: Context) {
                 retainCleanOriginal = retainCleanOriginal,
                 onOriginalRetained = { entry -> retainedEntry = entry },
                 aspectRatio = aspectRatio,
-                fullScreenAspectRatio = fullScreenAspectRatio
+                fullScreenAspectRatio = fullScreenAspectRatio,
+                applySoftwareHdrToneMapping = applySoftwareHdrToneMapping
             )
 
             if (bytesWritten <= 0) {
@@ -887,10 +897,16 @@ class UltraResCaptureManager(private val context: Context) {
         captureResult: TotalCaptureResult,
         rawImage: Image,
         targetRotation: Int = android.view.Surface.ROTATION_0,
-        isSaveLocation: Boolean = false
+        isSaveLocation: Boolean = false,
+        isHdrActive: Boolean = false
     ): Uri? {
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val fileName = "StuDO_RAW_$timeStamp.dng"
+        val fileName = com.example.util.HdrToneMapper.buildHdrPhotoDisplayName(
+            prefix = "StuDO_RAW_",
+            timeStamp = timeStamp,
+            isHdrActive = isHdrActive,
+            extension = "dng"
+        )
 
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)

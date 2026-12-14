@@ -184,12 +184,13 @@ object MemoryMappedBufferUtil {
         retainCleanOriginal: Boolean = false,
         onOriginalRetained: ((com.example.data.PrivateOriginalEntry) -> Unit)? = null,
         aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
-        fullScreenAspectRatio: Float = 9f / 20f
+        fullScreenAspectRatio: Float = 9f / 20f,
+        applySoftwareHdrToneMapping: Boolean = false
     ): Long {
         val hasFilter = (filter != CameraFilter.NATURAL)
         val hasWatermark = (watermarkConfig?.isEnabled == true)
         val mayNeedCrop = aspectRatio != CaptureAspectRatio.RATIO_4_3
-        val needsProcessing = hasWatermark || hasFilter || mirrorSelfie || mayNeedCrop
+        val needsProcessing = applySoftwareHdrToneMapping || hasWatermark || hasFilter || mirrorSelfie || mayNeedCrop
 
         if (!needsProcessing) {
             return serializeDirectBufferToUri(context, targetUri, sourceBuffer)
@@ -235,7 +236,7 @@ object MemoryMappedBufferUtil {
                 fullScreenAspectRatio = fullScreenAspectRatio
             )
 
-            if (!hasWatermark && !hasFilter && !mirrorSelfie && !needsCrop) {
+            if (!applySoftwareHdrToneMapping && !hasWatermark && !hasFilter && !mirrorSelfie && !needsCrop) {
                 return serializeDirectBufferToUri(context, targetUri, sourceBuffer)
             }
 
@@ -304,6 +305,14 @@ object MemoryMappedBufferUtil {
                 currentBitmap = mirrored
             }
 
+            // 1.5 Apply universal software HDR tone-mapping (shadow recovery & highlight compression) before LUT filter
+            if (applySoftwareHdrToneMapping) {
+                currentBitmap = HdrToneMapper.applyHdrToneMapping(
+                    source = currentBitmap,
+                    recycleSource = (currentBitmap != originalBitmap)
+                )
+            }
+
             // 2. Apply professional filmic color filter at full native resolution
             if (hasFilter) {
                 currentBitmap = CameraLiveFilterEngine.applyFilterToBitmap(
@@ -323,7 +332,7 @@ object MemoryMappedBufferUtil {
                 val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(extractedMeta, activeFocalLengthMm)
 
                 if (retainCleanOriginal && privateOriginalStorage != null) {
-                    val retained = if (!mirrorSelfie && !hasFilter && !needsCrop) {
+                    val retained = if (!applySoftwareHdrToneMapping && !mirrorSelfie && !hasFilter && !needsCrop) {
                         privateOriginalStorage.saveOriginalFromFile(
                             sourceFile = tempIn,
                             metadata = meta,

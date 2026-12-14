@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CapturePriority
 import com.example.model.CaptureTimer
@@ -55,6 +56,7 @@ fun CameraQuickSettingsDrawer(
     onToggleLevel: () -> Unit,
     onToggleShutterSound: () -> Unit,
     onSelectCapturePriority: (CapturePriority) -> Unit = {},
+    onToggleHdr: () -> Unit = {},
     onSetCustomTimerSeconds: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -239,47 +241,51 @@ fun CameraQuickSettingsDrawer(
                 }
             }
 
-            // Row 3: Capture Strategy & Engine Priority (Sliding Liquid Pill)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            // Row 3: Capture Strategy & Engine Priority (Sliding Liquid Pill, strictly exclusive to PHOTO mode)
+            if (uiState.cameraMode == CameraMode.PHOTO) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    StuDOGlyphIcon(
-                        glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
-                        tint = ChampagneGold,
-                        size = 15.dp,
-                        contentDescription = "Capture Priority"
-                    )
-                    Text(
-                        text = "PRIORITY",
-                        style = SettingsCategoryHeaderStyle.copy(color = StuDOSilver)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StuDOGlyphIcon(
+                            glyph = StuDOSettingGlyph.CAPTURE_PRIORITY,
+                            tint = ChampagneGold,
+                            size = 15.dp,
+                            contentDescription = "Capture Priority"
+                        )
+                        Text(
+                            text = "PRIORITY",
+                            style = SettingsCategoryHeaderStyle.copy(color = StuDOSilver)
+                        )
+                    }
+
+                    SlidingLiquidPillSelector(
+                        options = CapturePriority.entries.toList(),
+                        selectedOption = uiState.capturePriority,
+                        labelProvider = { it.shortLabel },
+                        onSelect = onSelectCapturePriority,
+                        useMonospace = false,
+                        accentColor = ChampagneGold,
+                        fontSize = 11.sp,
+                        trackCornerRadius = 15.dp,
+                        pillHeight = 28.dp,
+                        itemTagProvider = { "priority_option_${it.name.lowercase()}" },
+                        modifier = Modifier.width(172.dp)
                     )
                 }
-
-                SlidingLiquidPillSelector(
-                    options = CapturePriority.entries.toList(),
-                    selectedOption = uiState.capturePriority,
-                    labelProvider = { it.shortLabel },
-                    onSelect = onSelectCapturePriority,
-                    useMonospace = false,
-                    accentColor = ChampagneGold,
-                    fontSize = 11.sp,
-                    trackCornerRadius = 15.dp,
-                    pillHeight = 28.dp,
-                    itemTagProvider = { "priority_option_${it.name.lowercase()}" },
-                    modifier = Modifier.width(172.dp)
-                )
             }
 
-            // Row 4: Quick Toggles (Level Indicator & Shutter Sound)
+            // Row 4: Quick Toggles (Level Indicator, Shutter Sound, and PHOTO-only HDR)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 QuickToggleChip(
@@ -297,6 +303,16 @@ fun CameraQuickSettingsDrawer(
                     onClick = onToggleShutterSound,
                     testTag = "toggle_sound_button"
                 )
+
+                if (uiState.cameraMode == CameraMode.PHOTO) {
+                    QuickToggleChip(
+                        glyph = StuDOSettingGlyph.HDR,
+                        label = "HDR",
+                        isActive = uiState.isHdrEnabled,
+                        onClick = onToggleHdr,
+                        testTag = "quick_settings_hdr_toggle"
+                    )
+                }
             }
         }
     }

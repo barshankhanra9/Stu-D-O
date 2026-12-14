@@ -728,6 +728,7 @@ private fun PhotoPreviewTopToolbar(
 
                 ToolbarVerticalDivider()
 
+                val isHdrPhoto = !currentItem.isVideo && currentItem.displayName.contains("_HDR", ignoreCase = true)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -758,6 +759,34 @@ private fun PhotoPreviewTopToolbar(
                             Text(
                                 text = if (currentItem.isVideo) "VIDEO" else "PHOTO",
                                 color = if (currentItem.isVideo) StuDOWhite else StuDOSilver,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.7.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (isHdrPhoto) {
+                        val hdrBadgeCd = stringResource(R.string.preview_hdr_badge_cd)
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassChipSurface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    cornerRadius = 8.dp,
+                                    isActive = true,
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.22f
+                                )
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                .semantics { contentDescription = hdrBadgeCd }
+                                .testTag("preview_hdr_badge"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "HDR",
+                                color = ChampagneGold,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.7.sp,

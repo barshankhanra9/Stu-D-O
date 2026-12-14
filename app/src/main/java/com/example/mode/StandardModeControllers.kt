@@ -56,6 +56,12 @@ class NightModeController(
     override fun release() = Unit
 }
 
+/**
+ * Pro Mode controller completely isolated from Photo Mode's STANDARD / HI-RES CapturePriority
+ * and UHR presets. Always binds ImageCapture in CAPTURE_MODE_MINIMIZE_LATENCY paired with
+ * manual Camera2Interop controls (ISO, Shutter Speed, Focus, White Balance) and unlocks
+ * shutter immediately on capture start while JPEG/DNG serialization runs asynchronously.
+ */
 class ProModeController(
     private val host: ModeControllerHost
 ) : CameraModeController {

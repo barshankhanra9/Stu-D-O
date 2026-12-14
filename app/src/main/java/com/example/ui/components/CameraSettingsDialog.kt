@@ -495,12 +495,14 @@ fun CameraSettingsDialog(
                         }
                     }
 
-                    item(key = "card_hdr", contentType = "switch_row_single") {
-                        HdrSwitchCard(
-                            isHdrEnabled = settingsState.isHdrEnabled,
-                            onToggleHdr = onToggleHdr,
-                            onShowInfo = handleShowInfo
-                        )
+                    if (settingsState.cameraMode == CameraMode.PHOTO) {
+                        item(key = "card_hdr", contentType = "switch_row_single") {
+                            HdrSwitchCard(
+                                isHdrEnabled = settingsState.isHdrEnabled,
+                                onToggleHdr = onToggleHdr,
+                                onShowInfo = handleShowInfo
+                            )
+                        }
                     }
 
                     item(key = "card_watermark", contentType = "watermark_card") {
@@ -736,12 +738,14 @@ fun CameraSettingsDialog(
                                     )
                                 }
 
+                                val isPhotoModeForAdvanced = settingsState.cameraMode == CameraMode.PHOTO
+                                val advancedCount = if (isPhotoModeForAdvanced) 8 else 7
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = if (isAdvancedExpanded) "HIDE" else "8 ITEMS",
+                                        text = if (isAdvancedExpanded) "HIDE" else "$advancedCount ITEMS",
                                         color = StuDOSilverMuted,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 10.sp,
@@ -768,12 +772,14 @@ fun CameraSettingsDialog(
                                         .fillMaxWidth()
                                         .testTag("settings_advanced_accordion_content")
                                 ) {
-                                    CapturePriorityCard(
-                                        selectedPriority = settingsState.capturePriority,
-                                        actualConfiguredSize = settingsState.actualConfiguredResolution,
-                                        onSelectPriority = onSelectCapturePriority,
-                                        onShowInfo = handleShowInfo
-                                    )
+                                    if (settingsState.cameraMode == CameraMode.PHOTO) {
+                                        CapturePriorityCard(
+                                            selectedPriority = settingsState.capturePriority,
+                                            actualConfiguredSize = settingsState.actualConfiguredResolution,
+                                            onSelectPriority = onSelectCapturePriority,
+                                            onShowInfo = handleShowInfo
+                                        )
+                                    }
 
                                     OemEnhancementCard(
                                         activeAdapterName = settingsState.activeOemAdapterName,
