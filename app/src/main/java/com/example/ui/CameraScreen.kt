@@ -150,6 +150,7 @@ private fun SettingsOverlayHost(
     val onSelectVolumeKeyAction = remember(viewModel) { { action: com.example.model.VolumeKeyAction -> viewModel.setVolumeKeyAction(action) } }
     val onSelectOemEnhancementMode = remember(viewModel) { { mode: com.example.model.OemEnhancementMode -> viewModel.setOemEnhancementMode(mode) } }
     val onOpenRecycleBin = remember(viewModel) { { viewModel.openRecycleBin() } }
+    val onToggleStuDOBin = remember(viewModel) { { viewModel.toggleStuDOBinEnabled() } }
     val onVersionTapped = remember(viewModel) { { viewModel.onVersionTapped() } }
 
     CameraSettingsDialog(
@@ -183,6 +184,7 @@ private fun SettingsOverlayHost(
         onSelectVolumeKeyAction = onSelectVolumeKeyAction,
         onSelectOemEnhancementMode = onSelectOemEnhancementMode,
         onOpenRecycleBin = onOpenRecycleBin,
+        onToggleStuDOBin = onToggleStuDOBin,
         onVersionTapped = onVersionTapped,
         backdropSnapshot = backdropSnapshot
     )
@@ -1148,6 +1150,7 @@ fun CameraScreen(
                         viewModel.openPortraitEditor(item)
                     },
                     binCount = uiState.binCount,
+                    isStuDOBinEnabled = uiState.isStuDOBinEnabled,
                     onOpenRecycleBin = { viewModel.openRecycleBin() },
                     mediaRevision = uiState.galleryMediaRevision,
                     watermarkUnavailableMessage = uiState.watermarkOriginalUnavailableMessage,

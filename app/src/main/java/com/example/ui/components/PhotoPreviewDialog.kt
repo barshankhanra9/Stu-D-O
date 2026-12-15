@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +27,7 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +49,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,11 +62,11 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -222,7 +225,8 @@ fun PhotoPreviewDialog(
     watermarkUnavailableMessage: String? = null,
     onDismissWatermarkUnavailable: () -> Unit = {},
     onFallbackEditPhoto: (() -> Unit)? = null,
-    onKeepBestBurstFrame: ((burstGroupId: String) -> Unit)? = null
+    onKeepBestBurstFrame: ((burstGroupId: String) -> Unit)? = null,
+    isStuDOBinEnabled: Boolean = true
 ) {
     if (items.isEmpty() || currentIndex !in items.indices) {
         return
@@ -260,6 +264,7 @@ fun PhotoPreviewDialog(
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showDetailsSheet by remember { mutableStateOf(false) }
+    var isHudHidden by remember { mutableStateOf(false) }
     var richMetadata by remember { mutableStateOf<RichPhotoMetadata?>(null) }
     var isLoadingMetadata by remember { mutableStateOf(false) }
     var isCurrentPhotoZoomed by remember { mutableStateOf(false) }
@@ -322,18 +327,30 @@ fun PhotoPreviewDialog(
 
     val activeBurstStack = activeEntry as? GalleryEntry.BurstStack
     val bottomContentPadding = if (activeBurstStack != null) 208.dp else 124.dp
+    val effectiveHudVisible = !isHudHidden || showDetailsSheet || showDeleteConfirm
+    val animatedTopPadding by animateDpAsState(
+        targetValue = if (effectiveHudVisible) 74.dp else 0.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "preview_top_hud_padding"
+    )
+    val animatedBottomPadding by animateDpAsState(
+        targetValue = if (effectiveHudVisible) bottomContentPadding else 0.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "preview_bottom_hud_padding"
+    )
 
     // Fullscreen Liquid Glass Media Browser Overlay (renders directly in Activity window for accurate edge-to-edge insets)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(StuDOBlack)
+            .testTag("photo_preview_root")
     ) {
         // Main Media Content Viewport: Swipeable HorizontalPager
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 74.dp, bottom = bottomContentPadding),
+                .padding(top = animatedTopPadding, bottom = animatedBottomPadding),
             contentAlignment = Alignment.Center
         ) {
             HorizontalPager(
@@ -356,16 +373,26 @@ fun PhotoPreviewDialog(
                     if (pageItem.isVideo) {
                         VideoPlayerView(
                             videoUri = pageItem.uri,
+                            onSingleTap = {
+                                if (!showDetailsSheet && !showDeleteConfirm) {
+                                    isHudHidden = !isHudHidden
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        // Pinchable & Zoomable Photo View with Pan and Smooth Double-Tap Toggle
+                        // Pinchable & Zoomable Photo View with Pan, Double-Tap Toggle & Tap-to-Hide HUD
                         ZoomablePhotoView(
                             photoUri = pageItem.uri,
                             mediaRevision = mediaRevision,
                             onZoomChanged = { zoomed ->
                                 if (page == pagerState.currentPage) {
                                     isCurrentPhotoZoomed = zoomed
+                                }
+                            },
+                            onSingleTap = {
+                                if (!showDetailsSheet && !showDeleteConfirm) {
+                                    isHudHidden = !isHudHidden
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -375,68 +402,88 @@ fun PhotoPreviewDialog(
             }
         }
 
-        // Cohesive Two-Capsule Liquid Glass Top Toolbar
+        // Cohesive Two-Capsule Liquid Glass Top Toolbar (smooth fade out/in on canvas tap)
         val canEditPortrait = !currentItem.isVideo &&
             onEditPortrait != null &&
             (isPortraitEditable?.invoke(currentItem) == true)
-        PhotoPreviewTopToolbar(
-            currentIndex = activeEntryIndex,
-            totalCount = galleryEntries.size,
-            currentItem = currentItem,
-            showDetailsSheet = showDetailsSheet,
-            binCount = binCount,
-            onDismiss = onDismiss,
-            canEditPortrait = canEditPortrait,
-            onEditPortrait = onEditPortrait,
-            onEditWatermark = onEditWatermark,
-            onEditPhoto = onEditPhoto,
-            onToggleDetails = { showDetailsSheet = !showDetailsSheet },
-            onShare = {
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = if (currentItem.isVideo) "video/*" else "image/*"
-                    putExtra(Intent.EXTRA_STREAM, currentItem.uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                try {
-                    context.startActivity(Intent.createChooser(shareIntent, "Share Media"))
-                } catch (_: android.content.ActivityNotFoundException) {}
-            },
-            onOpenRecycleBin = onOpenRecycleBin,
-            onRequestDelete = { showDeleteConfirm = true }
-        )
-
-        // Burst Stack Frame Scrubber + ★ BEST indicator + Keep Best Only CTA
-        if (activeBurstStack != null && !showDetailsSheet) {
-            val activeFrame = currentItem
-            BurstStackControlBar(
-                stack = activeBurstStack,
-                selectedFrame = activeFrame,
-                mediaRevision = mediaRevision,
-                onSelectFrame = { frame ->
-                    selectedBurstUriByGroup[activeBurstStack.burstGroupId] = frame.uri
-                    val flatIdx = items.indexOfFirst { it.id == frame.id && it.uri == frame.uri }
-                        .takeIf { it >= 0 }
-                        ?: items.indexOfFirst { it.uri == frame.uri }
-                    if (flatIdx in items.indices) {
-                        onIndexChange(flatIdx)
+        AnimatedVisibility(
+            visible = effectiveHudVisible,
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            PhotoPreviewTopToolbar(
+                currentIndex = activeEntryIndex,
+                totalCount = galleryEntries.size,
+                currentItem = currentItem,
+                showDetailsSheet = showDetailsSheet,
+                binCount = binCount,
+                isStuDOBinEnabled = isStuDOBinEnabled,
+                onDismiss = onDismiss,
+                canEditPortrait = canEditPortrait,
+                onEditPortrait = onEditPortrait,
+                onEditWatermark = onEditWatermark,
+                onEditPhoto = onEditPhoto,
+                onToggleDetails = { showDetailsSheet = !showDetailsSheet },
+                onShare = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = if (currentItem.isVideo) "video/*" else "image/*"
+                        putExtra(Intent.EXTRA_STREAM, currentItem.uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
+                    try {
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Media"))
+                    } catch (_: android.content.ActivityNotFoundException) {}
                 },
-                onKeepBestOnly = if (onKeepBestBurstFrame != null) {
-                    { onKeepBestBurstFrame(activeBurstStack.burstGroupId) }
-                } else null,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 104.dp, start = 12.dp, end = 12.dp)
+                onOpenRecycleBin = onOpenRecycleBin,
+                onRequestDelete = { showDeleteConfirm = true }
             )
         }
 
+        // Burst Stack Frame Scrubber + ★ BEST indicator + Keep Best Only CTA
+        AnimatedVisibility(
+            visible = activeBurstStack != null && !showDetailsSheet && effectiveHudVisible,
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 104.dp, start = 12.dp, end = 12.dp)
+        ) {
+            if (activeBurstStack != null) {
+                val activeFrame = currentItem
+                BurstStackControlBar(
+                    stack = activeBurstStack,
+                    selectedFrame = activeFrame,
+                    mediaRevision = mediaRevision,
+                    onSelectFrame = { frame ->
+                        selectedBurstUriByGroup[activeBurstStack.burstGroupId] = frame.uri
+                        val flatIdx = items.indexOfFirst { it.id == frame.id && it.uri == frame.uri }
+                            .takeIf { it >= 0 }
+                            ?: items.indexOfFirst { it.uri == frame.uri }
+                        if (flatIdx in items.indices) {
+                            onIndexChange(flatIdx)
+                        }
+                    },
+                    onKeepBestOnly = if (onKeepBestBurstFrame != null) {
+                        { onKeepBestBurstFrame(activeBurstStack.burstGroupId) }
+                    } else null
+                )
+            }
+        }
+
         // Bottom Filmstrip Carousel (Burst stacks collapse into single stacked cards with BURST • XX badge)
-        if (!showDetailsSheet) {
+        AnimatedVisibility(
+            visible = !showDetailsSheet && effectiveHudVisible,
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
                             listOf(
@@ -449,6 +496,7 @@ fun PhotoPreviewDialog(
                     )
                     .navigationBarsPadding()
                     .padding(start = 16.dp, end = 16.dp, bottom = 28.dp, top = 8.dp)
+                    .testTag("gallery_filmstrip_container")
             ) {
                 LazyRow(
                     state = filmstripListState,
@@ -553,20 +601,24 @@ fun PhotoPreviewDialog(
             isVideoHint = currentItem.isVideo
         )
 
-        // Move to StuDO Bin Confirmation Dialog
+        // Delete / Move to StuDO Bin Confirmation Dialog
         if (showDeleteConfirm) {
             AlertDialog(
                 onDismissRequest = { showDeleteConfirm = false },
                 title = {
                     Text(
-                        text = "Move to StuDO Bin?",
+                        text = if (isStuDOBinEnabled) "Move to StuDO Bin?" else "Permanently Delete?",
                         color = StuDOWhite,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
                     Text(
-                        text = "This item will be moved to StuDO Bin so you can restore or permanently delete it later.",
+                        text = if (isStuDOBinEnabled) {
+                            "This item will be moved to StuDO Bin so you can restore or permanently delete it later."
+                        } else {
+                            "StuDO Bin is turned OFF. This item will be permanently deleted from your device immediately and cannot be undone."
+                        },
                         color = StuDOSilverMuted
                     )
                 },
@@ -577,9 +629,14 @@ fun PhotoPreviewDialog(
                             showDeleteConfirm = false
                             onDelete(currentItem)
                         },
-                        colors = ButtonDefaults.textButtonColors(contentColor = StuDOAmber)
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = if (isStuDOBinEnabled) StuDOAmber else StuDORed
+                        )
                     ) {
-                        Text("Move to Bin", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isStuDOBinEnabled) "Move to Bin" else "Delete",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 },
                 dismissButton = {
@@ -643,6 +700,7 @@ private fun PhotoPreviewTopToolbar(
     currentItem: MediaItem,
     showDetailsSheet: Boolean,
     binCount: Int,
+    isStuDOBinEnabled: Boolean,
     onDismiss: () -> Unit,
     canEditPortrait: Boolean,
     onEditPortrait: ((MediaItem) -> Unit)?,
@@ -729,10 +787,27 @@ private fun PhotoPreviewTopToolbar(
                 ToolbarVerticalDivider()
 
                 val isHdrPhoto = !currentItem.isVideo && currentItem.displayName.contains("_HDR", ignoreCase = true)
+                val isRawPhoto = !currentItem.isVideo && (
+                    currentItem.mimeType.contains("dng", ignoreCase = true) ||
+                        currentItem.displayName.endsWith(".dng", ignoreCase = true) ||
+                        currentItem.displayName.contains("_RAW_", ignoreCase = true)
+                    )
+                val isNightPhoto = !currentItem.isVideo && currentItem.displayName.contains("_NIGHT", ignoreCase = true)
+                val isPortraitPhoto = !currentItem.isVideo && (
+                    canEditPortrait || currentItem.displayName.contains("_PORTRAIT", ignoreCase = true)
+                    )
+                val isSportsPhoto = !currentItem.isVideo && (
+                    currentItem.displayName.contains("_SPORT", ignoreCase = true) ||
+                        currentItem.displayName.contains("_BURST", ignoreCase = true) ||
+                        !currentItem.burstGroupId.isNullOrBlank()
+                    )
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(end = if (isCompact) 3.dp else 6.dp)
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = if (isCompact) 3.dp else 6.dp)
                 ) {
                     Text(
                         text = "${currentIndex + 1} / $totalCount",
@@ -770,30 +845,44 @@ private fun PhotoPreviewTopToolbar(
 
                     if (isHdrPhoto) {
                         val hdrBadgeCd = stringResource(R.string.preview_hdr_badge_cd)
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    cornerRadius = 8.dp,
-                                    isActive = true,
-                                    accentColor = ChampagneGold,
-                                    activeFillAlpha = 0.22f
-                                )
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                                .semantics { contentDescription = hdrBadgeCd }
-                                .testTag("preview_hdr_badge"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "HDR",
-                                color = ChampagneGold,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.7.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        PreviewModeBadgeChip(
+                            label = "HDR",
+                            accentColor = ChampagneGold,
+                            contentDescription = hdrBadgeCd,
+                            testTag = "preview_hdr_badge"
+                        )
+                    }
+                    if (isRawPhoto) {
+                        PreviewModeBadgeChip(
+                            label = "RAW",
+                            accentColor = ChampagneGold,
+                            contentDescription = "Captured in RAW",
+                            testTag = "preview_raw_badge"
+                        )
+                    }
+                    if (isNightPhoto) {
+                        PreviewModeBadgeChip(
+                            label = "NIGHT",
+                            accentColor = GlassCoolBlueSpecular,
+                            contentDescription = "Captured in Night mode",
+                            testTag = "preview_night_badge"
+                        )
+                    }
+                    if (isPortraitPhoto) {
+                        PreviewModeBadgeChip(
+                            label = "PORTRAIT",
+                            accentColor = GlassCoolBlueSpecular,
+                            contentDescription = "Captured in Portrait mode",
+                            testTag = "preview_portrait_badge"
+                        )
+                    }
+                    if (isSportsPhoto) {
+                        PreviewModeBadgeChip(
+                            label = "SPORTS",
+                            accentColor = StuDOAmber,
+                            contentDescription = "Captured in Sports mode",
+                            testTag = "preview_sports_badge"
+                        )
                     }
                 }
             }
@@ -942,23 +1031,49 @@ private fun PhotoPreviewTopToolbar(
                 Box(
                     modifier = Modifier
                         .size(buttonSize)
-                        .liquidGlassChipSurface(
-                            shape = CircleShape,
-                            cornerRadius = 18.dp,
-                            isActive = binCount > 0,
-                            accentColor = StuDOAmber,
-                            activeFillAlpha = 0.16f
-                        )
                         .clickable(onClick = onOpenRecycleBin)
                         .testTag("gallery_bin_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.RestoreFromTrash,
-                        contentDescription = "Open StuDO Bin",
-                        tint = if (binCount > 0) StuDOAmber else StuDOSilver.copy(alpha = 0.88f),
-                        modifier = Modifier.size(iconSize)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .liquidGlassChipSurface(
+                                shape = CircleShape,
+                                cornerRadius = 18.dp,
+                                isActive = binCount > 0,
+                                accentColor = StuDOAmber,
+                                activeFillAlpha = 0.16f
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestoreFromTrash,
+                            contentDescription = if (binCount > 0) "Open StuDO Bin ($binCount)" else "Open StuDO Bin",
+                            tint = if (binCount > 0) StuDOAmber else StuDOSilver.copy(alpha = 0.88f),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                    if (binCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .background(color = ChampagneGold, shape = RoundedCornerShape(5.dp))
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                                .testTag("gallery_bin_badge"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (binCount > 99) "99+" else "$binCount",
+                                color = StuDOBlack,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 8.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 Box(
@@ -975,13 +1090,50 @@ private fun PhotoPreviewTopToolbar(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Move media to StuDO Bin",
+                        contentDescription = if (isStuDOBinEnabled) {
+                            "Move media to StuDO Bin"
+                        } else {
+                            "Permanently delete media"
+                        },
                         tint = StuDOSilver.copy(alpha = 0.90f),
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewModeBadgeChip(
+    label: String,
+    accentColor: Color,
+    contentDescription: String,
+    testTag: String
+) {
+    Box(
+        modifier = Modifier
+            .liquidGlassChipSurface(
+                shape = RoundedCornerShape(8.dp),
+                cornerRadius = 8.dp,
+                isActive = true,
+                accentColor = accentColor,
+                activeFillAlpha = 0.22f
+            )
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+            .semantics { this.contentDescription = contentDescription }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = accentColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.7.sp,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1010,11 +1162,13 @@ private fun ZoomablePhotoView(
     photoUri: Uri,
     mediaRevision: Long = 0L,
     onZoomChanged: (Boolean) -> Unit = {},
+    onSingleTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val latestOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
     val doubleTapSlopPx = remember(context) {
         ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat().coerceAtLeast(48f)
     }
@@ -1233,6 +1387,7 @@ private fun ZoomablePhotoView(
             .pointerInput(photoUri) {
                 var lastTapTimeMs = 0L
                 var lastTapPosition = Offset.Zero
+                var pendingSingleTapJob: Job? = null
 
                 awaitEachGesture {
                     var zoom = 1f
@@ -1243,6 +1398,8 @@ private fun ZoomablePhotoView(
                     val touchSlop = viewConfiguration.touchSlop
 
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    pendingSingleTapJob?.cancel()
+                    pendingSingleTapJob = null
                     val downTimeMs = firstDown.uptimeMillis
                     val downPosition = firstDown.position
                     var lastReleaseTimeMs = downTimeMs
@@ -1362,9 +1519,16 @@ private fun ZoomablePhotoView(
                         } else {
                             lastTapTimeMs = lastReleaseTimeMs
                             lastTapPosition = lastReleasePosition
+                            val tapDelay = viewConfiguration.doubleTapTimeoutMillis
+                            pendingSingleTapJob = coroutineScope.launch {
+                                delay(tapDelay)
+                                latestOnSingleTap()
+                            }
                         }
                     } else if (wasMultiTouch || pastTouchSlop) {
                         lastTapTimeMs = 0L
+                        pendingSingleTapJob?.cancel()
+                        pendingSingleTapJob = null
                     }
                 }
             },
@@ -1465,9 +1629,11 @@ private fun formatVideoTime(ms: Int): String {
 @Composable
 private fun VideoPlayerView(
     videoUri: Uri,
+    onSingleTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
     var videoViewInstance by remember { mutableStateOf<VideoView?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var isCompleted by remember { mutableStateOf(false) }
@@ -1584,6 +1750,7 @@ private fun VideoPlayerView(
                     },
                     onTap = {
                         showControls = !showControls
+                        latestOnSingleTap()
                     }
                 )
             },

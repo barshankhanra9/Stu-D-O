@@ -74,6 +74,7 @@ class SettingsLiquidGlassOverhaulTest {
     fun `settings organizes controls into 4 main categories and collapsed advanced accordion that expands all 8 items`() {
         var state by mutableStateOf(baseState())
         var versionTaps by mutableIntStateOf(0)
+        var openBinCount by mutableIntStateOf(0)
 
         composeTestRule.setContent {
             CameraSettingsDialog(
@@ -101,14 +102,18 @@ class SettingsLiquidGlassOverhaulTest {
                 onToggleKeepScreenAwake = { state = state.copy(isKeepScreenAwakeEnabled = !state.isKeepScreenAwakeEnabled) },
                 onSelectVolumeKeyAction = { state = state.copy(volumeKeyAction = it) },
                 onSelectOemEnhancementMode = { state = state.copy(oemEnhancementMode = it) },
+                onOpenRecycleBin = { openBinCount++ },
+                onToggleStuDOBin = { state = state.copy(isStuDOBinEnabled = !state.isStuDOBinEnabled) },
                 onVersionTapped = { versionTaps++ }
             )
         }
 
         val listNode = composeTestRule.onNodeWithTag("settings_lazy_column")
 
-        // Sticky compact header and 4 main categories are present
+        // Sticky compact header (with Bin shortcut) and 4 main categories are present
         composeTestRule.onNodeWithText("SETTINGS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_header_bin_button").assertIsDisplayed().performClick()
+        assertEquals(1, openBinCount)
         composeTestRule.onNodeWithText("PHOTO").assertIsDisplayed()
 
         listNode.performScrollToNode(hasText("VIDEO"))
@@ -119,7 +124,11 @@ class SettingsLiquidGlassOverhaulTest {
 
         listNode.performScrollToNode(hasText("GENERAL & STORAGE"))
         composeTestRule.onNodeWithText("GENERAL & STORAGE").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Open (9)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_toggle_recycle_bin").assertIsDisplayed()
+        composeTestRule.onNodeWithText("ON").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_toggle_recycle_bin").performClick()
+        assertEquals(false, state.isStuDOBinEnabled)
+        composeTestRule.onNodeWithText("OFF").assertIsDisplayed()
 
         // Advanced Settings accordion starts collapsed with 8 ITEMS badge
         listNode.performScrollToNode(hasTestTag("settings_advanced_accordion_header"))

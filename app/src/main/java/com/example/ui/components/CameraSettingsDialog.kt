@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwitchDefaults
@@ -143,6 +144,7 @@ fun CameraSettingsDialog(
     onSelectVolumeKeyAction: (VolumeKeyAction) -> Unit,
     onSelectOemEnhancementMode: (OemEnhancementMode) -> Unit = {},
     onOpenRecycleBin: () -> Unit = {},
+    onToggleStuDOBin: () -> Unit = {},
     onVersionTapped: () -> Unit,
     backdropSnapshot: Bitmap? = null,
     onContentComposed: (() -> Unit)? = null,
@@ -180,6 +182,7 @@ fun CameraSettingsDialog(
         onSelectVolumeKeyAction = onSelectVolumeKeyAction,
         onSelectOemEnhancementMode = onSelectOemEnhancementMode,
         onOpenRecycleBin = onOpenRecycleBin,
+        onToggleStuDOBin = onToggleStuDOBin,
         onVersionTapped = onVersionTapped,
         backdropSnapshot = backdropSnapshot,
         onContentComposed = onContentComposed,
@@ -222,6 +225,7 @@ fun CameraSettingsDialog(
     onSelectVolumeKeyAction: (VolumeKeyAction) -> Unit,
     onSelectOemEnhancementMode: (OemEnhancementMode) -> Unit = {},
     onOpenRecycleBin: () -> Unit = {},
+    onToggleStuDOBin: () -> Unit = {},
     onVersionTapped: () -> Unit,
     backdropSnapshot: Bitmap? = null,
     onContentComposed: (() -> Unit)? = null,
@@ -322,6 +326,7 @@ fun CameraSettingsDialog(
     val handleToggleHistogram = remember(onToggleHistogram) { { _: Boolean -> onToggleHistogram() } }
     val handleToggleLevel = remember(onToggleLevel) { { _: Boolean -> onToggleLevel() } }
     val handleToggleShutterSound = remember(onToggleShutterSound) { { _: Boolean -> onToggleShutterSound() } }
+    val handleToggleStuDOBin = remember(onToggleStuDOBin) { { _: Boolean -> onToggleStuDOBin() } }
     val handleShowInfo = remember { { topic: SettingsInfoTopic -> activeInfoTopic = topic } }
 
     val sharedSwitchColors = SwitchDefaults.colors(
@@ -426,24 +431,80 @@ fun CameraSettingsDialog(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .liquidGlassChipSurface(
-                                shape = CircleShape,
-                                cornerRadius = 18.dp,
-                                isActive = false
-                            )
-                            .liquidTactileClickable(role = Role.Button, onClick = onDismiss)
-                            .testTag("settings_close_button"),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close settings",
-                            tint = StuDOWhite,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidTactileClickable(role = Role.Button, onClick = onOpenRecycleBin)
+                                .testTag("settings_header_bin_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .liquidGlassChipSurface(
+                                        shape = CircleShape,
+                                        cornerRadius = 18.dp,
+                                        isActive = settingsState.binCount > 0,
+                                        accentColor = ChampagneGold
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = if (settingsState.binCount > 0) {
+                                        "Open StuDO Bin (${settingsState.binCount})"
+                                    } else {
+                                        "Open StuDO Bin"
+                                    },
+                                    tint = if (settingsState.binCount > 0) ChampagneGold else StuDOWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (settingsState.binCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .background(color = ChampagneGold, shape = RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 3.5.dp, vertical = 1.dp)
+                                        .testTag("settings_header_bin_badge"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (settingsState.binCount > 99) "99+" else "${settingsState.binCount}",
+                                        color = StuDOBlack,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidGlassChipSurface(
+                                    shape = CircleShape,
+                                    cornerRadius = 18.dp,
+                                    isActive = false
+                                )
+                                .liquidTactileClickable(role = Role.Button, onClick = onDismiss)
+                                .testTag("settings_close_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close settings",
+                                tint = StuDOWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -637,10 +698,13 @@ fun CameraSettingsDialog(
                         SettingsSectionHeader(title = "GENERAL & STORAGE")
                     }
 
-                    item(key = "card_recycle_bin", contentType = "action_card") {
+                    item(
+                        key = "card_recycle_bin",
+                        contentType = if (settingsState.isStuDOBinEnabled) "switch_row_on" else "switch_row_off"
+                    ) {
                         RecycleBinSettingsCard(
-                            binCount = settingsState.binCount,
-                            onOpenRecycleBin = onOpenRecycleBin,
+                            isStuDOBinEnabled = settingsState.isStuDOBinEnabled,
+                            onToggleStuDOBin = handleToggleStuDOBin,
                             onShowInfo = handleShowInfo
                         )
                     }

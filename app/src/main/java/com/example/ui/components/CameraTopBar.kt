@@ -1,12 +1,18 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -468,48 +474,57 @@ fun CameraTopBar(
                     }
                 }
 
-                // HDR interactive toggle chip: strictly exclusive to PHOTO mode
+                // HDR badge & capture priority: strictly exclusive to PHOTO mode; HDR reveals with spring glow only when active
                 if (isPhotoMode) {
-                    val isHdrOn = uiState.isHdrEnabled
-                    val hdrCd = stringResource(
-                        if (isHdrOn) R.string.hdr_toggle_cd_on else R.string.hdr_toggle_cd_off
-                    )
-                    Box(
-                        modifier = Modifier
-                            .liquidGlassChipSurface(
-                                shape = RoundedCornerShape(8.dp),
-                                cornerRadius = 8.dp,
-                                isActive = isHdrOn,
-                                isEnabled = !uiState.isRecordingVideo && !uiState.isCapturing,
-                                accentColor = ChampagneGold,
-                                activeFillAlpha = 0.20f
-                            )
-                            .liquidTactileClickable(
-                                enabled = !uiState.isRecordingVideo && !uiState.isCapturing,
-                                role = androidx.compose.ui.semantics.Role.Switch,
-                                onLongClick = {
-                                    if (canImportFromBrand) {
-                                        isBrandPressed = false
-                                        onTriggerHaptic()
-                                        showSourceSelector = true
-                                    }
-                                }
-                            ) {
-                                onToggleHdr()
-                            }
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                            .semantics { contentDescription = hdrCd }
-                            .testTag("top_hdr_badge")
+                    AnimatedVisibility(
+                        visible = uiState.isHdrEnabled,
+                        enter = expandHorizontally(
+                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                            expandFrom = Alignment.Start
+                        ) + fadeIn(animationSpec = tween(180)),
+                        exit = shrinkHorizontally(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
+                            shrinkTowards = Alignment.Start
+                        ) + fadeOut(animationSpec = tween(140))
                     ) {
-                        Text(
-                            text = "HDR",
-                            color = if (isHdrOn) ChampagneGold else StuDOSilver.copy(alpha = 0.78f),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        val hdrCd = stringResource(R.string.hdr_toggle_cd_on)
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassChipSurface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    cornerRadius = 8.dp,
+                                    isActive = true,
+                                    isEnabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                    accentColor = ChampagneGold,
+                                    activeFillAlpha = 0.22f
+                                )
+                                .liquidTactileClickable(
+                                    enabled = !uiState.isRecordingVideo && !uiState.isCapturing,
+                                    role = androidx.compose.ui.semantics.Role.Switch,
+                                    onLongClick = {
+                                        if (canImportFromBrand) {
+                                            isBrandPressed = false
+                                            onTriggerHaptic()
+                                            showSourceSelector = true
+                                        }
+                                    }
+                                ) {
+                                    onToggleHdr()
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                .semantics { contentDescription = hdrCd }
+                                .testTag("top_hdr_badge")
+                        ) {
+                            Text(
+                                text = "HDR",
+                                color = ChampagneGold,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
                     // STANDARD / HI-RES Capture Priority badge: strictly exclusive to PHOTO mode

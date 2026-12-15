@@ -427,7 +427,7 @@ object SportsBurstProcessor {
         }
     }
 
-    private fun packYuvToNv21(snapshot: YuvFrameSnapshot, evenW: Int, evenH: Int): ByteArray {
+    internal fun packYuvToNv21(snapshot: YuvFrameSnapshot, evenW: Int, evenH: Int): ByteArray {
         val ySize = evenW * evenH
         val uvH = evenH / 2
         val uvW = evenW / 2
@@ -444,6 +444,26 @@ object SportsBurstProcessor {
         }
 
         val srcUvW = snapshot.uvWidth
+        if (snapshot.hasPackedNv21Uv) {
+            val packedUv = snapshot.packedNv21Uv
+            val rowBytes = uvW * 2
+            if (uvW == srcUvW && packedUv.size >= uvH * rowBytes) {
+                System.arraycopy(packedUv, 0, nv21, ySize, uvH * rowBytes)
+            } else {
+                val srcStrideBytes = srcUvW * 2
+                var outIdx = ySize
+                for (r in 0 until uvH) {
+                    val srcStart = r * srcStrideBytes
+                    val avail = (packedUv.size - srcStart).coerceIn(0, rowBytes)
+                    if (avail > 0) {
+                        System.arraycopy(packedUv, srcStart, nv21, outIdx, avail)
+                    }
+                    outIdx += rowBytes
+                }
+            }
+            return nv21
+        }
+
         val uSrc = snapshot.uPlane
         val vSrc = snapshot.vPlane
         var outIdx = ySize

@@ -1149,6 +1149,11 @@ class MediaCaptureManager(private val context: Context) {
     }
 
     fun deleteMedia(uri: Uri): Boolean {
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val path = uri.path ?: return false
+            val file = java.io.File(path)
+            return !file.exists() || file.delete()
+        }
         return try {
             val rows = context.contentResolver.delete(uri, null, null)
             rows > 0

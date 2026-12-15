@@ -315,9 +315,9 @@ enum class SettingsInfoTopic(
     ),
     STUDO_BIN(
         title = "StuDO Bin",
-        badge = "LOCAL RECOVERY",
+        badge = "RECOVERY / DELETE",
         glyph = StuDOSettingGlyph.RECYCLE_BIN,
-        explanation = "Safely holds deleted photos and videos in local app storage so you can restore mistakes or permanently free disk space."
+        explanation = "When ON, deleted photos and videos are safely stored in StuDO Bin for recovery. When turned OFF, deleted items are permanently deleted immediately from storage."
     ),
     SELFIE_MIRROR(
         title = "Mirror Front Camera Selfies",
@@ -1967,16 +1967,23 @@ fun CaptureTimerCard(
 
 @Composable
 fun RecycleBinSettingsCard(
-    binCount: Int,
-    onOpenRecycleBin: () -> Unit,
+    isStuDOBinEnabled: Boolean,
+    onToggleStuDOBin: (Boolean) -> Unit,
     onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
     SettingsCard(modifier = modifier.testTag("settings_recycle_bin_card")) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidTactileClickable(onClick = onOpenRecycleBin)
+                .defaultMinSize(minHeight = 46.dp)
+                .liquidTactileClickable {
+                    haptic.tick()
+                    onToggleStuDOBin(!isStuDOBinEnabled)
+                }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -1988,7 +1995,7 @@ fun RecycleBinSettingsCard(
             ) {
                 StuDOGlyphIcon(
                     glyph = StuDOSettingGlyph.RECYCLE_BIN,
-                    tint = if (binCount > 0) ChampagneGold else StuDOSilver,
+                    tint = if (isStuDOBinEnabled) ChampagneGold else StuDOSilver,
                     size = 18.dp,
                     contentDescription = "StuDO Bin"
                 )
@@ -2004,25 +2011,25 @@ fun RecycleBinSettingsCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            Box(
-                modifier = Modifier
-                    .liquidGlassChipSurface(
-                        shape = RoundedCornerShape(12.dp),
-                        cornerRadius = 12.dp,
-                        isActive = binCount > 0,
-                        accentColor = ChampagneGold
-                    )
-                    .liquidTactileClickable(onClick = onOpenRecycleBin)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .testTag("settings_open_recycle_bin_button"),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (binCount > 0) "Open ($binCount)" else "Open Bin",
-                    color = if (binCount > 0) ChampagneGold else StuDOSilver,
+                    text = if (isStuDOBinEnabled) "ON" else "OFF",
+                    color = if (isStuDOBinEnabled) ChampagneGold else StuDOSilverMuted,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
+                )
+                Switch(
+                    checked = isStuDOBinEnabled,
+                    onCheckedChange = { checked ->
+                        haptic.tick()
+                        onToggleStuDOBin(checked)
+                    },
+                    colors = rememberSettingsSwitchColors(),
+                    modifier = Modifier.testTag("settings_toggle_recycle_bin")
                 )
             }
         }

@@ -67,6 +67,7 @@ class CameraPreferencesRepository(context: Context) {
         private const val KEY_PRO_PEAKING_COLOR = "pref_pro_peaking_color"
         private const val KEY_PRO_PEAKING_SENSITIVITY = "pref_pro_peaking_sensitivity"
         private const val KEY_PRO_ZEBRA_THRESHOLD = "pref_pro_zebra_threshold"
+        private const val KEY_STUDO_BIN_ENABLED = "pref_studo_bin_enabled"
 
         fun watermarkConfigToJson(config: WatermarkConfig): JSONObject {
             return JSONObject().apply {
@@ -688,5 +689,12 @@ class CameraPreferencesRepository(context: Context) {
 
     fun saveZebraThreshold(threshold: com.example.model.ZebraThreshold) {
         prefs.edit().putString(KEY_PRO_ZEBRA_THRESHOLD, threshold.name).apply()
+    }
+
+    // StuDO Bin recovery storage toggle (default ON)
+    fun isStuDOBinEnabled(): Boolean = prefs.getBoolean(KEY_STUDO_BIN_ENABLED, true)
+
+    fun saveStuDOBinEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STUDO_BIN_ENABLED, enabled).apply()
     }
 }

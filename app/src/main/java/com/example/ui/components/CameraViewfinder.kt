@@ -142,6 +142,7 @@ private data class CameraCoreBindingConfig(
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
     val isProMode: Boolean = false,
+    val isSportsStreamPriority: Boolean = false,
     val isDualMode: Boolean = false,
     val isSpotColorMode: Boolean = false,
     val isSpotColorVideo: Boolean = false,
@@ -1684,6 +1685,11 @@ fun CameraViewfinder(
         val isSpotColorMode = uiState.isSpotColorMode
         val isSpotColorVideo = uiState.cameraMode == CameraMode.SPOT_COLOR_VIDEO
         val isProMode = uiState.cameraMode == CameraMode.PRO
+        val isSportsMode = uiState.cameraMode == CameraMode.SPORTS
+        var isThreeStreamHighResCapable by remember { mutableStateOf<Boolean?>(null) }
+        var isBoundWithoutImageCapture by remember { mutableStateOf(false) }
+        val isSportsStreamPriority = (isSportsMode && isThreeStreamHighResCapable == false) ||
+            (!isSportsMode && isBoundWithoutImageCapture)
         val effectiveHdrEnabled = uiState.cameraMode == CameraMode.PHOTO && uiState.isHdrEnabled
         val isRawOffForHdr = uiState.rawCaptureMode == com.example.model.RawCaptureMode.OFF
         val isFlashOffForZsl = if (uiState.lensFacing == CameraSelector.LENS_FACING_FRONT) {
@@ -1710,6 +1716,7 @@ fun CameraViewfinder(
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
                 isProMode = isProMode,
+                isSportsStreamPriority = isSportsStreamPriority,
                 isDualMode = isDualMode,
                 isSpotColorMode = isSpotColorMode,
                 isSpotColorVideo = isSpotColorVideo,
@@ -2600,63 +2607,119 @@ fun CameraViewfinder(
                                     )
                                     attachBoundPreview(primaryPreview)
                                     session.boundImageCapture = imageCapture
+                                    isThreeStreamHighResCapable = true
+                                    isBoundWithoutImageCapture = false
                                     bound
                                 } catch (e: Throwable) {
-                                    android.util.Log.w(
-                                        "CameraViewfinder",
-                                        "High-res 3-use-case binding unsupported; retrying with VGA ImageAnalysis before 2-use-case fallback",
-                                        e
-                                    )
+                                    isThreeStreamHighResCapable = false
                                     session.clearAnalysis()
                                     try {
                                         cameraProvider.unbindAll()
                                     } catch (_: Throwable) {}
-                                    val (vgaAnalysis, vgaExec) = buildCombinedImageAnalysis(
-                                        mainExecutor = mainExecutor,
-                                        session = session,
-                                        aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
-                                        targetRotation = displayRotation,
-                                        preferHighResolution = false,
-                                        sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
-                                        onHistogramData = { bins -> latestOnHistogramData(bins) },
-                                        onHistogramSampled = { data -> latestOnHistogramSampled(data) },
-                                        onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
-                                        onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
-                                    )
-                                    session.analysisExecutor = vgaExec
-                                    session.boundImageAnalysis = vgaAnalysis
-                                    try {
-                                        val vgaThreePreview = buildPreviewUseCase()
-                                        val bound = cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            selector,
-                                            vgaThreePreview,
-                                            imageCapture,
-                                            vgaAnalysis
-                                        )
-                                        attachBoundPreview(vgaThreePreview)
-                                        session.boundImageCapture = imageCapture
-                                        bound
-                                    } catch (e2: Throwable) {
+
+                                    val preferSportsHighResStream = snapshotState.cameraMode == CameraMode.SPORTS ||
+                                        targetBindingRequest.core.isSportsStreamPriority
+                                    var sportsTwoUseCaseBound: androidx.camera.core.Camera? = null
+                                    if (preferSportsHighResStream) {
                                         android.util.Log.w(
                                             "CameraViewfinder",
-                                            "3-use-case binding unsupported; falling back to 2-use-case Preview + ImageCapture",
-                                            e2
+                                            "Sports Mode 3-use-case high-res bind unsupported (${e.message}); binding 2-use-case Preview + Full-Res ImageAnalysis",
+                                            e
                                         )
-                                        session.clearAnalysis()
+                                        val (sportsHighResAnalysis, sportsHighResExec) = buildCombinedImageAnalysis(
+                                            mainExecutor = mainExecutor,
+                                            session = session,
+                                            aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                            targetRotation = displayRotation,
+                                            preferHighResolution = true,
+                                            sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
+                                            onHistogramData = { bins -> latestOnHistogramData(bins) },
+                                            onHistogramSampled = { data -> latestOnHistogramSampled(data) },
+                                            onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
+                                            onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
+                                        )
+                                        session.analysisExecutor = sportsHighResExec
+                                        session.boundImageAnalysis = sportsHighResAnalysis
                                         try {
-                                            cameraProvider.unbindAll()
-                                        } catch (_: Throwable) {}
-                                        val twoUseCasePreview = buildPreviewUseCase()
-                                        val bound = cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            selector,
-                                            twoUseCasePreview,
-                                            imageCapture
+                                            val sportsPreview = buildPreviewUseCase()
+                                            val bound = cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                selector,
+                                                sportsPreview,
+                                                sportsHighResAnalysis
+                                            )
+                                            attachBoundPreview(sportsPreview)
+                                            session.boundImageCapture = null
+                                            isBoundWithoutImageCapture = true
+                                            sportsTwoUseCaseBound = bound
+                                        } catch (sportsErr: Throwable) {
+                                            android.util.Log.w(
+                                                "CameraViewfinder",
+                                                "Sports 2-use-case high-res bind failed; falling back to VGA + ImageCapture",
+                                                sportsErr
+                                            )
+                                            session.clearAnalysis()
+                                            try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                        }
+                                    }
+
+                                    if (sportsTwoUseCaseBound != null) {
+                                        sportsTwoUseCaseBound
+                                    } else {
+                                        android.util.Log.w(
+                                            "CameraViewfinder",
+                                            "High-res 3-use-case binding unsupported; retrying with VGA ImageAnalysis before 2-use-case fallback",
+                                            e
                                         )
-                                        attachBoundPreview(twoUseCasePreview)
-                                        session.boundImageCapture = imageCapture
-                                        bound
+                                        val (vgaAnalysis, vgaExec) = buildCombinedImageAnalysis(
+                                            mainExecutor = mainExecutor,
+                                            session = session,
+                                            aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                            targetRotation = displayRotation,
+                                            preferHighResolution = false,
+                                            sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
+                                            onHistogramData = { bins -> latestOnHistogramData(bins) },
+                                            onHistogramSampled = { data -> latestOnHistogramSampled(data) },
+                                            onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
+                                            onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
+                                        )
+                                        session.analysisExecutor = vgaExec
+                                        session.boundImageAnalysis = vgaAnalysis
+                                        try {
+                                            val vgaThreePreview = buildPreviewUseCase()
+                                            val bound = cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                selector,
+                                                vgaThreePreview,
+                                                imageCapture,
+                                                vgaAnalysis
+                                            )
+                                            attachBoundPreview(vgaThreePreview)
+                                            session.boundImageCapture = imageCapture
+                                            isBoundWithoutImageCapture = false
+                                            bound
+                                        } catch (e2: Throwable) {
+                                            android.util.Log.w(
+                                                "CameraViewfinder",
+                                                "3-use-case binding unsupported; falling back to 2-use-case Preview + ImageCapture",
+                                                e2
+                                            )
+                                            session.clearAnalysis()
+                                            try {
+                                                cameraProvider.unbindAll()
+                                            } catch (_: Throwable) {}
+                                            val twoUseCasePreview = buildPreviewUseCase()
+                                            val bound = cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                selector,
+                                                twoUseCasePreview,
+                                                imageCapture
+                                            )
+                                            attachBoundPreview(twoUseCasePreview)
+                                            session.boundImageCapture = imageCapture
+                                            isBoundWithoutImageCapture = false
+                                            bound
+                                        }
                                     }
                                 }
                             } else {
@@ -2783,7 +2846,12 @@ fun CameraViewfinder(
                     }
 
                     try {
-                        val configuredRes = session.boundImageCapture?.resolutionInfo?.resolution
+                        val configuredRes = if (snapshotState.cameraMode == CameraMode.SPORTS) {
+                            session.boundImageAnalysis?.resolutionInfo?.resolution
+                                ?: session.boundImageCapture?.resolutionInfo?.resolution
+                        } else {
+                            session.boundImageCapture?.resolutionInfo?.resolution
+                        }
                         if (configuredRes != null) {
                             latestOnResolutionConfigured?.invoke(configuredRes)
                         }

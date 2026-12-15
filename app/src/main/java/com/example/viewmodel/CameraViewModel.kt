@@ -468,7 +468,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 nightEstimatedDurationSeconds = initialNightDuration,
                 focusPeakingColor = preferencesRepo.getFocusPeakingColor(),
                 focusPeakingSensitivity = preferencesRepo.getFocusPeakingSensitivity(),
-                zebraThreshold = preferencesRepo.getZebraThreshold()
+                zebraThreshold = preferencesRepo.getZebraThreshold(),
+                isStuDOBinEnabled = preferencesRepo.isStuDOBinEnabled()
             )
         }
         refreshLensCapabilities()
@@ -2751,6 +2752,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             isPortraitOemBokehCapture = isOemBokeh,
             isHdrActive = isHdrPhotoCapture,
             applySoftwareHdrToneMapping = applySoftwareHdrToneMap,
+            filenamePrefix = if (isPortraitMode) "StuDO_PORTRAIT_" else "StuDO_",
             onPortraitProcessed = { source, subjectCount, captureTier ->
                 _uiState.update {
                     it.copy(
@@ -2827,7 +2829,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     uri = uri,
                     isVideo = false,
                     displayName = com.example.util.HdrToneMapper.buildHdrPhotoDisplayName(
-                        prefix = "StuDO_",
+                        prefix = if (isPortraitMode) "StuDO_PORTRAIT_" else "StuDO_",
                         timeStamp = System.currentTimeMillis().toString(),
                         isHdrActive = isHdrPhotoCapture
                     ),
@@ -3834,14 +3836,56 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteGalleryItem(mediaCaptureManager: MediaCaptureManager, item: MediaItem) {
+        val useBin = _uiState.value.isStuDOBinEnabled
         viewModelScope.launch(Dispatchers.IO) {
-            when (val result = recycleBinManager.moveToBin(mediaCaptureManager, item)) {
-                is com.example.data.RecycleResult.MovedToBin -> {
+            if (useBin) {
+                when (val result = recycleBinManager.moveToBin(mediaCaptureManager, item)) {
+                    is com.example.data.RecycleResult.MovedToBin -> {
+                        privateOriginalStorage.unlinkGalleryUri(item.uri)
+                        portraitSidecarStorage.unlinkGalleryUri(item.uri)
+                        mediaCaptureManager.burstMetadataStore.removeEntries(listOf(item.uri.toString()))
+                        val updatedItems = mediaCaptureManager.getAllMedia()
+                        val latestValid = updatedItems.firstOrNull()
+                        val updatedBin = recycleBinManager.getBinItems()
+                        val nextIndex = if (updatedItems.isEmpty()) {
+                            0
+                        } else {
+                            _uiState.value.currentGalleryIndex.coerceAtMost(updatedItems.size - 1)
+                        }
+                        withContext(Dispatchers.Main) {
+                            _uiState.update {
+                                it.copy(
+                                    galleryItems = updatedItems,
+                                    latestMediaItem = latestValid,
+                                    currentGalleryIndex = nextIndex,
+                                    isGalleryOpen = updatedItems.isNotEmpty(),
+                                    selectedQuickPhotoUri = if (updatedItems.isNotEmpty()) updatedItems[nextIndex].uri else null,
+                                    lastCapturedUri = latestValid?.uri,
+                                    binItems = updatedBin,
+                                    binCount = updatedBin.size,
+                                    galleryMediaRevision = it.galleryMediaRevision + 1L,
+                                    userMessage = if (item.isVideo) "Video moved to StuDO Bin" else "Photo moved to StuDO Bin"
+                                )
+                            }
+                        }
+                    }
+                    is com.example.data.RecycleResult.Error -> {
+                        withContext(Dispatchers.Main) {
+                            _uiState.update {
+                                it.copy(userMessage = result.message)
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            } else {
+                val deleted = mediaCaptureManager.deleteMedia(item.uri)
+                if (deleted) {
                     privateOriginalStorage.unlinkGalleryUri(item.uri)
                     portraitSidecarStorage.unlinkGalleryUri(item.uri)
+                    mediaCaptureManager.burstMetadataStore.removeEntries(listOf(item.uri.toString()))
                     val updatedItems = mediaCaptureManager.getAllMedia()
                     val latestValid = updatedItems.firstOrNull()
-                    val updatedBin = recycleBinManager.getBinItems()
                     val nextIndex = if (updatedItems.isEmpty()) {
                         0
                     } else {
@@ -3856,22 +3900,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 isGalleryOpen = updatedItems.isNotEmpty(),
                                 selectedQuickPhotoUri = if (updatedItems.isNotEmpty()) updatedItems[nextIndex].uri else null,
                                 lastCapturedUri = latestValid?.uri,
-                                binItems = updatedBin,
-                                binCount = updatedBin.size,
                                 galleryMediaRevision = it.galleryMediaRevision + 1L,
-                                userMessage = if (item.isVideo) "Video moved to StuDO Bin" else "Photo moved to StuDO Bin"
+                                userMessage = if (item.isVideo) "Video permanently deleted" else "Photo permanently deleted"
                             )
                         }
                     }
-                }
-                is com.example.data.RecycleResult.Error -> {
+                } else {
                     withContext(Dispatchers.Main) {
                         _uiState.update {
-                            it.copy(userMessage = result.message)
+                            it.copy(userMessage = "Could not permanently delete item")
                         }
                     }
                 }
-                else -> Unit
             }
         }
     }
@@ -3962,6 +4002,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    fun toggleStuDOBinEnabled() {
+        setStuDOBinEnabled(!_uiState.value.isStuDOBinEnabled)
+    }
+
+    fun setStuDOBinEnabled(enabled: Boolean) {
+        preferencesRepo.saveStuDOBinEnabled(enabled)
+        _uiState.update { it.copy(isStuDOBinEnabled = enabled) }
     }
 
     fun openRecycleBin() {

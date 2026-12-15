@@ -1335,6 +1335,7 @@ data class CameraUiState(
     val currentGalleryIndex: Int = 0,
     val isGalleryOpen: Boolean = false,
     val isRecycleBinOpen: Boolean = false,
+    val isStuDOBinEnabled: Boolean = true,
     val binItems: List<BinMediaItem> = emptyList(),
     val binCount: Int = 0,
     val selectedQuickPhotoUri: Uri? = null,
@@ -1663,6 +1664,7 @@ data class SettingsUiState(
     val selectedTimer: CaptureTimer,
     val customTimerSeconds: Int = CaptureTimer.DEFAULT_CUSTOM_SECONDS,
     val aspectRatio: CaptureAspectRatio,
+    val isStuDOBinEnabled: Boolean = true,
     val binCount: Int = 0
 )
 
@@ -1707,5 +1709,6 @@ fun CameraUiState.toSettingsUiState(): SettingsUiState = SettingsUiState(
     selectedTimer = selectedTimer,
     customTimerSeconds = customTimerSeconds,
     aspectRatio = aspectRatio,
+    isStuDOBinEnabled = isStuDOBinEnabled,
     binCount = binCount
 )
