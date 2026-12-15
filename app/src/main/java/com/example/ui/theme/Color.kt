@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 // StuDO Signature AMOLED Dark Palette
 val StuDOBlack = Color(0xFF000000)
+val ObsidianDeep = Color(0xFF0B0B0E)
 val StuDOCarbon = Color(0xFF0B0B0D)
 val StuDOCharcoal = Color(0xFF141417)
 val StuDOSurfaceVariant = Color(0xFF1E1E23)

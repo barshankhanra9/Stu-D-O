@@ -46,11 +46,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.Image
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -691,6 +696,7 @@ fun BadgesEditorPanel(
                                     title = preset.name,
                                     subtitle = preset.styleConfig.shape.title,
                                     previewStyle = preset.styleConfig,
+                                    isStudioEmblem = preset.type == StickerType.STUDIO_EMBLEM,
                                     onClick = { onAddSavedPreset(preset) },
                                     testTag = "badge_saved_${preset.id}"
                                 )
@@ -704,6 +710,7 @@ fun BadgesEditorPanel(
                                 title = type.title,
                                 subtitle = type.subtitle,
                                 previewStyle = type.defaultStyle,
+                                isStudioEmblem = type == StickerType.STUDIO_EMBLEM,
                                 onClick = {
                                     onAddBadge(type)
                                     activeSection = BadgePanelSection.DESIGN
@@ -905,6 +912,7 @@ private fun BadgeLibraryCard(
     title: String,
     subtitle: String,
     previewStyle: BadgeStyleConfig,
+    isStudioEmblem: Boolean = false,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -934,16 +942,30 @@ private fun BadgeLibraryCard(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = title,
-                color = previewStyle.textColor,
-                fontFamily = previewStyle.fontFamily.toComposeFontFamily(),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.padding(horizontal = 6.dp)
-            )
+            ) {
+                if (isStudioEmblem) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_studo_monoline_mark),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(previewStyle.textColor),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    color = previewStyle.textColor,
+                    fontFamily = previewStyle.fontFamily.toComposeFontFamily(),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Text(
             text = subtitle,

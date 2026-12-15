@@ -3,6 +3,7 @@ package com.example.editor
 import android.graphics.ColorMatrix
 import android.graphics.RectF
 import androidx.annotation.FontRes
+import androidx.compose.runtime.Immutable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -40,37 +41,226 @@ import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Grouping for the 17 professional Lightroom-class Tune controls.
+ * Grouping for the 17 professional Lightroom-class Tune controls plus floating Curves.
  */
 enum class AdjustmentCategory(val title: String) {
     ALL("All"),
     LIGHT("Light"),
     COLOR("Color"),
     DETAIL("Detail"),
-    EFFECTS("Effects")
+    EFFECTS("Effects"),
+    CURVES("Curves")
+}
+
+/**
+ * Color channels supported by the Lightroom-style floating Tone Curve editor.
+ */
+enum class ToneCurveChannel(val label: String, val accentColor: Color) {
+    RGB("RGB", Color(0xFFE2B144)),
+    RED("R", Color(0xFFFF5252)),
+    GREEN("G", Color(0xFF4CAF50)),
+    BLUE("B", Color(0xFF448AFF))
+}
+
+@Immutable
+data class ToneCurvePoint(
+    val x: Float,
+    val y: Float
+)
+
+/**
+ * Non-destructive parametric RGB / R / G / B tone curves evaluated with
+ * Fritsch-Carlson monotone cubic spline interpolation so curves remain smooth without ringing.
+ */
+@Immutable
+data class ToneCurveState(
+    val rgbPoints: List<ToneCurvePoint> = DEFAULT_POINTS,
+    val redPoints: List<ToneCurvePoint> = DEFAULT_POINTS,
+    val greenPoints: List<ToneCurvePoint> = DEFAULT_POINTS,
+    val bluePoints: List<ToneCurvePoint> = DEFAULT_POINTS
+) {
+    fun pointsFor(channel: ToneCurveChannel): List<ToneCurvePoint> = when (channel) {
+        ToneCurveChannel.RGB -> rgbPoints
+        ToneCurveChannel.RED -> redPoints
+        ToneCurveChannel.GREEN -> greenPoints
+        ToneCurveChannel.BLUE -> bluePoints
+    }
+
+    fun withPoints(channel: ToneCurveChannel, points: List<ToneCurvePoint>): ToneCurveState {
+        val sanitized = sanitizePoints(points)
+        return when (channel) {
+            ToneCurveChannel.RGB -> copy(rgbPoints = sanitized)
+            ToneCurveChannel.RED -> copy(redPoints = sanitized)
+            ToneCurveChannel.GREEN -> copy(greenPoints = sanitized)
+            ToneCurveChannel.BLUE -> copy(bluePoints = sanitized)
+        }
+    }
+
+    fun resetChannel(channel: ToneCurveChannel): ToneCurveState = withPoints(channel, DEFAULT_POINTS)
+
+    fun isChannelDefault(channel: ToneCurveChannel): Boolean = isDefaultPointList(pointsFor(channel))
+
+    fun isDefault(): Boolean =
+        isDefaultPointList(rgbPoints) &&
+            isDefaultPointList(redPoints) &&
+            isDefaultPointList(greenPoints) &&
+            isDefaultPointList(bluePoints)
+
+    companion object {
+        val DEFAULT_POINTS: List<ToneCurvePoint> = listOf(
+            ToneCurvePoint(0f, 0f),
+            ToneCurvePoint(1f, 1f)
+        )
+
+        fun isDefaultPointList(points: List<ToneCurvePoint>): Boolean {
+            if (points.size != 2) return false
+            val first = points[0]
+            val second = points[1]
+            return abs(first.x) < 0.002f &&
+                abs(first.y) < 0.002f &&
+                abs(second.x - 1f) < 0.002f &&
+                abs(second.y - 1f) < 0.002f
+        }
+
+        fun sanitizePoints(raw: List<ToneCurvePoint>): List<ToneCurvePoint> {
+            if (raw.isEmpty()) return DEFAULT_POINTS
+            val sorted = raw
+                .map { ToneCurvePoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+                .sortedBy { it.x }
+            val result = mutableListOf<ToneCurvePoint>()
+            val firstY = if (sorted.first().x <= 0.01f) sorted.first().y else 0f
+            result.add(ToneCurvePoint(0f, firstY))
+            for (pt in sorted) {
+                if (pt.x > 0.02f && pt.x < 0.98f) {
+                    val prev = result.last()
+                    if (pt.x - prev.x >= 0.02f) {
+                        result.add(pt)
+                    }
+                }
+            }
+            val lastY = if (sorted.last().x >= 0.99f) sorted.last().y else 1f
+            result.add(ToneCurvePoint(1f, lastY))
+            return result
+        }
+
+        /**
+         * Evaluates a monotone cubic spline through [points] across `256` normalized LUT steps.
+         */
+        fun buildChannelLut256(points: List<ToneCurvePoint>): FloatArray {
+            val lut = FloatArray(256)
+            if (isDefaultPointList(points)) {
+                for (i in 0..255) lut[i] = i / 255f
+                return lut
+            }
+            val coeffs = computeMonotoneTangents(sanitizePoints(points))
+            for (i in 0..255) {
+                val x = i / 255f
+                lut[i] = evaluateWithTangents(coeffs.first, coeffs.second, x).coerceIn(0f, 1f)
+            }
+            return lut
+        }
+
+        fun evaluateCurve(points: List<ToneCurvePoint>, x: Float): Float {
+            if (isDefaultPointList(points)) return x.coerceIn(0f, 1f)
+            val clean = sanitizePoints(points)
+            val (pts, m) = computeMonotoneTangents(clean)
+            return evaluateWithTangents(pts, m, x).coerceIn(0f, 1f)
+        }
+
+        private fun computeMonotoneTangents(
+            pts: List<ToneCurvePoint>
+        ): Pair<List<ToneCurvePoint>, FloatArray> {
+            val n = pts.size
+            val m = FloatArray(n)
+            if (n < 2) return pts to m
+            val d = FloatArray(n - 1)
+            for (k in 0 until n - 1) {
+                val dx = (pts[k + 1].x - pts[k].x).coerceAtLeast(1e-4f)
+                d[k] = (pts[k + 1].y - pts[k].y) / dx
+            }
+            m[0] = d[0]
+            m[n - 1] = d[n - 2]
+            for (k in 1 until n - 1) {
+                if (d[k - 1] * d[k] <= 0f) {
+                    m[k] = 0f
+                } else {
+                    m[k] = (d[k - 1] + d[k]) * 0.5f
+                }
+            }
+            // Fritsch-Carlson overshoot prevention
+            for (k in 0 until n - 1) {
+                val dk = d[k]
+                if (abs(dk) < 1e-6f) {
+                    m[k] = 0f
+                    m[k + 1] = 0f
+                } else {
+                    val a = m[k] / dk
+                    val b = m[k + 1] / dk
+                    val hSq = a * a + b * b
+                    if (hSq > 9f) {
+                        val t = 3f / kotlin.math.sqrt(hSq)
+                        m[k] = t * a * dk
+                        m[k + 1] = t * b * dk
+                    }
+                }
+            }
+            return pts to m
+        }
+
+        private fun evaluateWithTangents(
+            pts: List<ToneCurvePoint>,
+            m: FloatArray,
+            rawX: Float
+        ): Float {
+            val x = rawX.coerceIn(0f, 1f)
+            val n = pts.size
+            if (n == 0) return x
+            if (x <= pts[0].x) return pts[0].y
+            if (x >= pts[n - 1].x) return pts[n - 1].y
+            var seg = 0
+            for (k in 0 until n - 1) {
+                if (x <= pts[k + 1].x) {
+                    seg = k
+                    break
+                }
+            }
+            val p0 = pts[seg]
+            val p1 = pts[seg + 1]
+            val h = (p1.x - p0.x).coerceAtLeast(1e-4f)
+            val t = ((x - p0.x) / h).coerceIn(0f, 1f)
+            val t2 = t * t
+            val t3 = t2 * t
+            val h00 = 2f * t3 - 3f * t2 + 1f
+            val h10 = t3 - 2f * t2 + t
+            val h01 = -2f * t3 + 3f * t2
+            val h11 = t3 - t2
+            return h00 * p0.y + h10 * h * m[seg] + h01 * p1.y + h11 * h * m[seg + 1]
+        }
+    }
 }
 
 /**
  * Non-destructive adjustment parameters for professional color, tone, and detail manipulation.
  */
 data class PhotoAdjustmentState(
-    val exposure: Float = 0f,       // -2.0f .. +2.0f EV stops
-    val brightness: Float = 0f,     // -1.0f .. +1.0f midtone lift
-    val contrast: Float = 0f,       // -1.0f .. +1.0f S-curve contrast
-    val highlights: Float = 0f,     // -1.0f .. +1.0f highlight recovery/boost
-    val shadows: Float = 0f,        // -1.0f .. +1.0f shadow lift/deepen
-    val whites: Float = 0f,         // -1.0f .. +1.0f independent white point
-    val blacks: Float = 0f,         // -1.0f .. +1.0f independent black point
-    val temperature: Float = 0f,    // -1.0f .. +1.0f cool blue <-> warm amber
-    val tint: Float = 0f,           // -1.0f .. +1.0f green <-> magenta
-    val vibrance: Float = 0f,       // -1.0f .. +1.0f smart skin-protected saturation
-    val saturation: Float = 0f,     // -1.0f .. +1.0f global chrominance (-1 = mono, +1 = 2x)
-    val clarity: Float = 0f,        // -1.0f .. +1.0f midtone local contrast
-    val texture: Float = 0f,        // -1.0f .. +1.0f high-frequency micro-detail
-    val dehaze: Float = 0f,         // -1.0f .. +1.0f atmospheric veil removal/addition
+    val exposure: Float = 0f,       // -4.00f .. +4.00f EV stops
+    val brightness: Float = 0f,     // -1.0f .. +1.0f midtone lift (-100 .. +100)
+    val contrast: Float = 0f,       // -1.0f .. +1.0f S-curve contrast (-100 .. +100)
+    val highlights: Float = 0f,     // -1.0f .. +1.0f highlight recovery/boost (-100 .. +100)
+    val shadows: Float = 0f,        // -1.0f .. +1.0f shadow lift/deepen (-100 .. +100)
+    val whites: Float = 0f,         // -1.0f .. +1.0f independent white point (-100 .. +100)
+    val blacks: Float = 0f,         // -1.0f .. +1.0f independent black point (-100 .. +100)
+    val temperature: Float = 0f,    // -1.0f .. +1.0f cool blue <-> warm amber (-100 .. +100)
+    val tint: Float = 0f,           // -1.0f .. +1.0f green <-> magenta (-100 .. +100)
+    val vibrance: Float = 0f,       // -1.0f .. +1.0f smart skin-protected saturation (-100 .. +100)
+    val saturation: Float = 0f,     // -1.0f .. +1.0f global chrominance (-1 = mono, +1 = +100)
+    val clarity: Float = 0f,        // -1.0f .. +1.0f midtone local contrast (-100 .. +100)
+    val texture: Float = 0f,        // -1.0f .. +1.0f high-frequency micro-detail (-100 .. +100)
+    val dehaze: Float = 0f,         // -1.0f .. +1.0f atmospheric veil removal/addition (-100 .. +100)
     val sharpness: Float = 0f,      //  0.0f .. +1.0f edge-aware unsharp mask
     val vignette: Float = 0f,       //  0.0f .. +1.0f radial lens falloff
-    val grain: Float = 0f           //  0.0f .. +1.0f realistic film grain
+    val grain: Float = 0f,          //  0.0f .. +1.0f realistic film grain
+    val toneCurve: ToneCurveState = ToneCurveState()
 ) {
     fun isDefault(): Boolean {
         return exposure == 0f &&
@@ -89,7 +279,8 @@ data class PhotoAdjustmentState(
             dehaze == 0f &&
             sharpness == 0f &&
             vignette == 0f &&
-            grain == 0f
+            grain == 0f &&
+            toneCurve.isDefault()
     }
 
     fun getValue(tool: AdjustmentTool): Float = when (tool) {
@@ -193,7 +384,7 @@ enum class AdjustmentTool(
     val maxVal: Float,
     val defaultVal: Float
 ) {
-    EXPOSURE("Exposure", AdjustmentCategory.LIGHT, Icons.Default.Brightness6, -2.0f, 2.0f, 0f),
+    EXPOSURE("Exposure", AdjustmentCategory.LIGHT, Icons.Default.Brightness6, -4.0f, 4.0f, 0f),
     BRIGHTNESS("Brightness", AdjustmentCategory.LIGHT, Icons.Default.LightMode, -1.0f, 1.0f, 0f),
     CONTRAST("Contrast", AdjustmentCategory.LIGHT, Icons.Default.Contrast, -1.0f, 1.0f, 0f),
     HIGHLIGHTS("Highlights", AdjustmentCategory.LIGHT, Icons.Default.WbSunny, -1.0f, 1.0f, 0f),
@@ -879,9 +1070,10 @@ enum class StickerType(
         BadgeCategory.PHOTOGRAPHY,
         "STU • D • O",
         BadgeStyleConfig(
-            backgroundColor = Color(0xFF12131A),
-            textColor = Color(0xFFFACC15),
-            borderColor = Color(0xFFF59E0B),
+            backgroundColor = Color(0xFF0B0B0E),
+            textColor = Color(0xFFE2B144),
+            borderColor = Color(0xFFE2B144),
+            borderThicknessDp = 1.2f,
             cornerRadiusDp = 10f,
             fontFamily = EditorFontFamily.MODERN_SANS,
             visualStyle = BadgeVisualStyle.PROFESSIONAL,

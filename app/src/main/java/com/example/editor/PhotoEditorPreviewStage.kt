@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
@@ -74,6 +75,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -960,13 +963,36 @@ private fun PreviewBadgeOverlayChip(
             .testTag("preview_badge_item_${sticker.id}"),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = style.textColor.copy(alpha = style.opacity),
-            fontFamily = style.fontFamily.toComposeFontFamily(),
-            fontSize = (style.fontSizeSp * scaleDensityFactor).coerceAtLeast(7f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
+        if (sticker.type == StickerType.STUDIO_EMBLEM) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy((6f * scaleDensityFactor).dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_studo_monoline_mark),
+                    contentDescription = "StuDO emblem mark",
+                    colorFilter = ColorFilter.tint(style.textColor.copy(alpha = style.opacity)),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size((15f * scaleDensityFactor).coerceAtLeast(10f).dp)
+                )
+                Text(
+                    text = label,
+                    color = style.textColor.copy(alpha = style.opacity),
+                    fontFamily = style.fontFamily.toComposeFontFamily(),
+                    fontSize = (style.fontSizeSp * scaleDensityFactor).coerceAtLeast(7f).sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                color = style.textColor.copy(alpha = style.opacity),
+                fontFamily = style.fontFamily.toComposeFontFamily(),
+                fontSize = (style.fontSizeSp * scaleDensityFactor).coerceAtLeast(7f).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
     }
 }

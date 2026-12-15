@@ -136,6 +136,13 @@ fun RecycleBinDialog(
                         fontFamily = if (binItems.isEmpty()) PlusJakartaSansFontFamily else JetBrainsMonoFontFamily,
                         fontSize = 12.sp
                     )
+                    Text(
+                        text = "Items auto-delete after 30 days",
+                        color = StuDOSilverMuted.copy(alpha = 0.72f),
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("recycle_bin_auto_delete_subtitle")
+                    )
                 }
 
                 Row(

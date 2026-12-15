@@ -411,8 +411,30 @@ object PhotoProcessingEngine {
     }
 
     /**
-     * Builds the unified 256-entry tonal LUT combining Exposure, Blacks, Whites, Shadows,
-     * Highlights, Brightness, Contrast, Dehaze, and Filter Tone Shaping.
+     * Smooth filmic shoulder compression keeping highlights luminous and roll-off continuous up to 1.0.
+     */
+    private fun filmicHighlightCompress(value: Float, knee: Float = 0.66f, stiffness: Float = 0.88f): Float {
+        if (value <= knee) return value.coerceAtLeast(0f)
+        val headroom = (1f - knee).coerceAtLeast(0.05f)
+        val over = value - knee
+        val compressed = over / (1f + over / (headroom * stiffness))
+        return (knee + compressed * (1f / stiffness).coerceAtMost(1f)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Soft-toe curve compression so deep blacks (-100 / -4.0 EV) preserve rich gradations without harsh clipping.
+     */
+    private fun filmicShadowToe(value: Float, toe: Float = 0.14f): Float {
+        if (value >= toe) return value.coerceAtMost(1f)
+        if (value <= 0f) return 0f
+        val norm = value / toe
+        return (toe * (norm * norm * (1.35f - 0.35f * norm))).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Builds the unified 256-entry tonal LUT combining Exposure (-4..+4 EV), Blacks, Whites, Shadows,
+     * Highlights, Brightness, Contrast, Dehaze (-100..+100), and Filter Tone Shaping with smooth
+     * filmic shoulder and toe roll-off.
      */
     fun createMasterToneCurveLut(
         adjustments: PhotoAdjustmentState,
@@ -421,69 +443,94 @@ object PhotoProcessingEngine {
     ): FloatArray {
         val lut = FloatArray(256)
         val fi = filterIntensity.coerceIn(0f, 1f)
-        val expMul = if (adjustments.exposure != 0f) 2.0.pow((adjustments.exposure * 0.72).toDouble()).toFloat() else 1f
-        val blacksShift = adjustments.blacks * 0.14f
-        val whitesScale = 1f + adjustments.whites * 0.24f
+        val expStops = adjustments.exposure
+        val expMul = if (expStops != 0f) 2.0.pow((expStops * 0.65).toDouble()).toFloat() else 1f
+        val blacksShift = adjustments.blacks * 0.16f
+        val whitesAmt = adjustments.whites * 0.42f
         val dehaze = adjustments.dehaze
-        val effContrast = (adjustments.contrast + filterSpec.contrast * fi + dehaze * 0.22f).coerceIn(-1f, 1.35f)
+        val effContrast = (adjustments.contrast + filterSpec.contrast * fi + dehaze * 0.24f).coerceIn(-1.1f, 1.45f)
         val shadowLift = (filterSpec.shadowLift * fi).coerceIn(0f, 0.2f)
         val highlightRolloff = (filterSpec.highlightRolloff * fi).coerceIn(0f, 0.35f)
-        val gamma = if (adjustments.brightness != 0f) 2.0.pow((-adjustments.brightness * 0.55).toDouble()).toFloat() else 1f
+        val gamma = if (adjustments.brightness != 0f) 2.0.pow((-adjustments.brightness * 0.62).toDouble()).toFloat() else 1f
 
         for (i in 0..255) {
             var y = i / 255f
 
-            // 1. Exposure with smooth filmic highlight shoulder roll-off
+            // 1. Wide Exposure (-4.00 .. +4.00 EV) with smooth filmic highlight shoulder & shadow toe
             if (expMul != 1f) {
                 var e = y * expMul
-                if (e > 0.84f) {
-                    val over = e - 0.84f
-                    e = 0.84f + (over / (1f + over * 1.45f)) * 0.32f
+                if (expStops > 0f && e > 0.64f) {
+                    val shoulderStrength = (0.72f + (expStops / 4f) * 0.38f).coerceIn(0.72f, 1.15f)
+                    val over = e - 0.64f
+                    val span = 0.36f
+                    e = 0.64f + span * (over / (over + span * shoulderStrength))
+                } else if (expStops < 0f && e < 0.14f) {
+                    val blend = (-expStops / 4f).coerceIn(0f, 1f)
+                    val soft = filmicShadowToe(e, 0.14f)
+                    e += (soft - e) * blend * 0.45f
                 }
                 y = e.coerceIn(0f, 1f)
             }
 
-            // 2. Independent Blacks & Whites point shaping
+            // 2. Independent Blacks & Whites point shaping with smooth roll-off
             if (blacksShift != 0f) {
                 val blackInfluence = (1f - y) * (1f - y)
-                y = (y + blacksShift * blackInfluence).coerceIn(0f, 1f)
+                var shifted = y + blacksShift * blackInfluence
+                if (shifted < 0f) shifted = 0f
+                if (adjustments.blacks < 0f && shifted < 0.12f) {
+                    shifted = filmicShadowToe(shifted, 0.12f) * 0.35f + shifted * 0.65f
+                }
+                y = shifted.coerceIn(0f, 1f)
             }
-            if (adjustments.whites != 0f) {
+            if (whitesAmt != 0f) {
                 val whiteInfluence = y * y
-                y = (y + (whitesScale - 1f) * 0.45f * whiteInfluence).coerceIn(0f, 1f)
+                var shifted = y + whitesAmt * whiteInfluence
+                if (whitesAmt > 0f && shifted > 0.72f) {
+                    shifted = filmicHighlightCompress(shifted, knee = 0.72f, stiffness = 0.96f)
+                }
+                y = shifted.coerceIn(0f, 1f)
             }
 
-            // 3. Atmospheric Dehaze veil adjustment
+            // 3. Atmospheric Dehaze veil adjustment (-100 .. +100)
             if (dehaze > 0f) {
-                val veil = dehaze * 0.085f
+                val veil = dehaze * 0.095f
                 y = ((y - veil) / (1f - veil)).coerceIn(0f, 1f)
             } else if (dehaze < 0f) {
-                val mist = -dehaze * 0.14f
-                y = (y * (1f - mist) + mist * 0.65f).coerceIn(0f, 1f)
+                val mist = -dehaze * 0.16f
+                y = (y * (1f - mist) + mist * 0.66f).coerceIn(0f, 1f)
             }
 
-            // 4. Selective Highlights & Shadows bell curves
+            // 4. Selective Highlights & Shadows bell curves with shoulder compression
             if (adjustments.shadows != 0f) {
-                val shadowW = (1f - y) * (1f - y) * kotlin.math.sqrt(y) * 2.0f
-                y = (y + adjustments.shadows * 0.40f * shadowW).coerceIn(0f, 1f)
+                val shadowW = (1f - y) * (1f - y) * kotlin.math.sqrt(y) * 2.15f
+                var shifted = y + adjustments.shadows * 0.44f * shadowW
+                if (adjustments.shadows < 0f && shifted < 0.10f) {
+                    shifted = filmicShadowToe(shifted, 0.10f) * 0.3f + shifted * 0.7f
+                }
+                y = shifted.coerceIn(0f, 1f)
             }
             if (adjustments.highlights != 0f) {
-                val highW = y * y * (1f - y) * 2.6f
-                y = (y + adjustments.highlights * 0.40f * highW).coerceIn(0f, 1f)
+                val highW = y * y * (1f - y) * 2.75f
+                var shifted = y + adjustments.highlights * 0.44f * highW
+                if (adjustments.highlights > 0f && shifted > 0.76f) {
+                    shifted = filmicHighlightCompress(shifted, knee = 0.76f, stiffness = 0.94f)
+                }
+                y = shifted.coerceIn(0f, 1f)
             }
 
-            // 5. Midtone perceptual brightness gamma
+            // 5. Midtone perceptual brightness gamma (-100 .. +100)
             if (gamma != 1f && y > 0f && y < 1f) {
                 y = y.pow(gamma).coerceIn(0f, 1f)
             }
 
-            // 6. Smooth photographic S-curve Contrast
+            // 6. Smooth photographic S-curve Contrast (-100 .. +100)
             if (effContrast != 0f) {
                 val s = y * y * (3f - 2f * y)
                 y = if (effContrast > 0f) {
-                    y + (s - y) * (effContrast * 0.72f)
+                    val amt = (effContrast * 0.78f).coerceAtMost(0.95f)
+                    y + (s - y) * amt
                 } else {
-                    y + (0.5f - y) * (-effContrast * 0.36f)
+                    y + (0.5f - y) * (-effContrast * 0.40f).coerceAtMost(0.55f)
                 }.coerceIn(0f, 1f)
             }
 
@@ -499,6 +546,52 @@ object PhotoProcessingEngine {
             lut[i] = y.coerceIn(0f, 1f)
         }
         return lut
+    }
+
+    private fun sampleFloatLutInterpolated(lut: FloatArray, value: Float): Float {
+        val scaled = value.coerceIn(0f, 1f) * 255f
+        val i0 = scaled.toInt().coerceIn(0, 254)
+        val frac = scaled - i0
+        return (lut[i0] + (lut[i0 + 1] - lut[i0]) * frac).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Computes a fast sub-sampled normalized luminance histogram for the Tone Curve overlay.
+     */
+    fun computeLuminanceHistogram(bitmap: Bitmap?, bins: Int = 64): List<Float> {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0 || bins <= 1) {
+            return List(bins.coerceAtLeast(1)) { 0f }
+        }
+        return try {
+            val counts = IntArray(bins)
+            val w = bitmap.width
+            val h = bitmap.height
+            val stepX = max(1, w / 96)
+            val stepY = max(1, h / 96)
+            val row = IntArray(w)
+            var y = 0
+            while (y < h) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                var x = 0
+                while (x < w) {
+                    val c = row[x]
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+                    val idx = (luma * (bins - 1)).roundToInt().coerceIn(0, bins - 1)
+                    counts[idx]++
+                    x += stepX
+                }
+                y += stepY
+            }
+            // Gentle peak normalization excluding extreme 0/255 spike dominance
+            val sorted = counts.sorted()
+            val robustPeak = sorted[(sorted.size * 0.96).roundToInt().coerceIn(0, sorted.lastIndex)].coerceAtLeast(1)
+            counts.map { (it.toFloat() / robustPeak.toFloat()).coerceIn(0f, 1f) }
+        } catch (_: Throwable) {
+            List(bins) { 0f }
+        }
     }
 
     /**
@@ -539,6 +632,17 @@ object PhotoProcessingEngine {
         val effClarity = (adjustments.clarity + spec.clarityBoost * fi).coerceIn(-1.2f, 1.5f)
         val effGrain = (adjustments.grain + spec.grainBoost * fi).coerceIn(0f, 1f)
 
+        val hasToneCurve = !adjustments.toneCurve.isDefault()
+        val hasRgbCurve = hasToneCurve && !adjustments.toneCurve.isChannelDefault(ToneCurveChannel.RGB)
+        val hasRedCurve = hasToneCurve && !adjustments.toneCurve.isChannelDefault(ToneCurveChannel.RED)
+        val hasGreenCurve = hasToneCurve && !adjustments.toneCurve.isChannelDefault(ToneCurveChannel.GREEN)
+        val hasBlueCurve = hasToneCurve && !adjustments.toneCurve.isChannelDefault(ToneCurveChannel.BLUE)
+
+        val rgbCurveLut = if (hasRgbCurve) ToneCurveState.buildChannelLut256(adjustments.toneCurve.rgbPoints) else null
+        val redCurveLut = if (hasRedCurve) ToneCurveState.buildChannelLut256(adjustments.toneCurve.redPoints) else null
+        val greenCurveLut = if (hasGreenCurve) ToneCurveState.buildChannelLut256(adjustments.toneCurve.greenPoints) else null
+        val blueCurveLut = if (hasBlueCurve) ToneCurveState.buildChannelLut256(adjustments.toneCurve.bluePoints) else null
+
         val needsToneOrColorPass = adjustments.exposure != 0f ||
             adjustments.brightness != 0f ||
             adjustments.contrast != 0f ||
@@ -547,6 +651,7 @@ object PhotoProcessingEngine {
             adjustments.whites != 0f ||
             adjustments.blacks != 0f ||
             adjustments.dehaze != 0f ||
+            hasToneCurve ||
             effTemp != 0f ||
             effTint != 0f ||
             effVibrance != 0f ||
@@ -616,6 +721,16 @@ object PhotoProcessingEngine {
                         g = wg.coerceIn(0f, 1f)
                         b = wb.coerceIn(0f, 1f)
                     }
+
+                    // Parametric Lightroom-Style Floating Tone Curve (RGB master + independent R / G / B)
+                    if (rgbCurveLut != null) {
+                        r = sampleFloatLutInterpolated(rgbCurveLut, r)
+                        g = sampleFloatLutInterpolated(rgbCurveLut, g)
+                        b = sampleFloatLutInterpolated(rgbCurveLut, b)
+                    }
+                    if (redCurveLut != null) r = sampleFloatLutInterpolated(redCurveLut, r)
+                    if (greenCurveLut != null) g = sampleFloatLutInterpolated(greenCurveLut, g)
+                    if (blueCurveLut != null) b = sampleFloatLutInterpolated(blueCurveLut, b)
 
                     // Skin-tone protected Vibrance + Saturation
                     val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
@@ -1558,10 +1673,14 @@ object PhotoProcessingEngine {
         textPaint.getTextBounds(displayText, 0, displayText.length, bounds)
         val measuredW = textPaint.measureText(displayText)
         val baselineY = -(bounds.top + bounds.bottom) / 2f
+        val showBrandMark = sticker.type == StickerType.STUDIO_EMBLEM
+        val emblemDiameter = if (showBrandMark) max(bounds.height() * 1.15f, 18f * density) else 0f
+        val emblemGap = if (showBrandMark) 7f * density else 0f
+        val totalContentW = measuredW + emblemDiameter + emblemGap
 
         when (badgeStyle.shape) {
             BadgeShape.CIRCLE -> {
-                val radius = max(24f * density, (measuredW / 2f) + 12f * density)
+                val radius = max(24f * density, (totalContentW / 2f) + 12f * density)
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = badgeStyle.backgroundColor.toArgb()
                     alpha = alphaInt
@@ -1576,7 +1695,20 @@ object PhotoProcessingEngine {
                     }
                     canvas.drawCircle(0f, 0f, radius - borderPaint.strokeWidth / 2f, borderPaint)
                 }
-                canvas.drawText(displayText, 0f, baselineY, textPaint)
+                if (showBrandMark) {
+                    val startX = -totalContentW / 2f
+                    drawStudioEmblemMark(
+                        canvas = canvas,
+                        cx = startX + emblemDiameter / 2f,
+                        cy = 0f,
+                        diameter = emblemDiameter,
+                        colorArgb = badgeStyle.textColor.toArgb(),
+                        alphaInt = alphaInt
+                    )
+                    canvas.drawText(displayText, startX + emblemDiameter + emblemGap + measuredW / 2f, baselineY, textPaint)
+                } else {
+                    canvas.drawText(displayText, 0f, baselineY, textPaint)
+                }
             }
             else -> {
                 val padX = when (badgeStyle.shape) {
@@ -1585,8 +1717,8 @@ object PhotoProcessingEngine {
                     else -> 16f * density
                 }
                 val padY = 12f * density
-                val w = max(68f * density, measuredW + padX * 2f)
-                val h = max(36f * density, bounds.height() + padY * 2f)
+                val w = max(68f * density, totalContentW + padX * 2f)
+                val h = max(36f * density, max(bounds.height().toFloat(), emblemDiameter) + padY * 2f)
                 val rect = RectF(-w / 2f, -h / 2f, w / 2f, h / 2f)
 
                 val corner = when (badgeStyle.shape) {
@@ -1641,9 +1773,74 @@ object PhotoProcessingEngine {
                     }
                 }
 
-                canvas.drawText(displayText, 0f, baselineY, textPaint)
+                if (showBrandMark) {
+                    val startX = -totalContentW / 2f
+                    drawStudioEmblemMark(
+                        canvas = canvas,
+                        cx = startX + emblemDiameter / 2f,
+                        cy = 0f,
+                        diameter = emblemDiameter,
+                        colorArgb = badgeStyle.textColor.toArgb(),
+                        alphaInt = alphaInt
+                    )
+                    canvas.drawText(displayText, startX + emblemDiameter + emblemGap + measuredW / 2f, baselineY, textPaint)
+                } else {
+                    canvas.drawText(displayText, 0f, baselineY, textPaint)
+                }
             }
         }
+    }
+
+    /**
+     * Draws the crisp geometric parallel-rail "S + Dot" mark centered at ([cx], [cy]).
+     */
+    private fun drawStudioEmblemMark(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        diameter: Float,
+        colorArgb: Int,
+        alphaInt: Int
+    ) {
+        val s = diameter / 56f
+        val left = cx - diameter * 0.5f - (54f - 28f) * s
+        val top = cy - diameter * 0.5f - (54f - 28f) * s
+        fun mx(v: Float) = left + v * s
+        fun my(v: Float) = top + v * s
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            alpha = alphaInt
+            style = Paint.Style.STROKE
+            strokeWidth = (3.2f * s).coerceAtLeast(1.1f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val cxT = 52.2f
+        val cyT = 43.5f
+        val cxB = 52.2f
+        val cyB = 64.5f
+        val rOut = 14.2f
+        val rIn = 6.8f
+
+        val rail1 = Path().apply {
+            addArc(RectF(mx(cxT - rOut), my(cyT - rOut), mx(cxT + rOut), my(cyT + rOut)), 312f, -222f)
+            arcTo(RectF(mx(cxB - rIn), my(cyB - rIn), mx(cxB + rIn), my(cyB + rIn)), 270f, 222f)
+        }
+        canvas.drawPath(rail1, strokePaint)
+
+        val rail2 = Path().apply {
+            addArc(RectF(mx(cxT - rIn), my(cyT - rIn), mx(cxT + rIn), my(cyT + rIn)), 312f, -222f)
+            arcTo(RectF(mx(cxB - rOut), my(cyB - rOut), mx(cxB + rOut), my(cyB + rOut)), 270f, 222f)
+        }
+        canvas.drawPath(rail2, strokePaint)
+
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            alpha = alphaInt
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(mx(70.4f), my(33.0f), (3.0f * s).coerceAtLeast(0.9f), dotPaint)
     }
 
     suspend fun renderEditedBitmapToTempFile(

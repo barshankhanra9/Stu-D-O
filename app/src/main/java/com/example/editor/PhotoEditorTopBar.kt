@@ -45,8 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.LiquidGlassVisualTier
 import com.example.ui.components.adaptiveLiquidGlassPanel
-import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOAmber
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDOSilver
@@ -83,11 +83,11 @@ fun PhotoEditorTopToolbar(
                 visualTier = visualTier,
                 shape = RoundedCornerShape(26.dp),
                 cornerRadius = 26.dp,
-                topColor = GlassObsidianTop.copy(alpha = 0.74f),
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.86f),
+                topColor = Color(0xB816161A),
+                bottomColor = Color(0xC216161A),
                 borderWidth = 1.dp,
-                coolHighlightAlpha = 0.32f,
-                warmHighlightAlpha = 0.22f,
+                coolHighlightAlpha = 0.28f,
+                warmHighlightAlpha = 0.26f,
                 specularSheenAlpha = 0.14f
             )
             .padding(horizontal = 6.dp, vertical = 4.dp)
@@ -203,8 +203,8 @@ fun PhotoEditorTopToolbar(
                 onClick = onSave,
                 enabled = !isExporting,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = StuDOFocusYellow,
-                    disabledContainerColor = StuDOFocusYellow.copy(alpha = 0.45f)
+                    containerColor = ChampagneGold,
+                    disabledContainerColor = ChampagneGold.copy(alpha = 0.45f)
                 ),
                 shape = RoundedCornerShape(20.dp),
                 contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
@@ -215,7 +215,7 @@ fun PhotoEditorTopToolbar(
             ) {
                 if (isExporting) {
                     CircularProgressIndicator(
-                        color = Color.Black,
+                        color = Color(0xFF0B0B0E),
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(14.dp)
                     )
@@ -223,14 +223,15 @@ fun PhotoEditorTopToolbar(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = Color(0xFF0B0B0E),
                         modifier = Modifier.size(15.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = if (isExporting) "Saving" else "Save",
-                    color = Color.Black,
+                    color = Color(0xFF0B0B0E),
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )

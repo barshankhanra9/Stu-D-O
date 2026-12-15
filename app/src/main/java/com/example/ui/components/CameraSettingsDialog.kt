@@ -18,6 +18,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,12 +62,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -240,6 +243,12 @@ fun CameraSettingsDialog(
     var activeInfoTopic by remember { mutableStateOf<SettingsInfoTopic?>(null) }
     var isAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && activeInfoTopic != null) {
+            activeInfoTopic = null
+        }
+    }
+
     BackHandler(enabled = activeInfoTopic != null) {
         activeInfoTopic = null
     }
@@ -353,6 +362,39 @@ fun CameraSettingsDialog(
                         }
                     }
                 }
+                .then(
+                    if (activeInfoTopic != null) {
+                        Modifier.pointerInput(activeInfoTopic) {
+                            awaitPointerEventScope {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
+                                val startPos = down.position
+                                val touchSlop = viewConfiguration.touchSlop
+                                var movedPastSlop = false
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (!movedPastSlop) {
+                                            change.consume()
+                                            activeInfoTopic = null
+                                        }
+                                        break
+                                    }
+                                    if ((change.position - startPos).getDistance() > touchSlop) {
+                                        movedPastSlop = true
+                                        activeInfoTopic = null
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .testTag("settings_dialog_surface")
         ) {
             // Static blurred 1/8th viewfinder snapshot + dark ambient gradient overlay (zero live shader cost)
@@ -929,17 +971,32 @@ fun CameraSettingsDialog(
                         }
                     }
 
+                    item(key = "settings_long_press_tip", contentType = "footer_tip") {
+                        Text(
+                            text = "Tip: Press & hold any setting title for details",
+                            color = StuDOSilverMuted.copy(alpha = 0.52f),
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 6.dp)
+                                .testTag("settings_long_press_tip")
+                        )
+                    }
+
                     item(key = "settings_bottom_spacer", contentType = "spacer") {
                         Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }
 
-            // Floating Liquid Glass `(i)` Info Sheet
+            // Floating frosted Liquid Glass detail card (long-press any setting title)
             AnimatedVisibility(
                 visible = activeInfoTopic != null,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(130))
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 activeInfoTopic?.let { topic ->
                     SettingsInfoModalOverlay(

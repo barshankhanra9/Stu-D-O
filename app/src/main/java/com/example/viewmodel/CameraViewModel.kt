@@ -473,7 +473,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         refreshLensCapabilities()
-        refreshRecycleBinState()
+        viewModelScope.launch(Dispatchers.IO) {
+            recycleBinManager.purgeExpiredItems()
+            val binList = recycleBinManager.getBinItems()
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(binItems = binList, binCount = binList.size)
+                }
+            }
+        }
         registerMediaStoreObserver()
         viewModelScope.launch(Dispatchers.IO) {
             cleanupOrphanedExportTempFiles()
@@ -3995,6 +4003,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshRecycleBinState() {
         viewModelScope.launch(Dispatchers.IO) {
+            recycleBinManager.purgeExpiredItems()
             val binList = recycleBinManager.getBinItems()
             withContext(Dispatchers.Main) {
                 _uiState.update {
@@ -5132,15 +5141,38 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } catch (_: Throwable) {}
     }
 
-    fun handleVolumeKey(isVolumeUp: Boolean, mediaCaptureManager: MediaCaptureManager): Boolean {
-        return when (_uiState.value.volumeKeyAction) {
+    private var isVolumeDownSportsBurstHeld = false
+
+    fun handleVolumeKey(
+        isVolumeUp: Boolean,
+        mediaCaptureManager: MediaCaptureManager,
+        isRepeat: Boolean = false
+    ): Boolean {
+        val state = _uiState.value
+        val hasModalOverlay = state.isPhotoEditorOpen ||
+            state.isGalleryOpen ||
+            state.isRecycleBinOpen ||
+            state.isSettingsOpen ||
+            state.isWatermarkStudioOpen ||
+            state.isDiagnosticsDialogOpen
+        if (hasModalOverlay) return false
+
+        return when (state.volumeKeyAction) {
             VolumeKeyAction.SHUTTER -> {
-                onShutterTrigger(mediaCaptureManager)
-                triggerHapticFeedback()
-                true
+                if (isRepeat) return true
+                if (!isVolumeUp && state.cameraMode == CameraMode.SPORTS) {
+                    isVolumeDownSportsBurstHeld = true
+                    onShutterPress(mediaCaptureManager)
+                    triggerHapticFeedback()
+                    true
+                } else {
+                    onShutterTrigger(mediaCaptureManager)
+                    triggerHapticFeedback()
+                    true
+                }
             }
             VolumeKeyAction.ZOOM -> {
-                val current = _uiState.value.zoomRatio
+                val current = state.zoomRatio
                 val step = 0.5f
                 val target = if (isVolumeUp) current + step else current - step
                 setZoomRatio(target)
@@ -5149,6 +5181,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             VolumeKeyAction.SYSTEM -> false
         }
+    }
+
+    fun handleVolumeKeyUp(isVolumeUp: Boolean): Boolean {
+        if (!isVolumeUp && isVolumeDownSportsBurstHeld) {
+            isVolumeDownSportsBurstHeld = false
+            onShutterRelease()
+            return true
+        }
+        val state = _uiState.value
+        val hasModalOverlay = state.isPhotoEditorOpen ||
+            state.isGalleryOpen ||
+            state.isRecycleBinOpen ||
+            state.isSettingsOpen ||
+            state.isWatermarkStudioOpen ||
+            state.isDiagnosticsDialogOpen
+        if (hasModalOverlay) return false
+
+        return state.volumeKeyAction != VolumeKeyAction.SYSTEM
     }
 
     fun setRawCaptureMode(mode: com.example.model.RawCaptureMode) {

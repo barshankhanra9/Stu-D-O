@@ -133,10 +133,21 @@ class MainActivity : ComponentActivity() {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             val handled = cameraViewModel.handleVolumeKey(
                 isVolumeUp = (keyCode == KeyEvent.KEYCODE_VOLUME_UP),
-                mediaCaptureManager = cameraViewModel.mediaCaptureManager
+                mediaCaptureManager = cameraViewModel.mediaCaptureManager,
+                isRepeat = (event?.repeatCount ?: 0) > 0
             )
             if (handled) return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val handled = cameraViewModel.handleVolumeKeyUp(
+                isVolumeUp = (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+            )
+            if (handled) return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 }

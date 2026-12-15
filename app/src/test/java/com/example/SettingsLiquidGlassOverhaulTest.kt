@@ -10,11 +10,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import com.example.model.CameraUiState
 import com.example.model.CapturePriority
 import com.example.model.GridOption
@@ -207,9 +209,10 @@ class SettingsLiquidGlassOverhaulTest {
         composeTestRule.onNodeWithText("RAW").assertIsDisplayed()
         assertEquals(RawCaptureMode.JPEG_AND_DNG, state.rawCaptureMode)
 
-        // (i) info button opens floating Liquid Glass modal without inline descriptions cluttering cards
+        // Long-pressing any setting title opens floating Liquid Glass modal without (i) buttons cluttering cards
         composeTestRule.onNodeWithTag("settings_info_sheet").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("settings_info_${SettingsInfoTopic.FILE_FORMAT.name.lowercase()}").performClick()
+        composeTestRule.onNodeWithTag("settings_title_${SettingsInfoTopic.FILE_FORMAT.name.lowercase()}")
+            .performTouchInput { longClick() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_info_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithText("RAW_SENSOR DNG").assertIsDisplayed()
@@ -218,6 +221,11 @@ class SettingsLiquidGlassOverhaulTest {
         composeTestRule.onNodeWithTag("settings_info_sheet_close").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_info_sheet").assertDoesNotExist()
+
+        // Footer tip caption is rendered cleanly at bottom of Settings
+        composeTestRule.onNodeWithTag("settings_lazy_column")
+            .performScrollToNode(hasTestTag("settings_long_press_tip"))
+        composeTestRule.onNodeWithTag("settings_long_press_tip").assertIsDisplayed()
 
         // Horizontal scrollable Framing Grid preview row
         composeTestRule.onNodeWithTag("settings_lazy_column")

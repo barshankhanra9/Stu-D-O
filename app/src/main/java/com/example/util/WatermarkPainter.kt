@@ -291,9 +291,9 @@ object WatermarkPainter {
         canvas.drawBitmap(source, srcRect, destRect, paint)
 
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFE57F")
+            color = Color.parseColor("#E2B144")
             style = Paint.Style.STROKE
-            strokeWidth = (size * 0.04f).coerceAtLeast(1f)
+            strokeWidth = (size * 0.035f).coerceAtLeast(1f)
         }
         canvas.drawCircle(radius, radius, radius - (size * 0.02f), ringPaint)
 
@@ -304,38 +304,78 @@ object WatermarkPainter {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val center = size / 2f
-        val radius = size * 0.46f
+        val radius = size * 0.48f
 
         val barrelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#181920")
+            color = Color.parseColor("#0B0B0E")
             style = Paint.Style.FILL
         }
         canvas.drawCircle(center, center, radius, barrelPaint)
 
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFB74D")
+            color = Color.parseColor("#E2B144")
+            alpha = 180
             style = Paint.Style.STROKE
-            strokeWidth = (size * 0.08f).coerceAtLeast(1f)
+            strokeWidth = (size * 0.032f).coerceAtLeast(1f)
         }
-        canvas.drawCircle(center, center, radius * 0.85f, ringPaint)
+        canvas.drawCircle(center, center, radius - ringPaint.strokeWidth * 0.5f, ringPaint)
 
-        val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                center - radius * 0.5f, center - radius * 0.5f,
-                center + radius * 0.5f, center + radius * 0.5f,
-                Color.parseColor("#1A237E"),
-                Color.parseColor("#00E5FF"),
-                Shader.TileMode.CLAMP
+        // Draw unified geometric monoline S + Dot mapped cleanly from 108dp viewport (18..90 -> 0..size)
+        val s = size / 72f
+        fun mapX(v: Float) = (v - 18f) * s
+        fun mapY(v: Float) = (v - 18f) * s
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2B144")
+            style = Paint.Style.STROKE
+            strokeWidth = (3.2f * s).coerceAtLeast(1.2f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        val cxT = 52.2f
+        val cyT = 43.5f
+        val cxB = 52.2f
+        val cyB = 64.5f
+        val rOut = 14.2f
+        val rIn = 6.8f
+
+        // Rail 1: top outer (312 deg -> 90 deg CCW) -> bottom inner (270 deg -> 132 deg CW)
+        val rail1 = Path().apply {
+            addArc(
+                RectF(mapX(cxT - rOut), mapY(cyT - rOut), mapX(cxT + rOut), mapY(cyT + rOut)),
+                312f,
+                -222f
             )
-            style = Paint.Style.FILL
+            arcTo(
+                RectF(mapX(cxB - rIn), mapY(cyB - rIn), mapX(cxB + rIn), mapY(cyB + rIn)),
+                270f,
+                222f
+            )
         }
-        canvas.drawCircle(center, center, radius * 0.55f, glassPaint)
+        canvas.drawPath(rail1, strokePaint)
 
+        // Rail 2: top inner (312 deg -> 90 deg CCW) -> bottom outer (270 deg -> 132 deg CW)
+        val rail2 = Path().apply {
+            addArc(
+                RectF(mapX(cxT - rIn), mapY(cyT - rIn), mapX(cxT + rIn), mapY(cyT + rIn)),
+                312f,
+                -222f
+            )
+            arcTo(
+                RectF(mapX(cxB - rOut), mapY(cyB - rOut), mapX(cxB + rOut), mapY(cyB + rOut)),
+                270f,
+                222f
+            )
+        }
+        canvas.drawPath(rail2, strokePaint)
+
+        // Optical dot at upper-right curve
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFE57F")
+            color = Color.parseColor("#E2B144")
             style = Paint.Style.FILL
         }
-        canvas.drawCircle(center, center, radius * 0.2f, dotPaint)
+        canvas.drawCircle(mapX(70.4f), mapY(33.0f), (3.0f * s).coerceAtLeast(1f), dotPaint)
 
         return applyOpacity(bmp, opacity)
     }

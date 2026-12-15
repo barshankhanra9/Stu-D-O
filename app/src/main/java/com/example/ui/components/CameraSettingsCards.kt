@@ -10,9 +10,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -771,31 +773,7 @@ private fun SettingsGroupedSurface(
     }
 }
 
-@Composable
-private fun SettingsInfoIconButton(
-    topic: SettingsInfoTopic,
-    onShowInfo: (SettingsInfoTopic) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .liquidTactileClickable(role = Role.Button) {
-                onShowInfo(topic)
-            }
-            .testTag("settings_info_${topic.name.lowercase()}"),
-        contentAlignment = Alignment.Center
-    ) {
-        StuDOGlyphIcon(
-            glyph = StuDOSettingGlyph.INFO,
-            tint = StuDOSilverMuted.copy(alpha = 0.85f),
-            size = 16.dp,
-            contentDescription = "${topic.title} info"
-        )
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SettingsTitleWithInfoHeader(
     glyph: StuDOSettingGlyph,
@@ -805,13 +783,28 @@ private fun SettingsTitleWithInfoHeader(
     tint: Color = StuDOSilver,
     trailingBadge: (@Composable () -> Unit)? = null
 ) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                    onLongClick = {
+                        haptic.contextClick()
+                        onShowInfo(topic)
+                    }
+                )
+                .padding(vertical = 2.dp)
+                .testTag("settings_title_${topic.name.lowercase()}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -828,7 +821,6 @@ private fun SettingsTitleWithInfoHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            SettingsInfoIconButton(topic = topic, onShowInfo = onShowInfo)
         }
         if (trailingBadge != null) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -849,6 +841,7 @@ private fun rememberSettingsSwitchColors(): SwitchColors {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsSwitchRow(
     glyph: StuDOSettingGlyph,
@@ -858,7 +851,8 @@ fun SettingsSwitchRow(
     isChecked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    titleTestTag: String = "settings_title_${infoTopic.name.lowercase()}"
 ) {
     val hapticsEnabled = LocalStuDOHapticsEnabled.current
     val haptic = rememberStuDOHaptic(hapticsEnabled)
@@ -872,7 +866,19 @@ fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                    onLongClick = {
+                        haptic.contextClick()
+                        onShowInfo(infoTopic)
+                    }
+                )
+                .padding(vertical = 4.dp)
+                .testTag(titleTestTag),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -889,7 +895,6 @@ fun SettingsSwitchRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            SettingsInfoIconButton(topic = infoTopic, onShowInfo = onShowInfo)
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -941,6 +946,7 @@ fun GroupedSwitchItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GroupedInfoItem(
     glyph: StuDOSettingGlyph,
@@ -952,6 +958,8 @@ fun GroupedInfoItem(
     groupPosition: CardGroupPosition,
     modifier: Modifier = Modifier
 ) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
     val topPad = if (groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.SINGLE) 10 else 4
     val bottomPad = if (groupPosition == CardGroupPosition.BOTTOM || groupPosition == CardGroupPosition.SINGLE) 10 else 4
     val showDivider = groupPosition == CardGroupPosition.TOP || groupPosition == CardGroupPosition.MIDDLE
@@ -972,7 +980,19 @@ fun GroupedInfoItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            haptic.contextClick()
+                            onShowInfo(infoTopic)
+                        }
+                    )
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_title_${infoTopic.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -989,7 +1009,6 @@ fun GroupedInfoItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                SettingsInfoIconButton(topic = infoTopic, onShowInfo = onShowInfo)
             }
             Spacer(modifier = Modifier.width(8.dp))
             Box(
@@ -1255,7 +1274,8 @@ fun WatermarkCard(
                     onShowInfo = onShowInfo,
                     isChecked = isPostCaptureWatermarkEditingEnabled,
                     onCheckedChange = onPostCaptureCheckedChange,
-                    testTag = "settings_toggle_post_capture_watermark"
+                    testTag = "settings_toggle_post_capture_watermark",
+                    titleTestTag = "settings_title_post_capture_watermark"
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1965,6 +1985,7 @@ fun CaptureTimerCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecycleBinSettingsCard(
     isStuDOBinEnabled: Boolean,
@@ -1980,16 +2001,27 @@ fun RecycleBinSettingsCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 46.dp)
-                .liquidTactileClickable {
-                    haptic.tick()
-                    onToggleStuDOBin(!isStuDOBinEnabled)
-                }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            haptic.tick()
+                            onToggleStuDOBin(!isStuDOBinEnabled)
+                        },
+                        onLongClick = {
+                            haptic.contextClick()
+                            onShowInfo(SettingsInfoTopic.STUDO_BIN)
+                        }
+                    )
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_title_${SettingsInfoTopic.STUDO_BIN.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2006,7 +2038,6 @@ fun RecycleBinSettingsCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                SettingsInfoIconButton(topic = SettingsInfoTopic.STUDO_BIN, onShowInfo = onShowInfo)
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -2167,23 +2198,40 @@ fun OemEnhancementCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AboutHardwareCard(
     onVersionTapped: () -> Unit,
     onShowInfo: (SettingsInfoTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hapticsEnabled = LocalStuDOHapticsEnabled.current
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
     SettingsCard(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidTactileClickable(onClick = onVersionTapped)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        haptic.tick()
+                        onVersionTapped()
+                    },
+                    onLongClick = {
+                        haptic.contextClick()
+                        onShowInfo(SettingsInfoTopic.ABOUT_HARDWARE)
+                    }
+                )
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("settings_title_${SettingsInfoTopic.ABOUT_HARDWARE.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2199,7 +2247,6 @@ fun AboutHardwareCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                SettingsInfoIconButton(topic = SettingsInfoTopic.ABOUT_HARDWARE, onShowInfo = onShowInfo)
             }
             Spacer(modifier = Modifier.width(8.dp))
             Box(
@@ -2222,7 +2269,8 @@ fun AboutHardwareCard(
 }
 
 /**
- * Floating Liquid Glass `(i)` info tooltip / bottom sheet explaining technical settings cleanly.
+ * Floating frosted Liquid Glass detail card revealed via press-and-hold on any setting title.
+ * Tapping anywhere on the screen or scrolling immediately dismisses it.
  */
 @Composable
 fun SettingsInfoModalOverlay(
@@ -2262,16 +2310,9 @@ fun SettingsInfoModalOverlay(
 
     Box(
         modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            )
+            .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 20.dp)
-            .testTag("settings_info_sheet"),
+            .padding(horizontal = 18.dp, vertical = 20.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
@@ -2281,19 +2322,48 @@ fun SettingsInfoModalOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {}
+                    onClick = onDismiss
                 )
                 .liquidGlassSurface(
                     shape = RoundedCornerShape(24.dp),
                     cornerRadius = 24.dp,
-                    topColor = Color(0xFF202026).copy(alpha = 0.90f),
-                    bottomColor = GlassObsidianBottom.copy(alpha = 0.94f),
+                    topColor = Color(0xE016161A),
+                    bottomColor = Color(0xE016161A),
                     borderWidth = 1.dp,
-                    coolHighlightAlpha = 0.30f,
-                    warmHighlightAlpha = 0.08f,
+                    coolHighlightAlpha = 0.14f,
+                    warmHighlightAlpha = 0.36f,
                     activeGlowColor = ChampagneGold
                 )
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .drawWithCache {
+                    val radiusPx = 24.dp.toPx()
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx * 0.5f
+                    val cr = CornerRadius(radiusPx, radiusPx)
+                    val borderBrush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to ChampagneGold.copy(alpha = 0.85f),
+                            0.45f to ChampagneGold.copy(alpha = 0.42f),
+                            1.0f to ChampagneGold.copy(alpha = 0.18f)
+                        ),
+                        startY = 0f,
+                        endY = size.height
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            brush = borderBrush,
+                            topLeft = Offset(half, half),
+                            size = Size(
+                                (size.width - strokePx).coerceAtLeast(0f),
+                                (size.height - strokePx).coerceAtLeast(0f)
+                            ),
+                            cornerRadius = cr,
+                            style = Stroke(width = strokePx)
+                        )
+                    }
+                }
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .testTag("settings_info_sheet"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(

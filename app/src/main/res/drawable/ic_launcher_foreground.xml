@@ -1,8 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/studo_logo_lens"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Parallel monoline geometric S — Rail 1 (outer upper curve -> inner lower curve), safely inside 66dp safe zone -->
+    <path
+        android:pathData="M 61.70,32.95 A 14.2,14.2 0 1,0 52.20,57.70 A 6.8,6.8 0 1,1 47.65,69.55"
+        android:strokeColor="#E2B144"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Parallel monoline geometric S — Rail 2 (inner upper curve -> outer lower curve) -->
+    <path
+        android:pathData="M 56.75,38.45 A 6.8,6.8 0 1,0 52.20,50.30 A 14.2,14.2 0 1,1 42.70,75.05"
+        android:strokeColor="#E2B144"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Matching circular Champagne Gold optical dot at upper-right curve -->
+    <path
+        android:fillColor="#E2B144"
+        android:pathData="M 70.40,30.00 A 3.0,3.0 0 1,0 70.40,36.00 A 3.0,3.0 0 1,0 70.40,30.00 Z" />
+</vector>

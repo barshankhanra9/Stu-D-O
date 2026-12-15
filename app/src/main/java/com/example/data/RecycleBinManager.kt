@@ -35,6 +35,7 @@ class RecycleBinManager(private val context: Context) {
         private const val BIN_MEDIA_DIR = "media"
         private const val MANIFEST_FILE = "manifest.json"
         private const val BUFFER_SIZE = 128 * 1024
+        const val AUTO_DELETE_MAX_AGE_MS: Long = 30L * 24L * 60L * 60L * 1000L
     }
 
     private val lock = Any()
@@ -239,6 +240,35 @@ class RecycleBinManager(private val context: Context) {
                 }
             }
             removedCount
+        }
+    }
+
+    /**
+     * Permanently deletes items in StuDO Bin whose deletion timestamp is at least [maxAgeMillis]
+     * old (default: 30 days) relative to [nowMillis], returning the number of purged entries.
+     */
+    fun purgeExpiredItems(
+        maxAgeMillis: Long = AUTO_DELETE_MAX_AGE_MS,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (maxAgeMillis <= 0L) return 0
+        return synchronized(lock) {
+            val items = loadManifestLocked()
+            if (items.isEmpty()) return@synchronized 0
+
+            val (expired, retained) = items.partition { item ->
+                item.deletedAtMillis > 0L && (nowMillis - item.deletedAtMillis) >= maxAgeMillis
+            }
+            if (expired.isEmpty()) return@synchronized 0
+
+            expired.forEach { item ->
+                val confined = resolveConfinedBinFile(item.binFilePath)
+                if (confined != null && confined.exists()) {
+                    try { confined.delete() } catch (_: Throwable) {}
+                }
+            }
+            saveManifestLocked(retained)
+            expired.size
         }
     }
 

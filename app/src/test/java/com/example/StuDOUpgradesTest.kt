@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -423,8 +424,8 @@ class StuDOUpgradesTest {
         composeTestRule.onNodeWithTag("settings_header_bin_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_header_bin_badge", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_lazy_column")
-            .performScrollToNode(androidx.compose.ui.test.hasTestTag("settings_info_studo_bin"))
-        composeTestRule.onNodeWithTag("settings_info_studo_bin").performClick()
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("settings_title_studo_bin"))
+        composeTestRule.onNodeWithTag("settings_title_studo_bin").performTouchInput { longClick() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText(SettingsInfoTopic.STUDO_BIN.explanation).assertIsDisplayed()
     }

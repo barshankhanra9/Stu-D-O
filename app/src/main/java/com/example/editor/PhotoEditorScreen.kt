@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -81,8 +84,10 @@ import com.example.R
 import com.example.ui.components.adaptiveLiquidGlassPanel
 import com.example.ui.components.liquidGlassChipSurface
 import com.example.ui.components.rememberLiquidGlassVisualTier
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.GlassObsidianBottom
 import com.example.ui.theme.GlassObsidianTop
+import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOFocusYellow
 import com.example.ui.theme.StuDORed
@@ -165,6 +170,9 @@ fun PhotoEditorScreen(
     var activeTab by remember { mutableStateOf(EditorTab.ADJUST) }
     var panelDetent by remember { mutableStateOf(EditorPanelDetent.PARTIAL) }
     var selectedAdjustTool by remember { mutableStateOf(AdjustmentTool.EXPOSURE) }
+    var selectedTuneCategory by remember { mutableStateOf(AdjustmentCategory.ALL) }
+    var selectedCurveChannel by remember { mutableStateOf(ToneCurveChannel.RGB) }
+    var curveHistogramBins by remember { mutableStateOf<List<Float>>(emptyList()) }
     var isComparingOriginal by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
@@ -322,6 +330,17 @@ fun PhotoEditorScreen(
         }
     }
 
+    LaunchedEffect(orientedBaseBitmap) {
+        val bmp = orientedBaseBitmap
+        curveHistogramBins = if (bmp != null && !bmp.isRecycled) {
+            withContext(Dispatchers.Default) {
+                PhotoProcessingEngine.computeLuminanceHistogram(bmp, bins = 64)
+            }
+        } else {
+            emptyList()
+        }
+    }
+
     // 3. Unified non-destructive Tone + Color + Detail + Filter + Intensity processing
     LaunchedEffect(
         orientedBaseBitmap,
@@ -475,6 +494,8 @@ fun PhotoEditorScreen(
 
         val collapsedPx = with(density) { collapsedHeight.toPx() }
         val partialPx = with(density) { partialHeight.toPx() }
+        val curvesPartialHeight = (204.dp + navBottomPadding).coerceAtMost(partialHeight)
+        val curvesPartialPx = with(density) { curvesPartialHeight.toPx() }
         val expandedPx = with(density) { expandedHeight.toPx() }
         val topClearancePx = with(density) { topToolbarClearance.toPx().roundToInt() }
         val minPreviewPx = with(density) { 80.dp.toPx().roundToInt() }
@@ -482,7 +503,11 @@ fun PhotoEditorScreen(
 
         val targetSheetPx = when (panelDetent) {
             EditorPanelDetent.COLLAPSED -> collapsedPx
-            EditorPanelDetent.PARTIAL -> partialPx
+            EditorPanelDetent.PARTIAL -> if (activeTab == EditorTab.ADJUST && selectedTuneCategory == AdjustmentCategory.CURVES) {
+                curvesPartialPx
+            } else {
+                partialPx
+            }
             EditorPanelDetent.EXPANDED -> expandedPx
         }
         val sheetHeightPxAnim = remember { Animatable(partialPx) }
@@ -596,6 +621,59 @@ fun PhotoEditorScreen(
                             }
                         }
                     )
+
+                    // Lightroom-style Floating Frosted Liquid Glass Tone Curve Overlay
+                    val showFloatingCurveOverlay = activeTab == EditorTab.ADJUST &&
+                        selectedTuneCategory == AdjustmentCategory.CURVES &&
+                        !isComparingOriginal &&
+                        !previewLoading &&
+                        previewLoadError == null
+
+                    AnimatedVisibility(
+                        visible = showFloatingCurveOverlay,
+                        enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 4 },
+                        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 4 },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .widthIn(max = 520.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        FloatingToneCurveOverlay(
+                            toneCurve = currentSnapshot.adjustments.toneCurve,
+                            selectedChannel = selectedCurveChannel,
+                            histogramBins = curveHistogramBins,
+                            onSelectChannel = { selectedCurveChannel = it },
+                            onUpdateCurve = { nextCurve, commitHistory ->
+                                if (commitHistory) {
+                                    if (pendingBaselineSnapshot == null) beginContinuousEdit()
+                                    currentSnapshot = currentSnapshot.copy(
+                                        adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
+                                    )
+                                    commitContinuousEdit()
+                                } else {
+                                    beginContinuousEdit()
+                                    currentSnapshot = currentSnapshot.copy(
+                                        adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
+                                    )
+                                }
+                            },
+                            onResetCurve = { channel ->
+                                val curCurve = currentSnapshot.adjustments.toneCurve
+                                val nextCurve = if (!curCurve.isChannelDefault(channel)) {
+                                    curCurve.resetChannel(channel)
+                                } else {
+                                    ToneCurveState()
+                                }
+                                if (nextCurve != curCurve) {
+                                    pushSnapshot(
+                                        currentSnapshot.copy(
+                                            adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
 
                 // SLOT 1: Genuinely Draggable Liquid Glass Bottom Editing Sheet
@@ -608,12 +686,12 @@ fun PhotoEditorScreen(
                             visualTier = visualTier,
                             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                             cornerRadius = 26.dp,
-                            topColor = GlassObsidianTop.copy(alpha = 0.86f),
-                            bottomColor = GlassObsidianBottom.copy(alpha = 0.95f),
+                            topColor = Color(0xB816161A),
+                            bottomColor = Color(0xC816161A),
                             borderWidth = 1.dp,
-                            coolHighlightAlpha = 0.30f,
-                            warmHighlightAlpha = 0.18f,
-                            specularSheenAlpha = 0.10f
+                            coolHighlightAlpha = 0.28f,
+                            warmHighlightAlpha = 0.24f,
+                            specularSheenAlpha = 0.12f
                         )
                         .padding(bottom = navBottomPadding)
                         .testTag("editor_bottom_panel")
@@ -657,7 +735,8 @@ fun PhotoEditorScreen(
                         ) {
                             Text(
                                 text = activeTab.title.uppercase(),
-                                color = StuDOFocusYellow,
+                                color = ChampagneGold,
+                                fontFamily = PlusJakartaSansFontFamily,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.1.sp,
@@ -757,7 +836,8 @@ fun PhotoEditorScreen(
                                     )
                                     Text(
                                         text = tab.title,
-                                        color = if (isSelected) StuDOFocusYellow else StuDOSilver,
+                                        color = if (isSelected) ChampagneGold else StuDOSilver,
+                                        fontFamily = PlusJakartaSansFontFamily,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
@@ -787,6 +867,8 @@ fun PhotoEditorScreen(
                                         adjustments = currentSnapshot.adjustments,
                                         selectedTool = selectedAdjustTool,
                                         isExpandedHeight = panelDetent == EditorPanelDetent.EXPANDED,
+                                        selectedCategory = selectedTuneCategory,
+                                        onSelectCategory = { selectedTuneCategory = it },
                                         onSelectTool = { selectedAdjustTool = it },
                                         onPreviewAdjustments = { updated ->
                                             beginContinuousEdit()
@@ -801,6 +883,15 @@ fun PhotoEditorScreen(
                                                     adjustments = currentSnapshot.adjustments.withValue(tool, tool.defaultVal)
                                                 )
                                             )
+                                        },
+                                        onResetToneCurve = {
+                                            if (!currentSnapshot.adjustments.toneCurve.isDefault()) {
+                                                pushSnapshot(
+                                                    currentSnapshot.copy(
+                                                        adjustments = currentSnapshot.adjustments.copy(toneCurve = ToneCurveState())
+                                                    )
+                                                )
+                                            }
                                         }
                                     )
 

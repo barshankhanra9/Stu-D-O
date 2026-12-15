@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Tightly framed S + Dot mark (same 108dp geometry centered in 64dp box) -->
+    <path
+        android:pathData="M 39.70,10.95 A 14.2,14.2 0 1,0 30.20,35.70 A 6.8,6.8 0 1,1 25.65,47.55"
+        android:strokeColor="#E2B144"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M 34.75,16.45 A 6.8,6.8 0 1,0 30.20,28.30 A 14.2,14.2 0 1,1 20.70,53.05"
+        android:strokeColor="#E2B144"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:fillColor="#E2B144"
+        android:pathData="M 48.40,8.00 A 3.0,3.0 0 1,0 48.40,14.00 A 3.0,3.0 0 1,0 48.40,8.00 Z" />
+</vector>
