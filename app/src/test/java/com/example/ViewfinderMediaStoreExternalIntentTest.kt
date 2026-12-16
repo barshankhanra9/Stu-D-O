@@ -366,7 +366,7 @@ class ViewfinderMediaStoreExternalIntentTest {
     }
 
     @Test
-    fun `photo editor shows Open STU-D-O Camera button when launched externally`() {
+    fun `photo editor shows unified top-bar camera icon without floating pill`() {
         val imgFile = createTempJpeg("ext_ui_${System.nanoTime()}.jpg", Color.MAGENTA)
         var switchedToCamera = false
 
@@ -382,7 +382,7 @@ class ViewfinderMediaStoreExternalIntentTest {
         }
 
         composeTestRule.onNodeWithTag("editor_open_camera_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Open STU•D•O Camera").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open STU•D•O Camera").assertDoesNotExist()
         composeTestRule.onNodeWithTag("editor_open_camera_button").performClick()
         assertTrue(switchedToCamera)
     }

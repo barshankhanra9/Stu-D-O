@@ -71,6 +71,11 @@ class MainActivity : ComponentActivity() {
             .build()
         Coil.setImageLoader(imageLoader)
 
+        // Guarantee zero leftover drafts on fresh cold launch before ViewModel initialization
+        if (savedInstanceState == null) {
+            com.example.editor.EditorDraftManager.clearDraftFilesOnExit(applicationContext)
+        }
+
         // Handle cold-launch external gallery/share intents cleanly once
         if (savedInstanceState == null) {
             extractIncomingImageUri(intent)?.let { incomingUri ->
@@ -149,5 +154,13 @@ class MainActivity : ComponentActivity() {
             if (handled) return true
         }
         return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            cameraViewModel.clearEditorDraft(deleteExternalTemp = true)
+            com.example.editor.EditorDraftManager.clearDraftFilesOnExit(applicationContext)
+        }
+        super.onDestroy()
     }
 }

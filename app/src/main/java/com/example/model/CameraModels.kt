@@ -1431,6 +1431,7 @@ data class CameraUiState(
     val shouldFinishToCaller: Boolean = false,
     val editorWatermarkTarget: EditorWatermarkTarget? = null,
     val pendingEditorWatermarkResult: PendingEditorWatermarkResult? = null,
+    val activeEditorDraft: com.example.editor.PhotoEditorDraft? = null,
     // Active camera/lens physical focal length (from Camera2 LENS_INFO_AVAILABLE_FOCAL_LENGTHS / CaptureResult)
     val activeFocalLengthMm: Float? = null,
     val activeFocalLengthText: String? = null,

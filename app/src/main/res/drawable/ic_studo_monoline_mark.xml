@@ -4,22 +4,24 @@
     android:height="64dp"
     android:viewportWidth="64"
     android:viewportHeight="64">
-    <!-- Tightly framed S + Dot mark (same 108dp geometry centered in 64dp box) -->
+    <!-- Upper architectural hook: butt-capped right stem, sharp 90° top-right miter corner, smooth arc & upper diagonal -->
     <path
-        android:pathData="M 39.70,10.95 A 14.2,14.2 0 1,0 30.20,35.70 A 6.8,6.8 0 1,1 25.65,47.55"
+        android:pathData="M 51.72,16.91 L 51.72,8.32 L 23.75,8.32 A 12.26,12.26 0 0,0 17.61,31.21 L 39.50,43.84"
         android:strokeColor="#E2B144"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeWidth="2.64"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="miter" />
 
+    <!-- Lower 180°-symmetric hook: left stem, sharp 90° bottom-left miter corner, smooth arc & detached parallel inner diagonal -->
     <path
-        android:pathData="M 34.75,16.45 A 6.8,6.8 0 1,0 30.20,28.30 A 14.2,14.2 0 1,1 20.70,53.05"
+        android:pathData="M 11.48,47.09 L 11.48,55.68 L 39.45,55.68 A 12.26,12.26 0 0,0 45.59,32.79 L 23.70,20.16"
         android:strokeColor="#E2B144"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeWidth="2.64"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="miter" />
 
+    <!-- Champagne Gold dot beside the upper-right vertical stem -->
     <path
         android:fillColor="#E2B144"
-        android:pathData="M 48.40,8.00 A 3.0,3.0 0 1,0 48.40,14.00 A 3.0,3.0 0 1,0 48.40,8.00 Z" />
+        android:pathData="M 52.05,21.86 A 3.35,3.35 0 1,0 52.05,28.56 A 3.35,3.35 0 1,0 52.05,21.86 Z" />
 </vector>

@@ -320,7 +320,7 @@ object WatermarkPainter {
         }
         canvas.drawCircle(center, center, radius - ringPaint.strokeWidth * 0.5f, ringPaint)
 
-        // Draw unified geometric monoline S + Dot mapped cleanly from 108dp viewport (18..90 -> 0..size)
+        // Exact S + Dot architectural geometry mapped from 108dp safe viewport (centered at 54,54 -> 0..size)
         val s = size / 72f
         fun mapX(v: Float) = (v - 18f) * s
         fun mapY(v: Float) = (v - 18f) * s
@@ -328,54 +328,44 @@ object WatermarkPainter {
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E2B144")
             style = Paint.Style.STROKE
-            strokeWidth = (3.2f * s).coerceAtLeast(1.2f)
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (2.64f * s).coerceAtLeast(1.2f)
+            strokeCap = Paint.Cap.BUTT
+            strokeJoin = Paint.Join.MITER
+            strokeMiter = 4f
         }
 
-        val cxT = 52.2f
-        val cyT = 43.5f
-        val cxB = 52.2f
-        val cyB = 64.5f
-        val rOut = 14.2f
-        val rIn = 6.8f
-
-        // Rail 1: top outer (312 deg -> 90 deg CCW) -> bottom inner (270 deg -> 132 deg CW)
-        val rail1 = Path().apply {
-            addArc(
-                RectF(mapX(cxT - rOut), mapY(cyT - rOut), mapX(cxT + rOut), mapY(cyT + rOut)),
-                312f,
-                -222f
-            )
+        val r = 12.26f
+        val upperHook = Path().apply {
+            moveTo(mapX(73.62f), mapY(38.91f))
+            lineTo(mapX(73.62f), mapY(30.32f))
+            lineTo(mapX(45.65f), mapY(30.32f))
             arcTo(
-                RectF(mapX(cxB - rIn), mapY(cyB - rIn), mapX(cxB + rIn), mapY(cyB + rIn)),
+                RectF(mapX(45.65f - r), mapY(30.32f), mapX(45.65f + r), mapY(30.32f + 2f * r)),
                 270f,
-                222f
+                -150f
             )
+            lineTo(mapX(61.40f), mapY(65.84f))
         }
-        canvas.drawPath(rail1, strokePaint)
+        canvas.drawPath(upperHook, strokePaint)
 
-        // Rail 2: top inner (312 deg -> 90 deg CCW) -> bottom outer (270 deg -> 132 deg CW)
-        val rail2 = Path().apply {
-            addArc(
-                RectF(mapX(cxT - rIn), mapY(cyT - rIn), mapX(cxT + rIn), mapY(cyT + rIn)),
-                312f,
-                -222f
-            )
+        val lowerHook = Path().apply {
+            moveTo(mapX(33.38f), mapY(69.09f))
+            lineTo(mapX(33.38f), mapY(77.68f))
+            lineTo(mapX(61.35f), mapY(77.68f))
             arcTo(
-                RectF(mapX(cxB - rOut), mapY(cyB - rOut), mapX(cxB + rOut), mapY(cyB + rOut)),
-                270f,
-                222f
+                RectF(mapX(61.35f - r), mapY(77.68f - 2f * r), mapX(61.35f + r), mapY(77.68f)),
+                90f,
+                -150f
             )
+            lineTo(mapX(45.60f), mapY(42.16f))
         }
-        canvas.drawPath(rail2, strokePaint)
+        canvas.drawPath(lowerHook, strokePaint)
 
-        // Optical dot at upper-right curve
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E2B144")
             style = Paint.Style.FILL
         }
-        canvas.drawCircle(mapX(70.4f), mapY(33.0f), (3.0f * s).coerceAtLeast(1f), dotPaint)
+        canvas.drawCircle(mapX(73.95f), mapY(47.21f), (3.35f * s).coerceAtLeast(1f), dotPaint)
 
         return applyOpacity(bmp, opacity)
     }

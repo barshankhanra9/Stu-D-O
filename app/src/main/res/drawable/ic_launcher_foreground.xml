@@ -4,24 +4,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Parallel monoline geometric S — Rail 1 (outer upper curve -> inner lower curve), safely inside 66dp safe zone -->
+    <!-- Exact S + Dot mark centered cleanly within the 66dp adaptive safe zone (max radius 32.4dp < 33dp) -->
     <path
-        android:pathData="M 61.70,32.95 A 14.2,14.2 0 1,0 52.20,57.70 A 6.8,6.8 0 1,1 47.65,69.55"
+        android:pathData="M 73.62,38.91 L 73.62,30.32 L 45.65,30.32 A 12.26,12.26 0 0,0 39.51,53.21 L 61.40,65.84"
         android:strokeColor="#E2B144"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeWidth="2.64"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="miter" />
 
-    <!-- Parallel monoline geometric S — Rail 2 (inner upper curve -> outer lower curve) -->
     <path
-        android:pathData="M 56.75,38.45 A 6.8,6.8 0 1,0 52.20,50.30 A 14.2,14.2 0 1,1 42.70,75.05"
+        android:pathData="M 33.38,69.09 L 33.38,77.68 L 61.35,77.68 A 12.26,12.26 0 0,0 67.49,54.79 L 45.60,42.16"
         android:strokeColor="#E2B144"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeWidth="2.64"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="miter" />
 
-    <!-- Matching circular Champagne Gold optical dot at upper-right curve -->
     <path
         android:fillColor="#E2B144"
-        android:pathData="M 70.40,30.00 A 3.0,3.0 0 1,0 70.40,36.00 A 3.0,3.0 0 1,0 70.40,30.00 Z" />
+        android:pathData="M 73.95,43.86 A 3.35,3.35 0 1,0 73.95,50.56 A 3.35,3.35 0 1,0 73.95,43.86 Z" />
 </vector>

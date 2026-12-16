@@ -119,6 +119,8 @@
     <string name="spot_video_saved">Spot Color video saved</string>
     <string name="spot_video_saving">Finalizing Spot Video…</string>
     <string name="editor_open_studo_camera">Open STU•D•O Camera</string>
+    <string name="editor_open_camera_cd">Open STU•D•O Camera</string>
+    <string name="camera_resume_edit">Resume Edit</string>
     <string name="editor_loading_external_photo">Opening image…</string>
     <string name="hdr_toggle_cd_on">HDR: On, tap to disable</string>
     <string name="hdr_toggle_cd_off">HDR: Off, tap to enable</string>

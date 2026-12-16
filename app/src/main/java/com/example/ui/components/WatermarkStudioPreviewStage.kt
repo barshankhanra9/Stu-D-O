@@ -152,12 +152,15 @@ internal fun computeFocalZoomTransform(
 internal fun StudioTopFloatingToolbar(
     visualTier: StudioVisualTier,
     isPostCaptureMode: Boolean,
+    isWatermarkEnabled: Boolean = true,
     canUndo: Boolean,
     isSaveEnabled: Boolean,
     onClose: () -> Unit,
+    onToggleWatermarkEnabled: ((Boolean) -> Unit)? = null,
     onUndo: () -> Unit,
     onSave: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitleOverride: String? = null
 ) {
     Row(
         modifier = modifier
@@ -217,7 +220,7 @@ internal fun StudioTopFloatingToolbar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isPostCaptureMode) "Post-Capture Edit" else "Frame & Brand Lab",
+                    text = subtitleOverride ?: if (isPostCaptureMode) "Post-Capture Edit" else "Frame & Brand Lab",
                     color = StuDOAmber,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
@@ -231,6 +234,19 @@ internal fun StudioTopFloatingToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (isPostCaptureMode && onToggleWatermarkEnabled != null) {
+                Switch(
+                    checked = isWatermarkEnabled,
+                    onCheckedChange = onToggleWatermarkEnabled,
+                    colors = LocalStudioSwitchColors.current
+                        ?: SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = StuDOFocusYellow
+                        ),
+                    modifier = Modifier.testTag("studio_post_capture_watermark_toggle")
+                )
+            }
+
             IconButton(
                 onClick = onUndo,
                 enabled = canUndo,
@@ -549,71 +565,25 @@ internal fun StudioPhotoPreviewStage(
             }
         }
 
-        // Compact floating utility bar under preview (post-capture toggle or gallery test/export pills)
-        Box(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .studioGlassPanel(
-                    visualTier = visualTier,
-                    shape = RoundedCornerShape(16.dp),
-                    cornerRadius = 16.dp,
-                    topColor = GlassObsidianTop.copy(alpha = 0.60f),
-                    bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
-                    borderWidth = 0.8.dp,
-                    coolHighlightAlpha = 0.22f,
-                    warmHighlightAlpha = 0.14f,
-                    specularSheenAlpha = 0.08f
-                )
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            if (isPostCaptureMode) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = postCaptureLabelOverride ?: "Clean Original Active (${postCaptureDimensionsText ?: ""})",
-                            color = StuDOWhite,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (isEnabled) {
-                                postCaptureSubtitleOverride ?: "Rendering cleanly from unwatermarked original"
-                            } else {
-                                "Watermark disabled — renders unwatermarked"
-                            },
-                            color = StuDOSilverMuted,
-                            fontSize = 9.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (isEnabled) "ON" else "OFF",
-                            color = if (isEnabled) StuDOFocusYellow else StuDOSilverMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Switch(
-                            checked = isEnabled,
-                            onCheckedChange = onToggleWatermarkEnabled,
-                            colors = LocalStudioSwitchColors.current
-                                ?: SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = StuDOFocusYellow),
-                            modifier = Modifier.testTag("studio_post_capture_watermark_toggle")
-                        )
-                    }
-                }
-            } else {
+        // Compact floating utility bar under preview (only in Frame & Brand Lab mode; post-capture renders Clean Original cleanly without an intermediate card)
+        if (!isPostCaptureMode) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .studioGlassPanel(
+                        visualTier = visualTier,
+                        shape = RoundedCornerShape(16.dp),
+                        cornerRadius = 16.dp,
+                        topColor = GlassObsidianTop.copy(alpha = 0.60f),
+                        bottomColor = GlassObsidianBottom.copy(alpha = 0.74f),
+                        borderWidth = 0.8.dp,
+                        coolHighlightAlpha = 0.22f,
+                        warmHighlightAlpha = 0.14f,
+                        specularSheenAlpha = 0.08f
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

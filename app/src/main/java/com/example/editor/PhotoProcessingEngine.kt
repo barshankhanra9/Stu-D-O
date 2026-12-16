@@ -120,12 +120,32 @@ object PhotoProcessingEngine {
             } catch (_: Exception) {}
 
             val matrix = matrixForExifOrientation(orientation)
-            if (!matrix.isIdentity) {
+            val upright = if (!matrix.isIdentity) {
                 val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
                 if (rotated != rawBitmap) rawBitmap.recycle()
                 rotated
             } else {
                 rawBitmap
+            }
+
+            val currentMax = max(upright.width, upright.height)
+            val scaled = if (currentMax > maxDimPx && maxDimPx > 0) {
+                val scale = maxDimPx.toFloat() / currentMax.toFloat()
+                val targetW = (upright.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (upright.height * scale).roundToInt().coerceAtLeast(1)
+                val resized = Bitmap.createScaledBitmap(upright, targetW, targetH, true)
+                if (resized !== upright) upright.recycle()
+                resized
+            } else {
+                upright
+            }
+
+            if (!scaled.isMutable || scaled.config != Bitmap.Config.ARGB_8888) {
+                val mutableCopy = scaled.copy(Bitmap.Config.ARGB_8888, true)
+                if (mutableCopy !== scaled) scaled.recycle()
+                mutableCopy
+            } else {
+                scaled
             }
         } catch (e: Exception) {
             android.util.Log.w("PhotoProcessingEngine", "Preview load failed (${e.javaClass.simpleName})")
@@ -1792,7 +1812,7 @@ object PhotoProcessingEngine {
     }
 
     /**
-     * Draws the crisp geometric parallel-rail "S + Dot" mark centered at ([cx], [cy]).
+     * Draws the exact geometric "S + Dot" mark centered at ([cx], [cy]).
      */
     private fun drawStudioEmblemMark(
         canvas: Canvas,
@@ -1802,9 +1822,9 @@ object PhotoProcessingEngine {
         colorArgb: Int,
         alphaInt: Int
     ) {
-        val s = diameter / 56f
-        val left = cx - diameter * 0.5f - (54f - 28f) * s
-        val top = cy - diameter * 0.5f - (54f - 28f) * s
+        val s = diameter / 52f
+        val left = cx - 31.6f * s
+        val top = cy - 32.0f * s
         fun mx(v: Float) = left + v * s
         fun my(v: Float) = top + v * s
 
@@ -1812,35 +1832,36 @@ object PhotoProcessingEngine {
             color = colorArgb
             alpha = alphaInt
             style = Paint.Style.STROKE
-            strokeWidth = (3.2f * s).coerceAtLeast(1.1f)
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (2.64f * s).coerceAtLeast(1.1f)
+            strokeCap = Paint.Cap.BUTT
+            strokeJoin = Paint.Join.MITER
+            strokeMiter = 4f
         }
-        val cxT = 52.2f
-        val cyT = 43.5f
-        val cxB = 52.2f
-        val cyB = 64.5f
-        val rOut = 14.2f
-        val rIn = 6.8f
+        val r = 12.26f
+        val upperHook = Path().apply {
+            moveTo(mx(51.72f), my(16.91f))
+            lineTo(mx(51.72f), my(8.32f))
+            lineTo(mx(23.75f), my(8.32f))
+            arcTo(RectF(mx(23.75f - r), my(8.32f), mx(23.75f + r), my(8.32f + 2f * r)), 270f, -150f)
+            lineTo(mx(39.50f), my(43.84f))
+        }
+        canvas.drawPath(upperHook, strokePaint)
 
-        val rail1 = Path().apply {
-            addArc(RectF(mx(cxT - rOut), my(cyT - rOut), mx(cxT + rOut), my(cyT + rOut)), 312f, -222f)
-            arcTo(RectF(mx(cxB - rIn), my(cyB - rIn), mx(cxB + rIn), my(cyB + rIn)), 270f, 222f)
+        val lowerHook = Path().apply {
+            moveTo(mx(11.48f), my(47.09f))
+            lineTo(mx(11.48f), my(55.68f))
+            lineTo(mx(39.45f), my(55.68f))
+            arcTo(RectF(mx(39.45f - r), my(55.68f - 2f * r), mx(39.45f + r), my(55.68f)), 90f, -150f)
+            lineTo(mx(23.70f), my(20.16f))
         }
-        canvas.drawPath(rail1, strokePaint)
-
-        val rail2 = Path().apply {
-            addArc(RectF(mx(cxT - rIn), my(cyT - rIn), mx(cxT + rIn), my(cyT + rIn)), 312f, -222f)
-            arcTo(RectF(mx(cxB - rOut), my(cyB - rOut), mx(cxB + rOut), my(cyB + rOut)), 270f, 222f)
-        }
-        canvas.drawPath(rail2, strokePaint)
+        canvas.drawPath(lowerHook, strokePaint)
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colorArgb
             alpha = alphaInt
             style = Paint.Style.FILL
         }
-        canvas.drawCircle(mx(70.4f), my(33.0f), (3.0f * s).coerceAtLeast(0.9f), dotPaint)
+        canvas.drawCircle(mx(52.05f), my(25.21f), (3.35f * s).coerceAtLeast(0.9f), dotPaint)
     }
 
     suspend fun renderEditedBitmapToTempFile(

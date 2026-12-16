@@ -57,9 +57,9 @@ enum class AdjustmentCategory(val title: String) {
  */
 enum class ToneCurveChannel(val label: String, val accentColor: Color) {
     RGB("RGB", Color(0xFFE2B144)),
-    RED("R", Color(0xFFFF5252)),
-    GREEN("G", Color(0xFF4CAF50)),
-    BLUE("B", Color(0xFF448AFF))
+    RED("R", Color(0xFFFF4D4D)),
+    GREEN("G", Color(0xFF34C759)),
+    BLUE("B", Color(0xFF3B82F6))
 }
 
 @Immutable

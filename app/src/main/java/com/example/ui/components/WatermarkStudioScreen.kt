@@ -815,13 +815,15 @@ fun WatermarkStudioScreen(
                 }
             }
 
-            // 3. TOP FLOATING TOOLBAR (Close, Undo, Save — no redundant sliders icon)
+            // 3. TOP FLOATING TOOLBAR (Close, Optional Watermark Toggle, Undo, Save)
             StudioTopFloatingToolbar(
                 visualTier = visualTier,
                 isPostCaptureMode = isPhotoSessionMode,
+                isWatermarkEnabled = currentConfig.isEnabled,
                 canUndo = stateHolder.canUndo,
                 isSaveEnabled = !isPostCaptureSaving && (!isPhotoSessionMode || loadedPhotoBitmap != null),
                 onClose = onDismiss,
+                onToggleWatermarkEnabled = { stateHolder.setWatermarkEnabled(it) },
                 onUndo = { stateHolder.undo() },
                 onSave = {
                     val activeSnapshot = stateHolder.activeConfig
@@ -834,7 +836,12 @@ fun WatermarkStudioScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                subtitleOverride = if (isEditorSessionMode) {
+                    val dims = editorWatermarkTarget?.let { "${it.width}×${it.height}" }.orEmpty()
+                    val prefix = if (editorWatermarkTarget?.isImportedPhoto == true) "Imported Photo" else "Edited Photo"
+                    "$prefix ($dims)"
+                } else null
             )
         }
 

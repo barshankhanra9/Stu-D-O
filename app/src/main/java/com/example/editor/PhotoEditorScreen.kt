@@ -11,8 +11,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,7 +44,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,17 +75,13 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.ui.components.adaptiveLiquidGlassPanel
 import com.example.ui.components.liquidGlassChipSurface
 import com.example.ui.components.rememberLiquidGlassVisualTier
 import com.example.ui.theme.ChampagneGold
-import com.example.ui.theme.GlassObsidianBottom
-import com.example.ui.theme.GlassObsidianTop
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOFocusYellow
@@ -134,6 +129,14 @@ fun PhotoEditorScreen(
     isSaveLocationEnabled: Boolean = true,
     isExternalSession: Boolean = false,
     onSwitchToCamera: (() -> Unit)? = null,
+    initialDraft: PhotoEditorDraft? = null,
+    onOpenCameraFromEditor: ((
+        snapshot: PhotoEditSnapshot,
+        activeTab: EditorTab,
+        selectedTuneCategory: AdjustmentCategory,
+        selectedCurveChannel: ToneCurveChannel,
+        previewBitmap: Bitmap?
+    ) -> Unit)? = null,
     pendingWatermarkResult: com.example.model.PendingEditorWatermarkResult? = null,
     onConsumeWatermarkResult: (Long) -> Unit = {},
     modifier: Modifier = Modifier
@@ -142,7 +145,8 @@ fun PhotoEditorScreen(
     val scope = rememberCoroutineScope()
     val visualTier = rememberLiquidGlassVisualTier()
 
-    // Image & metadata state
+    // Image & synchronous <=1080px 60fps proxy pipeline state
+    val proxyPipeline = remember { PhotoEditorProxyPipeline() }
     var baseLoadedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var orientedBaseBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var processedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -160,18 +164,33 @@ fun PhotoEditorScreen(
     var richMetadata by remember { mutableStateOf<com.example.util.RichPhotoMetadata?>(null) }
     var isLoadingDetails by remember { mutableStateOf(false) }
 
-    // Non-destructive state + Undo/Redo stacks
-    val undoStack = remember { mutableStateListOf<PhotoEditSnapshot>() }
-    val redoStack = remember { mutableStateListOf<PhotoEditSnapshot>() }
-    var currentSnapshot by remember { mutableStateOf(PhotoEditSnapshot()) }
+    // Non-destructive state + Undo/Redo stacks (hydrated cleanly if resuming a paused draft)
+    val undoStack = remember(sourceUri, initialDraft) {
+        mutableStateListOf<PhotoEditSnapshot>().apply {
+            val snap = initialDraft?.snapshot
+            if (snap != null && snap != PhotoEditSnapshot()) {
+                add(PhotoEditSnapshot())
+            }
+        }
+    }
+    val redoStack = remember(sourceUri, initialDraft) { mutableStateListOf<PhotoEditSnapshot>() }
+    var currentSnapshot by remember(sourceUri, initialDraft) {
+        mutableStateOf(initialDraft?.snapshot ?: PhotoEditSnapshot())
+    }
     var pendingBaselineSnapshot by remember { mutableStateOf<PhotoEditSnapshot?>(null) }
 
     // UI Navigation & Panel State
-    var activeTab by remember { mutableStateOf(EditorTab.ADJUST) }
+    var activeTab by remember(sourceUri, initialDraft) {
+        mutableStateOf(initialDraft?.activeTab ?: EditorTab.ADJUST)
+    }
     var panelDetent by remember { mutableStateOf(EditorPanelDetent.PARTIAL) }
     var selectedAdjustTool by remember { mutableStateOf(AdjustmentTool.EXPOSURE) }
-    var selectedTuneCategory by remember { mutableStateOf(AdjustmentCategory.ALL) }
-    var selectedCurveChannel by remember { mutableStateOf(ToneCurveChannel.RGB) }
+    var selectedTuneCategory by remember(sourceUri, initialDraft) {
+        mutableStateOf(initialDraft?.selectedTuneCategory ?: AdjustmentCategory.ALL)
+    }
+    var selectedCurveChannel by remember(sourceUri, initialDraft) {
+        mutableStateOf(initialDraft?.selectedCurveChannel ?: ToneCurveChannel.RGB)
+    }
     var curveHistogramBins by remember { mutableStateOf<List<Float>>(emptyList()) }
     var isComparingOriginal by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -189,12 +208,29 @@ fun PhotoEditorScreen(
     var drawOpacity by remember { mutableFloatStateOf(1.0f) }
     var isDrawEraser by remember { mutableStateOf(false) }
 
+    fun renderProxySync(
+        snapshot: PhotoEditSnapshot = currentSnapshot,
+        oriented: Bitmap? = orientedBaseBitmap
+    ) {
+        if (oriented == null || oriented.isRecycled) {
+            processedPreviewBitmap = null
+            return
+        }
+        processedPreviewBitmap = proxyPipeline.renderSynchronous(
+            source = oriented,
+            adjustments = snapshot.adjustments,
+            filter = snapshot.filter,
+            filterIntensity = snapshot.filterIntensity
+        )
+    }
+
     fun pushSnapshot(newSnapshot: PhotoEditSnapshot) {
         if (newSnapshot != currentSnapshot) {
             undoStack.add(currentSnapshot)
             redoStack.clear()
             currentSnapshot = newSnapshot
             pendingBaselineSnapshot = null
+            renderProxySync(newSnapshot)
         }
     }
 
@@ -219,6 +255,7 @@ fun PhotoEditorScreen(
             val prev = undoStack.removeAt(undoStack.lastIndex)
             redoStack.add(currentSnapshot)
             currentSnapshot = prev
+            renderProxySync(prev)
         }
     }
 
@@ -228,6 +265,7 @@ fun PhotoEditorScreen(
             val next = redoStack.removeAt(redoStack.lastIndex)
             undoStack.add(currentSnapshot)
             currentSnapshot = next
+            renderProxySync(next)
         }
     }
 
@@ -255,12 +293,12 @@ fun PhotoEditorScreen(
         onConsumeWatermarkResult(result.eventId)
     }
 
-    // 1. Decode upright preview bitmap + authentic EXIF + filter thumbnails
+    // 1. Decode upright screen-sized proxy bitmap (<= 1080px longest edge) + EXIF + filter thumbnails
     LaunchedEffect(sourceUri, isImportedPhoto) {
         isLoadingPreview = true
         loadErrorMessage = null
         richMetadata = null
-        val loaded = PhotoProcessingEngine.loadPreviewBitmap(context, sourceUri, maxDimPx = 1280)
+        val loaded = PhotoProcessingEngine.loadPreviewBitmap(context, sourceUri, maxDimPx = 1080)
         if (loaded == null || loaded.isRecycled) {
             baseLoadedBitmap = null
             photoMetadata = null
@@ -311,7 +349,7 @@ fun PhotoEditorScreen(
         filterThumbnails.putAll(thumbs)
     }
 
-    // 2. Oriented & cropped base bitmap (cached across tone/filter/overlay changes)
+    // 2. Oriented & cropped base bitmap + immediate synchronous proxy pipeline binding
     val applyCropInPreview = activeTab != EditorTab.CROP
     LaunchedEffect(baseLoadedBitmap, currentSnapshot.crop, applyCropInPreview) {
         val src = baseLoadedBitmap ?: return@LaunchedEffect
@@ -325,7 +363,9 @@ fun PhotoEditorScreen(
         }
         val old = orientedBaseBitmap
         orientedBaseBitmap = oriented
-        if (old != null && old !== src && old !== oriented && old !== processedPreviewBitmap && !old.isRecycled) {
+        proxyPipeline.bindSource(oriented)
+        renderProxySync(currentSnapshot, oriented)
+        if (old != null && old !== src && old !== oriented && !old.isRecycled) {
             old.recycle()
         }
     }
@@ -338,45 +378,6 @@ fun PhotoEditorScreen(
             }
         } else {
             emptyList()
-        }
-    }
-
-    // 3. Unified non-destructive Tone + Color + Detail + Filter + Intensity processing
-    LaunchedEffect(
-        orientedBaseBitmap,
-        currentSnapshot.adjustments,
-        currentSnapshot.filter,
-        currentSnapshot.filterIntensity
-    ) {
-        val oriented = orientedBaseBitmap ?: return@LaunchedEffect
-        val hasGrading = !currentSnapshot.adjustments.isDefault() ||
-            (currentSnapshot.filter != PhotoFilterType.ORIGINAL && currentSnapshot.filterIntensity > 0.005f)
-
-        if (!hasGrading) {
-            val old = processedPreviewBitmap
-            processedPreviewBitmap = null
-            if (old != null && old !== oriented && !old.isRecycled) old.recycle()
-            return@LaunchedEffect
-        }
-
-        // Brief coalesce on rapid slider sweeps so latest-wins stays smooth at 60fps
-        delay(12L)
-        ensureActive()
-
-        val rendered = withContext(Dispatchers.Default) {
-            PhotoProcessingEngine.processEditedBitmap(
-                source = oriented,
-                adjustments = currentSnapshot.adjustments,
-                filter = currentSnapshot.filter,
-                filterIntensity = currentSnapshot.filterIntensity,
-                recycleSource = false
-            )
-        }
-        ensureActive()
-        val old = processedPreviewBitmap
-        processedPreviewBitmap = rendered
-        if (old != null && old !== oriented && old !== rendered && !old.isRecycled) {
-            old.recycle()
         }
     }
 
@@ -428,7 +429,8 @@ fun PhotoEditorScreen(
             filterThumbnails.values.forEach { if (!it.isRecycled) it.recycle() }
             filterThumbnails.clear()
             watermarkedPreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
-            processedPreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+            processedPreviewBitmap = null
+            proxyPipeline.release()
             orientedBaseBitmap?.let { if (!it.isRecycled) it.recycle() }
             baseLoadedBitmap?.let { if (!it.isRecycled) it.recycle() }
         }
@@ -475,8 +477,7 @@ fun PhotoEditorScreen(
         val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val isCompactHeight = maxHeight < 460.dp
 
-        val hasExternalSwitchPill = isExternalSession && onSwitchToCamera != null
-        val topToolbarClearance = safeTopPadding + if (hasExternalSwitchPill) 114.dp else 68.dp
+        val topToolbarClearance = safeTopPadding + 68.dp
         val availableBodyHeight = (maxHeight - topToolbarClearance - 88.dp).coerceAtLeast(120.dp)
 
         // Bottom sheet detents: COLLAPSED (handle + 6 nav tabs), PARTIAL (split workspace), EXPANDED (tall editor)
@@ -527,12 +528,14 @@ fun PhotoEditorScreen(
         Layout(
             modifier = Modifier.fillMaxSize(),
             content = {
-                // SLOT 0: Interactive Photo Preview Canvas
-                Box(
+                // SLOT 0: Interactive Photo Preview Canvas + Centered 1:1 Transparent Tone Curve Overlay
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) {
+                    val squareSide = minOf(maxWidth - 28.dp, maxHeight - 20.dp).coerceIn(190.dp, 340.dp)
+
                     PhotoEditorPreviewStage(
                         displayBitmap = activeDisplayBitmap,
                         isLoadingPreview = previewLoading,
@@ -622,7 +625,7 @@ fun PhotoEditorScreen(
                         }
                     )
 
-                    // Lightroom-style Floating Frosted Liquid Glass Tone Curve Overlay
+                    // Centered Lightroom-style 1:1 Square Ultra-Transparent Tone Curve Overlay
                     val showFloatingCurveOverlay = activeTab == EditorTab.ADJUST &&
                         selectedTuneCategory == AdjustmentCategory.CURVES &&
                         !isComparingOriginal &&
@@ -631,12 +634,11 @@ fun PhotoEditorScreen(
 
                     AnimatedVisibility(
                         visible = showFloatingCurveOverlay,
-                        enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 4 },
-                        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 4 },
+                        enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.94f),
+                        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.94f),
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .widthIn(max = 520.dp)
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .align(Alignment.Center)
+                            .size(squareSide)
                     ) {
                         FloatingToneCurveOverlay(
                             toneCurve = currentSnapshot.adjustments.toneCurve,
@@ -644,17 +646,18 @@ fun PhotoEditorScreen(
                             histogramBins = curveHistogramBins,
                             onSelectChannel = { selectedCurveChannel = it },
                             onUpdateCurve = { nextCurve, commitHistory ->
+                                val nextSnap = currentSnapshot.copy(
+                                    adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
+                                )
                                 if (commitHistory) {
                                     if (pendingBaselineSnapshot == null) beginContinuousEdit()
-                                    currentSnapshot = currentSnapshot.copy(
-                                        adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
-                                    )
+                                    currentSnapshot = nextSnap
+                                    renderProxySync(nextSnap)
                                     commitContinuousEdit()
                                 } else {
                                     beginContinuousEdit()
-                                    currentSnapshot = currentSnapshot.copy(
-                                        adjustments = currentSnapshot.adjustments.copy(toneCurve = nextCurve)
-                                    )
+                                    currentSnapshot = nextSnap
+                                    renderProxySync(nextSnap)
                                 }
                             },
                             onResetCurve = { channel ->
@@ -872,7 +875,9 @@ fun PhotoEditorScreen(
                                         onSelectTool = { selectedAdjustTool = it },
                                         onPreviewAdjustments = { updated ->
                                             beginContinuousEdit()
-                                            currentSnapshot = currentSnapshot.copy(adjustments = updated)
+                                            val nextSnap = currentSnapshot.copy(adjustments = updated)
+                                            currentSnapshot = nextSnap
+                                            renderProxySync(nextSnap)
                                         },
                                         onCommitAdjustments = {
                                             commitContinuousEdit()
@@ -967,7 +972,9 @@ fun PhotoEditorScreen(
                                         },
                                         onIntensityChanged = { v ->
                                             beginContinuousEdit()
-                                            currentSnapshot = currentSnapshot.copy(filterIntensity = v)
+                                            val nextSnap = currentSnapshot.copy(filterIntensity = v)
+                                            currentSnapshot = nextSnap
+                                            renderProxySync(nextSnap)
                                         },
                                         onIntensityCommitted = {
                                             commitContinuousEdit()
@@ -1136,14 +1143,28 @@ fun PhotoEditorScreen(
             }
         }
 
-        // SLOT 2: Floating Top Toolbar (+ optional Open STU•D•O Camera pill when launched externally)
-        Column(
+        // SLOT 2: Unified Floating Top Toolbar ([✕] [📷] Undo Redo ... Compare Reset [✓ Save])
+        val unifiedOpenCameraAction: (() -> Unit)? = if (onOpenCameraFromEditor != null) {
+            {
+                if (pendingBaselineSnapshot != null) commitContinuousEdit()
+                onOpenCameraFromEditor(
+                    currentSnapshot,
+                    activeTab,
+                    selectedTuneCategory,
+                    selectedCurveChannel,
+                    activeDisplayBitmap
+                )
+            }
+        } else {
+            onSwitchToCamera
+        }
+
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
             PhotoEditorTopToolbar(
                 visualTier = visualTier,
@@ -1159,6 +1180,7 @@ fun PhotoEditorScreen(
                         onDismiss()
                     }
                 },
+                onOpenCamera = unifiedOpenCameraAction,
                 onUndo = { performUndo() },
                 onRedo = { performRedo() },
                 onComparePress = { isComparingOriginal = true },
@@ -1186,42 +1208,6 @@ fun PhotoEditorScreen(
                     }
                 }
             )
-
-            val switchToCameraAction = onSwitchToCamera
-            if (isExternalSession && switchToCameraAction != null) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .liquidGlassChipSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            cornerRadius = 18.dp,
-                            isActive = false
-                        )
-                        .clickable { switchToCameraAction() }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                        .testTag("editor_open_camera_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhotoCamera,
-                            contentDescription = null,
-                            tint = StuDOFocusYellow,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.editor_open_studo_camera),
-                            color = StuDOWhite,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.2.sp
-                        )
-                    }
-                }
-            }
         }
 
         // Discard Changes Confirmation Dialog

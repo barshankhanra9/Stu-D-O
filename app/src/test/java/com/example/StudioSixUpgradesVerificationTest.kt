@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
@@ -22,8 +23,13 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.RecycleBinManager
+import com.example.editor.AdjustmentCategory
 import com.example.editor.AdjustmentTool
+import com.example.editor.EditorDraftManager
+import com.example.editor.EditorTab
 import com.example.editor.PhotoAdjustmentState
+import com.example.editor.PhotoEditSnapshot
+import com.example.editor.PhotoEditorProxyPipeline
 import com.example.editor.PhotoEditorScreen
 import com.example.editor.PhotoFilterType
 import com.example.editor.PhotoProcessingEngine
@@ -34,13 +40,16 @@ import com.example.editor.ToneCurvePoint
 import com.example.editor.ToneCurveState
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
+import com.example.model.PostCaptureWatermarkTarget
 import com.example.model.VolumeKeyAction
 import com.example.model.WatermarkConfig
 import com.example.model.WatermarkStyle
+import com.example.ui.ResumeEditFloatingPill
 import com.example.ui.components.CameraSettingsDialog
 import com.example.ui.components.RecycleBinDialog
 import com.example.ui.components.SettingsInfoTopic
 import com.example.ui.components.StuDOLogo
+import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.theme.StuDOTheme
 import com.example.util.RealCameraMetadata
 import com.example.util.WatermarkPainter
@@ -50,6 +59,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,6 +70,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
+import kotlin.math.max
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w412dp-h915dp-xhdpi")
@@ -413,5 +426,212 @@ class StudioSixUpgradesVerificationTest {
         vm.setVolumeKeyAction(VolumeKeyAction.SYSTEM)
         assertFalse(vm.handleVolumeKey(isVolumeUp = false, mediaCaptureManager = vm.mediaCaptureManager, isRepeat = false))
         assertFalse(vm.handleVolumeKeyUp(isVolumeUp = false))
+    }
+
+    @Test
+    fun proxy_preview_pipeline_scales_strictly_to_1080px_and_renders_synchronously(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val hiResFile = File(app.cacheDir, "proxy_hires_${System.nanoTime()}.jpg")
+        val hiRes = createTestBitmap(2400, 3200, 110, 120, 130)
+        FileOutputStream(hiResFile).use { hiRes.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        hiRes.recycle()
+
+        val proxy = PhotoProcessingEngine.loadPreviewBitmap(app, Uri.fromFile(hiResFile), maxDimPx = 1080)
+        assertNotNull(proxy)
+        assertTrue(max(proxy!!.width, proxy.height) <= 1080)
+        assertEquals(810, proxy.width)
+        assertEquals(1080, proxy.height)
+
+        val pipeline = PhotoEditorProxyPipeline()
+        pipeline.bindSource(proxy)
+
+        val frame1 = pipeline.renderSynchronous(
+            source = proxy,
+            adjustments = PhotoAdjustmentState(exposure = 1.25f),
+            filter = PhotoFilterType.ORIGINAL,
+            filterIntensity = 1.0f
+        )
+        assertNotNull(frame1)
+        assertTrue(avgLuminance(frame1!!) > avgLuminance(proxy))
+
+        val frame2 = pipeline.renderSynchronous(
+            source = proxy,
+            adjustments = PhotoAdjustmentState(
+                exposure = 1.25f,
+                toneCurve = ToneCurveState(
+                    rgbPoints = listOf(ToneCurvePoint(0f, 0f), ToneCurvePoint(0.5f, 0.28f), ToneCurvePoint(1f, 1f))
+                )
+            ),
+            filter = PhotoFilterType.ORIGINAL,
+            filterIntensity = 1.0f
+        )
+        assertNotNull(frame2)
+        assertNotSame("Ping-pong buffers must alternate synchronously", frame1, frame2)
+        assertTrue(avgLuminance(frame2!!) < avgLuminance(frame1))
+
+        pipeline.release()
+        proxy.recycle()
+        hiResFile.delete()
+    }
+
+    @Test
+    fun tone_curve_overlay_uses_1_to_1_square_color_coded_channels_and_inner_labels() {
+        assertEquals(0xFFE2B144.toInt(), ToneCurveChannel.RGB.accentColor.toArgb())
+        assertEquals(0xFFFF4D4D.toInt(), ToneCurveChannel.RED.accentColor.toArgb())
+        assertEquals(0xFF34C759.toInt(), ToneCurveChannel.GREEN.accentColor.toArgb())
+        assertEquals(0xFF3B82F6.toInt(), ToneCurveChannel.BLUE.accentColor.toArgb())
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tempFile = File(app.cacheDir, "editor_square_curve_${System.nanoTime()}.jpg")
+        val bmp = createTestBitmap(160, 120, 95, 115, 145)
+        FileOutputStream(tempFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        bmp.recycle()
+
+        composeRule.setContent {
+            StuDOTheme {
+                PhotoEditorScreen(
+                    sourceUri = Uri.fromFile(tempFile),
+                    onSaveSuccess = {},
+                    onDismiss = {},
+                    onOpenCameraFromEditor = { _, _, _, _, _ -> }
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("FINE-TUNE OVERVIEW (ALL)").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Top-bar Camera button visible even for internal sessions, no floating pill
+        composeRule.onNodeWithTag("editor_open_camera_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Open STU•D•O Camera").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("tune_category_curves").performClick()
+        composeRule.waitForIdle()
+
+        val bounds = composeRule.onNodeWithTag("tone_curve_overlay").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Tone Curve overlay must be 1:1 square, was ${bounds.width}x${bounds.height}",
+            abs(bounds.width - bounds.height) < 3f
+        )
+        composeRule.onNodeWithTag("tone_curve_grid_labels").assertIsDisplayed()
+        composeRule.onNodeWithText("Midtones").assertIsDisplayed()
+
+        tempFile.delete()
+    }
+
+    @Test
+    fun pause_and_resume_editor_draft_lifecycle_auto_deletes_on_discard_save_and_cold_launch() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        EditorDraftManager.clearDraftFilesOnExit(app)
+        val photoFile = File(app.cacheDir, "draft_photo_${System.nanoTime()}.jpg")
+        val bmp = createTestBitmap(120, 120, 100, 120, 140)
+        FileOutputStream(photoFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        bmp.recycle()
+        val photoUri = Uri.fromFile(photoFile)
+
+        val savedState = androidx.lifecycle.SavedStateHandle()
+        val vm = CameraViewModel(app, savedState)
+        vm.openPhotoEditor(photoUri, isImported = false)
+
+        val editedSnapshot = PhotoEditSnapshot(
+            adjustments = PhotoAdjustmentState(
+                exposure = 1.65f,
+                highlights = -0.35f,
+                toneCurve = ToneCurveState(
+                    redPoints = listOf(ToneCurvePoint(0f, 0f), ToneCurvePoint(0.5f, 0.72f), ToneCurvePoint(1f, 1f))
+                )
+            ),
+            filter = PhotoFilterType.PORTRA_400,
+            filterIntensity = 0.8f
+        )
+
+        vm.pausePhotoEditorToCamera(
+            snapshot = editedSnapshot,
+            activeTab = EditorTab.ADJUST,
+            selectedTuneCategory = AdjustmentCategory.CURVES,
+            selectedCurveChannel = ToneCurveChannel.RED,
+            previewBitmap = null
+        )
+
+        val draftFile = EditorDraftManager.draftFile(app)
+        assertTrue("Paused edit must write editor_draft.json", draftFile.exists())
+        assertTrue(savedState.contains(EditorDraftManager.SAVED_STATE_DRAFT_KEY))
+        assertNotNull(vm.uiState.value.activeEditorDraft)
+        assertFalse(vm.uiState.value.isPhotoEditorOpen)
+
+        // Recreated ViewModel with same SavedStateHandle restores draft cleanly
+        val recreatedVm = CameraViewModel(app, savedState)
+        val restoredDraft = recreatedVm.uiState.value.activeEditorDraft
+        assertNotNull(restoredDraft)
+        assertEquals(1.65f, restoredDraft!!.snapshot.adjustments.exposure, 0.001f)
+        assertEquals(ToneCurveChannel.RED, restoredDraft.selectedCurveChannel)
+        assertEquals(AdjustmentCategory.CURVES, restoredDraft.selectedTuneCategory)
+
+        // Resume Draft Pill composes in Camera viewfinder UI
+        var resumedClicked = false
+        composeRule.setContent {
+            StuDOTheme {
+                ResumeEditFloatingPill(draft = restoredDraft, onResume = { resumedClicked = true })
+            }
+        }
+        composeRule.onNodeWithTag("camera_resume_edit_pill").assertIsDisplayed().performClick()
+        assertTrue(resumedClicked)
+
+        // Resuming opens Photo Editor with matching draft; discarding via closePhotoEditor() immediately wipes draft
+        recreatedVm.resumeEditorDraft()
+        assertTrue(recreatedVm.uiState.value.isPhotoEditorOpen)
+        recreatedVm.closePhotoEditor()
+        assertNull(recreatedVm.uiState.value.activeEditorDraft)
+        assertFalse("Discard must immediately delete editor_draft.json", draftFile.exists())
+        assertFalse(savedState.contains(EditorDraftManager.SAVED_STATE_DRAFT_KEY))
+
+        // Pause again then verify exit/cold-launch wipe deletes file
+        recreatedVm.openPhotoEditor(photoUri)
+        recreatedVm.pausePhotoEditorToCamera(editedSnapshot, EditorTab.ADJUST, AdjustmentCategory.LIGHT, ToneCurveChannel.RGB)
+        assertTrue(draftFile.exists())
+        EditorDraftManager.clearDraftFilesOnExit(app)
+        assertFalse("Cold-launch / exit cleanup must remove editor_draft.json", draftFile.exists())
+
+        photoFile.delete()
+    }
+
+    @Test
+    fun watermark_studio_post_capture_removes_clean_original_card_between_preview_and_sheet() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cleanOrig = File(app.cacheDir, "wm_clean_layout_${System.nanoTime()}.jpg")
+        val bmp = createTestBitmap(160, 120, 80, 90, 110)
+        FileOutputStream(cleanOrig).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        bmp.recycle()
+
+        val target = PostCaptureWatermarkTarget(
+            galleryUri = Uri.fromFile(cleanOrig),
+            originalId = "orig_layout_check",
+            originalFilePath = cleanOrig.absolutePath,
+            width = 4080,
+            height = 3072,
+            associatedConfig = WatermarkConfig(isEnabled = true, style = WatermarkStyle.LEICA_FRAME)
+        )
+
+        composeRule.setContent {
+            StuDOTheme {
+                WatermarkStudioScreen(
+                    initialConfig = WatermarkConfig(isEnabled = true),
+                    savedPresets = emptyList(),
+                    onSaveConfig = {},
+                    onSavePreset = { _, _ -> },
+                    onDeletePreset = {},
+                    onDismiss = {},
+                    postCaptureTarget = target
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clean Original Active (4080×3072)").assertDoesNotExist()
+        composeRule.onNodeWithText("Clean Original Active").assertDoesNotExist()
+        composeRule.onNodeWithTag("studio_post_capture_watermark_toggle").assertIsDisplayed()
+
+        cleanOrig.delete()
     }
 }

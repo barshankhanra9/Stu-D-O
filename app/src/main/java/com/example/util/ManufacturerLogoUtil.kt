@@ -289,30 +289,64 @@ object ManufacturerLogoUtil {
     }
 
     /**
-     * Generic StuDO Optical Camera Lens Emblem for other devices.
+     * Exact STU•D•O "S + Dot" architectural mark on obsidian badge for non-OEM fallback logos.
      */
     private fun drawGenericCameraLogo(canvas: Canvas, size: Int) {
         val cx = size / 2f
         val cy = size / 2f
-        val r = size * 0.44f
+        val radius = size * 0.46f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0B0B0E")
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(cx, cy, radius, bgPaint)
 
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFD54F")
+            color = Color.parseColor("#E2B144")
+            alpha = 180
             style = Paint.Style.STROKE
-            strokeWidth = size * 0.08f
+            strokeWidth = (size * 0.03f).coerceAtLeast(1f)
         }
-        canvas.drawCircle(cx, cy, r * 0.85f, ringPaint)
+        canvas.drawCircle(cx, cy, radius - ringPaint.strokeWidth * 0.5f, ringPaint)
 
-        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#00E5FF")
-            style = Paint.Style.FILL
+        // Map 64dp S+Dot mark viewport cleanly inside the circular emblem
+        val s = size / 72f
+        val off = size * 0.5f - 32f * s
+        fun mx(v: Float) = off + v * s
+        fun my(v: Float) = off + v * s
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2B144")
+            style = Paint.Style.STROKE
+            strokeWidth = (2.64f * s).coerceAtLeast(1.2f)
+            strokeCap = Paint.Cap.BUTT
+            strokeJoin = Paint.Join.MITER
+            strokeMiter = 4f
         }
-        canvas.drawCircle(cx, cy, r * 0.5f, corePaint)
+        val r = 12.26f
+        val upperHook = Path().apply {
+            moveTo(mx(51.72f), my(16.91f))
+            lineTo(mx(51.72f), my(8.32f))
+            lineTo(mx(23.75f), my(8.32f))
+            arcTo(RectF(mx(23.75f - r), my(8.32f), mx(23.75f + r), my(8.32f + 2f * r)), 270f, -150f)
+            lineTo(mx(39.50f), my(43.84f))
+        }
+        canvas.drawPath(upperHook, strokePaint)
+
+        val lowerHook = Path().apply {
+            moveTo(mx(11.48f), my(47.09f))
+            lineTo(mx(11.48f), my(55.68f))
+            lineTo(mx(39.45f), my(55.68f))
+            arcTo(RectF(mx(39.45f - r), my(55.68f - 2f * r), mx(39.45f + r), my(55.68f)), 90f, -150f)
+            lineTo(mx(23.70f), my(20.16f))
+        }
+        canvas.drawPath(lowerHook, strokePaint)
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.parseColor("#E2B144")
             style = Paint.Style.FILL
         }
-        canvas.drawCircle(cx, cy, r * 0.2f, dotPaint)
+        canvas.drawCircle(mx(52.05f), my(25.21f), (3.35f * s).coerceAtLeast(1f), dotPaint)
     }
 }

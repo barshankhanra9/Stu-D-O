@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,20 +23,29 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -51,12 +62,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -498,6 +511,13 @@ fun CameraScreen(
     ) {
         if (uiState.isExternalEditorLaunch) {
             if (uiState.editingPhotoUri != null) {
+                val matchedDraft = uiState.activeEditorDraft?.takeIf { draft ->
+                    try {
+                        Uri.parse(draft.imageUriString) == uiState.editingPhotoUri
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
                 com.example.editor.PhotoEditorScreen(
                     sourceUri = uiState.editingPhotoUri!!,
                     onSaveSuccess = { savedCopyUri ->
@@ -511,6 +531,10 @@ fun CameraScreen(
                     isSaveLocationEnabled = uiState.isSaveLocationEnabled,
                     isExternalSession = true,
                     onSwitchToCamera = { viewModel.switchFromExternalEditorToCamera() },
+                    initialDraft = matchedDraft,
+                    onOpenCameraFromEditor = { snapshot, tab, category, channel, previewBitmap ->
+                        viewModel.pausePhotoEditorToCamera(snapshot, tab, category, channel, previewBitmap)
+                    },
                     pendingWatermarkResult = uiState.pendingEditorWatermarkResult,
                     onConsumeWatermarkResult = { eventId ->
                         viewModel.consumePendingEditorWatermarkResult(eventId)
@@ -1114,6 +1138,42 @@ fun CameraScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
 
+                // Floating Liquid Glass "Resume Edit" Draft Pill while an unfinished paused edit exists
+                val activeDraft = uiState.activeEditorDraft
+                val showResumeDraftPill = activeDraft != null &&
+                    !isFullScreenModalOpen &&
+                    !uiState.isMoreDrawerExpanded &&
+                    !uiState.isRecordingVideo &&
+                    uiState.countdownSecondsLeft == null
+                val placeResumeTop = uiState.cameraMode == CameraMode.PORTRAIT ||
+                    uiState.cameraMode == CameraMode.PRO ||
+                    uiState.cameraMode == CameraMode.TIMELAPSE ||
+                    uiState.isDualCaptureMode ||
+                    uiState.isSpotColorMode
+                AnimatedVisibility(
+                    visible = showResumeDraftPill,
+                    enter = fadeIn(tween(170)) + slideInVertically(tween(180)) { if (placeResumeTop) -it / 2 else it / 2 },
+                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { if (placeResumeTop) -it / 2 else it / 2 },
+                    modifier = if (placeResumeTop) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 64.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 190.dp)
+                    }
+                ) {
+                    if (activeDraft != null) {
+                        ResumeEditFloatingPill(
+                            draft = activeDraft,
+                            onResume = { viewModel.resumeEditorDraft() }
+                        )
+                    }
+                }
+
                 // Self-Timer Animated Countdown Overlay
                 if (uiState.countdownSecondsLeft != null) {
                     CountdownTimerOverlay(
@@ -1189,6 +1249,13 @@ fun CameraScreen(
 
             // Professional Photo Studio Editor
             if (uiState.isPhotoEditorOpen && uiState.editingPhotoUri != null) {
+                val matchedDraft = uiState.activeEditorDraft?.takeIf { draft ->
+                    try {
+                        Uri.parse(draft.imageUriString) == uiState.editingPhotoUri
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
                 com.example.editor.PhotoEditorScreen(
                     sourceUri = uiState.editingPhotoUri!!,
                     onSaveSuccess = { savedCopyUri ->
@@ -1200,6 +1267,10 @@ fun CameraScreen(
                     },
                     isImportedPhoto = uiState.isEditingPhotoImported,
                     isSaveLocationEnabled = uiState.isSaveLocationEnabled,
+                    initialDraft = matchedDraft,
+                    onOpenCameraFromEditor = { snapshot, tab, category, channel, previewBitmap ->
+                        viewModel.pausePhotoEditorToCamera(snapshot, tab, category, channel, previewBitmap)
+                    },
                     pendingWatermarkResult = uiState.pendingEditorWatermarkResult,
                     onConsumeWatermarkResult = { eventId ->
                         viewModel.consumePendingEditorWatermarkResult(eventId)
@@ -1289,5 +1360,81 @@ fun CameraScreen(
             }
         }
     }
+    }
+}
+
+@Composable
+internal fun ResumeEditFloatingPill(
+    draft: com.example.editor.PhotoEditorDraft,
+    onResume: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val thumbBitmap = remember(draft.thumbnailPath) {
+        val path = draft.thumbnailPath
+        if (!path.isNullOrBlank()) {
+            try {
+                BitmapFactory.decodeFile(path)?.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    val label = stringResource(R.string.camera_resume_edit)
+
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0x9E14151B))
+            .border(
+                width = 1.dp,
+                color = com.example.ui.theme.ChampagneGold.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(24.dp)
+            )
+            .clickable(onClick = onResume)
+            .padding(start = 7.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
+            .testTag("camera_resume_edit_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color.White.copy(alpha = 0.09f))
+                .border(
+                    width = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(9.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = com.example.ui.theme.ChampagneGold,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Text(
+            text = label,
+            color = StuDOWhite,
+            fontFamily = PlusJakartaSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.5.sp,
+            maxLines = 1
+        )
     }
 }

@@ -68,7 +68,12 @@ import com.example.model.WatermarkConfig
 import com.example.model.WatermarkPosition
 import com.example.model.WatermarkStyle
 
-class CameraViewModel(application: Application) : AndroidViewModel(application) {
+class CameraViewModel(
+    application: Application,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, androidx.lifecycle.SavedStateHandle())
 
     private val appContext = application.applicationContext
     private val preferencesRepo = CameraPreferencesRepository(appContext)
@@ -481,6 +486,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(binItems = binList, binCount = binList.size)
                 }
             }
+        }
+        val restoredDraft = if (savedStateHandle.contains(com.example.editor.EditorDraftManager.SAVED_STATE_DRAFT_KEY)) {
+            com.example.editor.EditorDraftManager.loadDraft(appContext, savedStateHandle)
+        } else {
+            null
+        }
+        if (restoredDraft != null) {
+            _uiState.update { it.copy(activeEditorDraft = restoredDraft) }
+            ensureDraftCleanupServiceStarted()
         }
         registerMediaStoreObserver()
         viewModelScope.launch(Dispatchers.IO) {
@@ -3582,6 +3596,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun handleExternalImageIntent(incomingUri: Uri) {
         dismissScreenFlash()
         cleanupEditorWatermarkTempFiles()
+        clearEditorDraft(deleteExternalTemp = true)
         externalIntentJob?.cancel()
         _uiState.update {
             it.copy(
@@ -3678,10 +3693,134 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } catch (_: Throwable) {}
     }
 
+    private fun ensureDraftCleanupServiceStarted() {
+        try {
+            appContext.startService(
+                android.content.Intent(appContext, com.example.editor.EditorDraftCleanupService::class.java)
+            )
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopDraftCleanupService() {
+        try {
+            appContext.stopService(
+                android.content.Intent(appContext, com.example.editor.EditorDraftCleanupService::class.java)
+            )
+        } catch (_: Throwable) {}
+    }
+
+    fun pausePhotoEditorToCamera(
+        snapshot: com.example.editor.PhotoEditSnapshot,
+        activeTab: com.example.editor.EditorTab,
+        selectedTuneCategory: com.example.editor.AdjustmentCategory,
+        selectedCurveChannel: com.example.editor.ToneCurveChannel,
+        previewBitmap: android.graphics.Bitmap? = null
+    ) {
+        externalIntentJob?.cancel()
+        cleanupEditorWatermarkTempFiles()
+        val uri = _uiState.value.editingPhotoUri
+        val hasUnsavedEdits = uri != null && snapshot != com.example.editor.PhotoEditSnapshot()
+        if (hasUnsavedEdits && uri != null) {
+            val draft = com.example.editor.EditorDraftManager.saveDraft(
+                context = appContext,
+                savedStateHandle = savedStateHandle,
+                draft = com.example.editor.PhotoEditorDraft(
+                    imageUriString = uri.toString(),
+                    isImportedPhoto = _uiState.value.isEditingPhotoImported,
+                    isExternalSession = _uiState.value.isExternalEditorLaunch,
+                    externalTempFilePath = _uiState.value.externalEditorTempFilePath,
+                    snapshot = snapshot,
+                    activeTab = activeTab,
+                    selectedTuneCategory = selectedTuneCategory,
+                    selectedCurveChannel = selectedCurveChannel
+                ),
+                previewBitmap = previewBitmap
+            )
+            ensureDraftCleanupServiceStarted()
+            _uiState.update {
+                it.copy(
+                    activeEditorDraft = draft,
+                    isExternalEditorLaunch = false,
+                    isPhotoEditorOpen = false,
+                    editingPhotoUri = null,
+                    externalEditorTempFilePath = null,
+                    isEditingPhotoImported = false,
+                    editorWatermarkTarget = null,
+                    pendingEditorWatermarkResult = null,
+                    shouldFinishToCaller = false
+                )
+            }
+        } else {
+            val tempPath = _uiState.value.externalEditorTempFilePath
+            clearEditorDraft(deleteExternalTemp = true)
+            deleteExternalEditorTempFile(tempPath)
+            _uiState.update {
+                it.copy(
+                    isExternalEditorLaunch = false,
+                    isPhotoEditorOpen = false,
+                    editingPhotoUri = null,
+                    externalEditorTempFilePath = null,
+                    isEditingPhotoImported = false,
+                    editorWatermarkTarget = null,
+                    pendingEditorWatermarkResult = null,
+                    shouldFinishToCaller = false
+                )
+            }
+        }
+    }
+
+    fun resumeEditorDraft() {
+        val draft = _uiState.value.activeEditorDraft
+            ?: com.example.editor.EditorDraftManager.loadDraft(appContext, savedStateHandle)
+            ?: return
+        val parsedUri = try {
+            Uri.parse(draft.imageUriString)
+        } catch (_: Throwable) {
+            null
+        }
+        val missingFile = parsedUri == null || ("file".equals(parsedUri.scheme, ignoreCase = true) &&
+            (parsedUri.path.isNullOrBlank() || !java.io.File(parsedUri.path!!).exists()))
+        if (missingFile) {
+            clearEditorDraft(deleteExternalTemp = true)
+            return
+        }
+        dismissScreenFlash()
+        cleanupEditorWatermarkTempFiles()
+        _uiState.update {
+            it.copy(
+                activeEditorDraft = draft,
+                isExternalEditorLaunch = false,
+                isPhotoEditorOpen = true,
+                editingPhotoUri = parsedUri,
+                externalEditorTempFilePath = draft.externalTempFilePath,
+                isEditingPhotoImported = draft.isImportedPhoto,
+                isGalleryOpen = false,
+                isSettingsOpen = false,
+                isWatermarkStudioOpen = false,
+                isPortraitEditorOpen = false,
+                isRecycleBinOpen = false,
+                shouldFinishToCaller = false,
+                editorWatermarkTarget = null,
+                pendingEditorWatermarkResult = null
+            )
+        }
+    }
+
+    fun clearEditorDraft(deleteExternalTemp: Boolean = true) {
+        com.example.editor.EditorDraftManager.clearDraft(
+            context = appContext,
+            savedStateHandle = savedStateHandle,
+            deleteExternalTemp = deleteExternalTemp
+        )
+        stopDraftCleanupService()
+        _uiState.update { it.copy(activeEditorDraft = null) }
+    }
+
     fun switchFromExternalEditorToCamera() {
         externalIntentJob?.cancel()
         cleanupEditorWatermarkTempFiles()
         val tempPath = _uiState.value.externalEditorTempFilePath
+        clearEditorDraft(deleteExternalTemp = true)
         deleteExternalEditorTempFile(tempPath)
         _uiState.update {
             it.copy(
@@ -3740,6 +3879,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun openPhotoEditor(uri: Uri, isImported: Boolean = false) {
         dismissScreenFlash()
         cleanupEditorWatermarkTempFiles()
+        clearEditorDraft(deleteExternalTemp = true)
         _uiState.update {
             it.copy(
                 isExternalEditorLaunch = false,
@@ -3759,6 +3899,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cleanupEditorWatermarkTempFiles()
         val wasExternal = _uiState.value.isExternalEditorLaunch
         val tempPath = _uiState.value.externalEditorTempFilePath
+        clearEditorDraft(deleteExternalTemp = true)
         deleteExternalEditorTempFile(tempPath)
         _uiState.update {
             it.copy(
@@ -3779,6 +3920,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cleanupEditorWatermarkTempFiles()
         val wasExternal = _uiState.value.isExternalEditorLaunch
         val tempPath = _uiState.value.externalEditorTempFilePath
+        clearEditorDraft(deleteExternalTemp = true)
         viewModelScope.launch(Dispatchers.IO) {
             deleteExternalEditorTempFile(tempPath)
             val items = mediaCaptureManager.getAllMedia()
@@ -4381,9 +4523,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun cleanupOrphanedExportTempFiles() {
         try {
             val dir = appContext.cacheDir ?: return
+            val protectedExtPath = _uiState.value.activeEditorDraft?.externalTempFilePath
             val staleCutoffMs = System.currentTimeMillis() - 5L * 60L * 1000L
             dir.listFiles()?.forEach { f ->
                 if (!f.isFile) return@forEach
+                if (protectedExtPath != null && f.absolutePath == protectedExtPath) return@forEach
                 val name = f.name
                 val isEditorWm = name.startsWith("studo_editor_watermark_") && name.endsWith(".jpg")
                 val isStaleExport = (
@@ -5833,6 +5977,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Throwable) {}
         }
         mediaStoreObserver = null
+        clearEditorDraft(deleteExternalTemp = true)
         deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
         nightCaptureJob?.cancel()
         if (_uiState.value.isRecordingVideo || activeRecording != null) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -644,8 +646,8 @@ fun PrecisionHairlineLiquidSlider(
 }
 
 /**
- * Lightroom Mobile-inspired floating frosted Liquid Glass Tone Curve overlay displayed
- * directly over the lower portion of the photo canvas while editing Curves.
+ * Lightroom Mobile-inspired centered 1:1 square frosted Liquid Glass Tone Curve overlay
+ * with ultra-transparent glass backdrop so underlying image tones remain clearly visible.
  */
 @Composable
 fun FloatingToneCurveOverlay(
@@ -666,18 +668,20 @@ fun FloatingToneCurveOverlay(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0x7A121216)) // rgba(18, 18, 22, 0.48)
+            .fillMaxSize()
+            .aspectRatio(1f)
+            .testTag("tone_curve_overlay")
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0x470F0F12)) // rgba(15, 15, 18, 0.28)
             .drawWithCache {
-                val r = 20.dp.toPx()
+                val r = 22.dp.toPx()
                 val stroke = 1.dp.toPx()
                 val half = stroke * 0.5f
                 val borderBrush = Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.34f),
-                        ChampagneGold.copy(alpha = 0.24f),
-                        Color.White.copy(alpha = 0.08f)
+                        Color.White.copy(alpha = 0.42f),
+                        ChampagneGold.copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.14f)
                     )
                 )
                 onDrawWithContent {
@@ -691,53 +695,54 @@ fun FloatingToneCurveOverlay(
                     )
                 }
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .testTag("tone_curve_overlay"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // Channel selector pills (RGB, R, G, B) + Reset button
+        // Color-coded channel selector pills (RGB Gold, R Crimson, G Emerald, B Cobalt) + Reset button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ToneCurveChannel.entries.forEach { ch ->
                     val isActive = ch == selectedChannel
                     val isDirty = !toneCurve.isChannelDefault(ch)
                     Row(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .height(28.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(
-                                if (isActive) ch.accentColor.copy(alpha = 0.24f)
-                                else Color.White.copy(alpha = 0.07f)
+                                if (isActive) ch.accentColor.copy(alpha = 0.22f)
+                                else Color(0x400F0F12)
                             )
                             .border(
-                                width = if (isActive) 1.dp else 0.7.dp,
-                                color = if (isActive) ch.accentColor.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(10.dp)
+                                width = if (isActive) 1.5.dp else 1.dp,
+                                color = if (isActive) ch.accentColor else ch.accentColor.copy(alpha = 0.60f),
+                                shape = RoundedCornerShape(9.dp)
                             )
                             .clickable {
                                 haptic.tick()
                                 onSelectChannel(ch)
                             }
-                            .padding(horizontal = 10.dp)
+                            .padding(horizontal = 7.dp)
                             .testTag("curve_channel_${ch.name.lowercase()}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
                             text = ch.label,
-                            color = if (isActive) ch.accentColor else StuDOSilver,
+                            color = if (isActive) ch.accentColor else Color.White.copy(alpha = 0.88f),
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold
+                            fontSize = 10.5.sp,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1
                         )
                         if (isDirty) {
                             Box(
                                 modifier = Modifier
-                                    .size(4.5.dp)
+                                    .size(4.dp)
                                     .clip(CircleShape)
                                     .background(ch.accentColor)
                             )
@@ -748,46 +753,48 @@ fun FloatingToneCurveOverlay(
 
             Row(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .height(28.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0x400F0F12))
+                    .border(0.9.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(9.dp))
                     .clickable {
                         haptic.tick()
                         onResetCurve(selectedChannel)
                     }
-                    .padding(horizontal = 9.dp)
+                    .padding(horizontal = 8.dp)
                     .testTag("curve_reset_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.RestartAlt,
                     contentDescription = "Reset Curve",
                     tint = ChampagneGold,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.5.dp)
                 )
                 Text(
                     text = "Reset",
                     color = ChampagneGold,
                     fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }
 
-        // 4x4 Interactive Curve Plot + Live Luminance Histogram + Control Nodes
+        // 4x4 Interactive Curve Plot + Live Luminance Histogram + Tonal Axis Labels Inside Bottom Edge
         val density = LocalDensity.current
         var lastTapMillis by remember { mutableLongStateOf(0L) }
         var lastTapNorm by remember { mutableStateOf(Offset.Unspecified) }
 
         Box(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .height(158.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x3009090D))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x1409090D))
                 .pointerInput(selectedChannel) {
                     val hitRadiusPx = with(density) { 26.dp.toPx() }
                     val doubleTapRadiusPx = with(density) { 30.dp.toPx() }
@@ -824,7 +831,7 @@ fun FloatingToneCurveOverlay(
                             }
                         }
 
-                        // Check double-tap on an interior point to delete it cleanly
+                        // Double-tap on an interior point deletes it cleanly
                         val nowMs = System.currentTimeMillis()
                         val isDoubleTapOnPoint = hitIndex in 1 until (pts.size - 1) &&
                             lastTapNorm != Offset.Unspecified &&
@@ -837,7 +844,6 @@ fun FloatingToneCurveOverlay(
                             latestOnUpdate(startCurve.withPoints(channel, pts), true)
                             lastTapMillis = 0L
                             lastTapNorm = Offset.Unspecified
-                            // Drain up event cleanly
                             do {
                                 val ev = awaitPointerEvent()
                                 ev.changes.forEach { it.consume() }
@@ -941,7 +947,7 @@ fun FloatingToneCurveOverlay(
                         brush = Brush.verticalGradient(
                             listOf(
                                 Color.White.copy(alpha = 0.16f),
-                                Color.White.copy(alpha = 0.04f)
+                                Color.White.copy(alpha = 0.03f)
                             ),
                             startY = pad,
                             endY = pad + h
@@ -955,9 +961,9 @@ fun FloatingToneCurveOverlay(
                     val gx = pad + f * w
                     val gy = pad + f * h
                     val strokeColor = if (step == 0 || step == 4) {
-                        Color.White.copy(alpha = 0.22f)
+                        Color.White.copy(alpha = 0.24f)
                     } else {
-                        Color.White.copy(alpha = 0.13f)
+                        Color.White.copy(alpha = 0.14f)
                     }
                     drawLine(strokeColor, Offset(gx, pad), Offset(gx, pad + h), strokeWidth = 0.7.dp.toPx())
                     drawLine(strokeColor, Offset(pad, gy), Offset(pad + w, gy), strokeWidth = 0.7.dp.toPx())
@@ -988,7 +994,7 @@ fun FloatingToneCurveOverlay(
                         }
                         drawPath(
                             path = path,
-                            color = ch.accentColor.copy(alpha = 0.40f),
+                            color = ch.accentColor.copy(alpha = 0.42f),
                             style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
@@ -1016,7 +1022,7 @@ fun FloatingToneCurveOverlay(
                 activePts.forEach { pt ->
                     val center = Offset(pad + pt.x * w, pad + (1f - pt.y) * h)
                     drawCircle(
-                        color = Color(0xD8121216),
+                        color = Color(0xCC121216),
                         radius = 6.dp.toPx(),
                         center = center
                     )
@@ -1027,30 +1033,33 @@ fun FloatingToneCurveOverlay(
                         style = Stroke(width = 1.8.dp.toPx())
                     )
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Color.White.copy(alpha = 0.90f),
                         radius = 2.dp.toPx(),
                         center = center
                     )
                 }
             }
-        }
 
-        // Subtle Lightroom tonal axis labels (Blacks -> Shadows -> Midtones -> Highlights -> Whites)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            val labels = listOf("Blacks", "Shadows", "Midtones", "Highlights", "Whites")
-            labels.forEach { zone ->
-                Text(
-                    text = zone,
-                    color = Color.White.copy(alpha = 0.54f),
-                    fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
+            // Subtle Lightroom tonal axis labels inside bottom edge of the 4x4 grid
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("tone_curve_grid_labels"),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val labels = listOf("Blacks", "Shadows", "Midtones", "Highlights", "Whites")
+                labels.forEach { zone ->
+                    Text(
+                        text = zone,
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
