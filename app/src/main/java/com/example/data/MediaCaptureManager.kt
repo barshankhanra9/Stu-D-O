@@ -1509,7 +1509,9 @@ class MediaCaptureManager(private val context: Context) {
         filenamePrefix: String = "StuDO_PANO_",
         quality: Int = 96
     ): Uri? {
-        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val now = Date()
+        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(now)
+        val exifDateTime = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
         val fileName = "${filenamePrefix}$timeStamp.jpg"
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -1529,6 +1531,23 @@ class MediaCaptureManager(private val context: Context) {
                     throw IllegalStateException("Bitmap JPEG compression failed")
                 }
             } ?: throw IllegalStateException("Unable to open MediaStore output stream")
+
+            // Write clean EXIF metadata & normalized orientation (pixels are already upright)
+            try {
+                resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                    val exif = ExifInterface(pfd.fileDescriptor)
+                    exif.setAttribute(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL.toString()
+                    )
+                    exif.setAttribute(ExifInterface.TAG_DATETIME, exifDateTime)
+                    exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, exifDateTime)
+                    exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                    exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+                    exif.saveAttributes()
+                }
+            } catch (_: Throwable) {}
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val doneValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)

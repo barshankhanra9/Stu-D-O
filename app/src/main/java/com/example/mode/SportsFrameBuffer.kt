@@ -111,7 +111,8 @@ class SportsFrameRingBuffer(
     fun offerImageProxy(
         imageProxy: ImageProxy,
         isFrontCamera: Boolean,
-        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        skipRingHistory: Boolean = false
     ) {
         val planes = imageProxy.planes
         if (planes.size < 3) return
@@ -138,7 +139,8 @@ class SportsFrameRingBuffer(
             uPixelStride = uPlane.pixelStride,
             vBuffer = vPlane.buffer,
             vRowStride = vPlane.rowStride,
-            vPixelStride = vPlane.pixelStride
+            vPixelStride = vPlane.pixelStride,
+            skipRingHistory = skipRingHistory
         )
     }
 
@@ -157,7 +159,8 @@ class SportsFrameRingBuffer(
         uPixelStride: Int,
         vBuffer: ByteBuffer,
         vRowStride: Int,
-        vPixelStride: Int
+        vPixelStride: Int,
+        skipRingHistory: Boolean = false
     ) {
         if (width <= 1 || height <= 1 || yPixelStride <= 0 || uPixelStride <= 0 || vPixelStride <= 0) return
 
@@ -200,7 +203,8 @@ class SportsFrameRingBuffer(
             val prevLatest = latestSnapshot
             latestSnapshot = targetSlot
 
-            val shouldPushToRing = prevLatest != null &&
+            val shouldPushToRing = !skipRingHistory &&
+                prevLatest != null &&
                 (lastRingPushElapsedMs == 0L || (nowElapsedMs - lastRingPushElapsedMs) >= ringSampleIntervalMs)
 
             if (shouldPushToRing && prevLatest != null) {

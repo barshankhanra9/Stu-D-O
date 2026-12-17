@@ -86,6 +86,9 @@
     <string name="more_mode_exit_cd">Exit %1$s mode</string>
     <string name="panorama_stitching">Stitching Panorama…</string>
     <string name="panorama_sweep_hint">Sweep steadily along horizon</string>
+    <string name="panorama_auto_detecting">AUTO-DETECTING</string>
+    <string name="panorama_auto_hint">Pan left, right, up, or down</string>
+    <string name="panorama_keep_level">KEEP LEVEL</string>
     <string name="panorama_saved">Panorama saved to Gallery</string>
     <string name="timelapse_interval_label">INTERVAL</string>
     <string name="timelapse_saving">Finalizing Timelapse…</string>

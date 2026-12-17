@@ -52,7 +52,7 @@ object CylindricalPanoramaStitcher {
 
     fun stitch(
         frames: List<Bitmap>,
-        expectedYawStepDegrees: Float = PanoramaModeController.STEP_DEGREES
+        expectedYawStepDegrees: Float = 15f
     ): Bitmap? {
         val validInputs = frames.filter { !it.isRecycled && it.width > 8 && it.height > 8 }
         if (validInputs.isEmpty()) return null

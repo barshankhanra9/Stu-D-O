@@ -230,6 +230,7 @@ private class ViewfinderSessionHolder {
     val isBackdropActive = AtomicBoolean(false)
     val isPortraitActive = AtomicBoolean(false)
     val isSportsModeActive = AtomicBoolean(false)
+    val isPanoramaCapturingActive = AtomicBoolean(false)
     val portraitBlurIntensity = AtomicReference(0.62f)
     val portraitFocusX = AtomicReference<Float?>(null)
     val portraitFocusY = AtomicReference<Float?>(null)
@@ -533,7 +534,7 @@ fun CameraViewfinder(
                     }
                 }
                 if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    val maxEdge = 1280f
+                    val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 2160f else 1280f
                     val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
                     val scale = minOf(1f, maxEdge / longest)
                     val targetW = (tv.width * scale).toInt().coerceAtLeast(16)
@@ -738,14 +739,17 @@ fun CameraViewfinder(
 
     SideEffect {
         val isSportsActive = uiState.cameraMode == CameraMode.SPORTS && !shouldPausePreview
+        val isPanoCapturing = uiState.cameraMode == CameraMode.PANORAMA && uiState.isPanoramaCapturing && !shouldPausePreview
         session.isSportsModeActive.set(isSportsActive)
+        session.isPanoramaCapturingActive.set(isPanoCapturing)
         session.isAnalysisPaused.set(
             shouldPausePreview ||
                 (!uiState.isHistogramEnabled &&
                     !isFramedBackdropWanted &&
                     !isPortraitWanted &&
                     !isProAssistWanted &&
-                    !isSportsActive) ||
+                    !isSportsActive &&
+                    !isPanoCapturing) ||
                 isVideoMode
         )
         session.isHistogramActive.set(!shouldPausePreview && uiState.isHistogramEnabled && !isVideoMode)
@@ -3968,10 +3972,13 @@ private fun buildCombinedImageAnalysis(
         try {
             if (!session.isDisposed.get() && !session.isAnalysisPaused.get()) {
                 val nowNs = System.nanoTime()
-                if (session.isSportsModeActive.get()) {
+                val isSportsActive = session.isSportsModeActive.get()
+                val isPanoramaActive = session.isPanoramaCapturingActive.get()
+                if (isSportsActive || isPanoramaActive) {
                     sportsFrameRingBufferProvider()?.offerImageProxy(
                         imageProxy = imageProxy,
-                        isFrontCamera = session.isFrontCamera.get()
+                        isFrontCamera = session.isFrontCamera.get(),
+                        skipRingHistory = !isSportsActive
                     )
                 }
 

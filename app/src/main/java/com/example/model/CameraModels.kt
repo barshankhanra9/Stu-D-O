@@ -56,6 +56,26 @@ enum class DualSplitAxis {
     SIDE_BY_SIDE
 }
 
+enum class PanoramaDirection(
+    val displayLabel: String,
+    val arrowSymbol: String
+) {
+    AUTO_DETECTING("AUTO-DETECTING", "↔"),
+    LEFT_TO_RIGHT("LEFT → RIGHT", "→"),
+    RIGHT_TO_LEFT("RIGHT → LEFT", "←"),
+    BOTTOM_TO_TOP("BOTTOM → TOP", "↑"),
+    TOP_TO_BOTTOM("TOP → BOTTOM", "↓");
+
+    val isHorizontal: Boolean
+        get() = this == LEFT_TO_RIGHT || this == RIGHT_TO_LEFT || this == AUTO_DETECTING
+
+    val isVertical: Boolean
+        get() = this == BOTTOM_TO_TOP || this == TOP_TO_BOTTOM
+
+    val isLocked: Boolean
+        get() = this != AUTO_DETECTING
+}
+
 enum class SpotColorPreset(
     val displayName: String,
     val color: Color,
@@ -1475,11 +1495,15 @@ data class CameraUiState(
     val isSlowMotionFallback60: Boolean = true,
     // Panorama Mode State
     val isPanoramaCapturing: Boolean = false,
+    val panoramaDirection: PanoramaDirection = PanoramaDirection.AUTO_DETECTING,
     val panoramaFramesCaptured: Int = 0,
-    val panoramaMaxFrames: Int = 10,
+    val panoramaMaxFrames: Int = 61,
     val panoramaYawDegrees: Float = 0f,
     val panoramaTiltDegrees: Float = 0f,
-    val panoramaTargetStepDegrees: Float = 15f,
+    val panoramaSweepAngleDegrees: Float = 0f,
+    val panoramaMaxAngleDegrees: Float = 180f,
+    val panoramaTargetStepDegrees: Float = 3.0f,
+    val panoramaKeepLevelWarning: Boolean = false,
     val isPanoramaStitching: Boolean = false,
     val panoramaStatusText: String = "",
     // Dual Capture Mode State (Front + Rear Concurrent)

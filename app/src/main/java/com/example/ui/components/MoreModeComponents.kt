@@ -1,9 +1,15 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -13,7 +19,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -22,6 +30,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -46,10 +56,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -63,6 +77,7 @@ import com.example.R
 import com.example.mode.TimelapseModeController
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
+import com.example.model.PanoramaDirection
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -77,6 +92,8 @@ import kotlin.math.roundToInt
 
 private val MoreDrawerFrostedFill = Color(0xB816161A) // rgba(22, 22, 26, 0.72)
 private val MoreDrawerFrostedBottom = Color(0xCC101014)
+private val PanoramaGlassFill = Color(0xA616161A) // rgba(22, 22, 26, 0.65)
+private val PanoramaGlassBottom = Color(0xBF111115)
 
 /**
  * Floating frosted Liquid Glass 3x3 mode grid card expanding smoothly above the bottom mode dock
@@ -529,41 +546,71 @@ fun TimelapseHudOverlay(
 }
 
 /**
- * Central Liquid Glass Panorama alignment bar with 15-degree tick track, vertical tilt level dot,
- * live frame counter, and frosted "Stitching Panorama..." progress pill.
+ * Multi-direction Liquid Glass Panorama HUD:
+ * - Frosted Liquid Glass guide strip (`rgba(22, 22, 26, 0.65)`, `16.dp` radius, `1.dp` specular border)
+ * - Dynamically oriented horizontally (AUTO / L->R / R->L) or vertically (B->T / T->B)
+ * - Live stitched preview building inside the glass container
+ * - Champagne Gold (#E2B144) center alignment hairline + live pitch-level indicator dot
+ * - `"KEEP LEVEL"` warning pill when off-axis tilt exceeds `4°`
+ * - 4-way directional arrows in `AUTO-DETECTING` & animated Champagne Gold sweep chevron when locked
  */
 @Composable
 fun PanoramaHudOverlay(
     uiState: CameraUiState,
+    livePreviewBitmap: Bitmap? = null,
     modifier: Modifier = Modifier
 ) {
-    val maxYawDegrees = (uiState.panoramaMaxFrames - 1).coerceAtLeast(1) * uiState.panoramaTargetStepDegrees
-    val sweepProgress by animateFloatAsState(
-        targetValue = (uiState.panoramaYawDegrees / maxYawDegrees).coerceIn(-1f, 1f),
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
-        label = "panorama_sweep_progress"
+    val direction = uiState.panoramaDirection
+    val isVertical = direction.isVertical
+    val maxAngle = uiState.panoramaMaxAngleDegrees.coerceAtLeast(30f)
+    val sweepFraction by animateFloatAsState(
+        targetValue = (uiState.panoramaSweepAngleDegrees / maxAngle).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        label = "panorama_sweep_fraction"
     )
     val tiltNormalized by animateFloatAsState(
-        targetValue = (uiState.panoramaTiltDegrees / 20f).coerceIn(-1f, 1f),
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        targetValue = (uiState.panoramaTiltDegrees / 12f).coerceIn(-1f, 1f),
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMedium),
         label = "panorama_tilt_dot"
     )
-    val isLevel = abs(uiState.panoramaTiltDegrees) <= 3.5f
+    val keepLevelWarning = uiState.isPanoramaCapturing &&
+        (uiState.panoramaKeepLevelWarning || abs(uiState.panoramaTiltDegrees) > 4.0f)
+    val isLevel = abs(uiState.panoramaTiltDegrees) <= 2.5f
+
     val dotColor by animateColorAsState(
         targetValue = when {
             !uiState.isPanoramaCapturing -> StuDOSilverMuted
+            keepLevelWarning -> StuDORed
             isLevel -> StuDOGreen
-            abs(uiState.panoramaTiltDegrees) <= 8f -> ChampagneGold
-            else -> StuDORed
+            else -> ChampagneGold
         },
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "panorama_tilt_dot_color"
     )
+
+    val chevronTransition = rememberInfiniteTransition(label = "panorama_chevron_pulse")
+    val chevronPhase by chevronTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "panorama_chevron_phase"
+    )
+
+    val previewImageBitmap = remember(livePreviewBitmap) {
+        livePreviewBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+
+    val autoDetectingLabel = stringResource(R.string.panorama_auto_detecting)
+    val keepLevelLabel = stringResource(R.string.panorama_keep_level)
+    val angleText = "${uiState.panoramaSweepAngleDegrees.roundToInt().coerceIn(0, 180)}° / ${maxAngle.roundToInt()}°"
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -573,8 +620,9 @@ fun PanoramaHudOverlay(
                     .liquidGlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         cornerRadius = 22.dp,
-                        topColor = MoreDrawerFrostedFill,
-                        bottomColor = MoreDrawerFrostedBottom,
+                        topColor = PanoramaGlassFill,
+                        bottomColor = PanoramaGlassBottom,
+                        borderWidth = 1.dp,
                         activeGlowColor = ChampagneGold
                     )
                     .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -596,119 +644,446 @@ fun PanoramaHudOverlay(
                 )
             }
         } else {
-            // Central Liquid Glass Horizon Alignment Bar + Tilt Level Dot
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .fillMaxWidth()
-                    .liquidGlassSurface(
-                        shape = RoundedCornerShape(18.dp),
-                        cornerRadius = 18.dp,
-                        topColor = MoreDrawerFrostedFill,
-                        bottomColor = MoreDrawerFrostedBottom,
-                        activeGlowColor = if (uiState.isPanoramaCapturing) ChampagneGold else null
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .testTag("panorama_horizon_bar"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            // Top Status + Keep Level Warning Pill
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                ) {
-                    val cy = size.height * 0.5f
-                    val startX = 12.dp.toPx()
-                    val endX = size.width - 12.dp.toPx()
-                    val trackW = (endX - startX).coerceAtLeast(1f)
-
-                    // Horizon baseline
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.24f),
-                        start = Offset(startX, cy),
-                        end = Offset(endX, cy),
-                        strokeWidth = 1.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-
-                    // 15-degree frame step ticks
-                    val steps = (uiState.panoramaMaxFrames - 1).coerceAtLeast(1)
-                    for (i in 0..steps) {
-                        val tx = startX + trackW * (i.toFloat() / steps)
-                        val isCapturedTick = i < uiState.panoramaFramesCaptured
-                        drawLine(
-                            color = if (isCapturedTick) ChampagneGold else Color.White.copy(alpha = 0.28f),
-                            start = Offset(tx, cy - 5.dp.toPx()),
-                            end = Offset(tx, cy + 5.dp.toPx()),
-                            strokeWidth = if (isCapturedTick) 1.8.dp.toPx() else 1.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // Active sweep progress bar
-                    val progressWidth = trackW * abs(sweepProgress)
-                    if (uiState.isPanoramaCapturing && progressWidth > 2f) {
-                        drawLine(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(ChampagneGold.copy(alpha = 0.5f), ChampagneGold)
-                            ),
-                            start = Offset(startX, cy),
-                            end = Offset(startX + progressWidth, cy),
-                            strokeWidth = 2.4.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // Level target ring at center horizon
-                    val indicatorX = (startX + trackW * abs(sweepProgress)).coerceIn(startX, endX)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.35f),
-                        radius = 7.dp.toPx(),
-                        center = Offset(indicatorX, cy),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-
-                    // Live tilt level dot
-                    val maxTiltOffset = (size.height * 0.34f)
-                    val dotY = cy + tiltNormalized * maxTiltOffset
-                    drawCircle(
-                        color = dotColor,
-                        radius = 4.5.dp.toPx(),
-                        center = Offset(indicatorX, dotY)
-                    )
-                }
-
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            cornerRadius = 14.dp,
+                            topColor = PanoramaGlassFill,
+                            bottomColor = PanoramaGlassBottom,
+                            borderWidth = 1.dp,
+                            activeGlowColor = if (uiState.isPanoramaCapturing && direction.isLocked) ChampagneGold else null
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("panorama_direction_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val dirBadgeText = when {
+                        !uiState.isPanoramaCapturing || direction == PanoramaDirection.AUTO_DETECTING -> autoDetectingLabel
+                        else -> direction.displayLabel
+                    }
                     Text(
-                        text = if (uiState.isPanoramaCapturing) {
-                            "${uiState.panoramaFramesCaptured}/${uiState.panoramaMaxFrames}"
-                        } else {
-                            stringResource(R.string.mode_panorama_sub)
-                        },
-                        color = if (uiState.isPanoramaCapturing) ChampagneGold else StuDOSilverMuted,
+                        text = dirBadgeText,
+                        color = if (uiState.isPanoramaCapturing && direction.isLocked) ChampagneGold else StuDOWhite,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1
                     )
-                    Text(
-                        text = if (uiState.isPanoramaCapturing) {
-                            "${abs(uiState.panoramaYawDegrees).roundToInt()}° · ${if (isLevel) "LEVEL" else "TILT ${uiState.panoramaTiltDegrees.roundToInt()}°"}"
-                        } else {
-                            stringResource(R.string.panorama_sweep_hint)
-                        },
-                        color = if (uiState.isPanoramaCapturing && isLevel) StuDOGreen else StuDOSilver,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (uiState.isPanoramaCapturing) {
+                        Text(
+                            text = angleText,
+                            color = StuDOSilver,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
                 }
+
+                AnimatedVisibility(
+                    visible = keepLevelWarning,
+                    enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.92f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                cornerRadius = 14.dp,
+                                topColor = Color(0xCC2A1214),
+                                bottomColor = Color(0xD91A0C0E),
+                                borderWidth = 1.dp,
+                                activeGlowColor = StuDORed
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("panorama_keep_level_warning"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(StuDORed)
+                        )
+                        Text(
+                            text = keepLevelLabel,
+                            color = StuDOAmber,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (isVertical) {
+                // Vertical Liquid Glass Guide Container (Bottom -> Top / Top -> Bottom)
+                Box(
+                    modifier = Modifier
+                        .width(96.dp)
+                        .height(300.dp)
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            cornerRadius = 16.dp,
+                            topColor = PanoramaGlassFill,
+                            bottomColor = PanoramaGlassBottom,
+                            borderWidth = 1.dp,
+                            coolHighlightAlpha = 0.36f,
+                            warmHighlightAlpha = 0.08f,
+                            specularSheenAlpha = 0.16f,
+                            activeGlowColor = when {
+                                keepLevelWarning -> StuDOAmber
+                                uiState.isPanoramaCapturing -> ChampagneGold
+                                else -> null
+                            }
+                        )
+                        .padding(8.dp)
+                        .testTag("panorama_guide_strip")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.30f))
+                    ) {
+                        if (previewImageBitmap != null && uiState.isPanoramaCapturing) {
+                            val align = if (direction == PanoramaDirection.BOTTOM_TO_TOP) {
+                                Alignment.BottomCenter
+                            } else {
+                                Alignment.TopCenter
+                            }
+                            val fillFrac = sweepFraction.coerceIn(0.08f, 1f)
+                            Image(
+                                bitmap = previewImageBitmap,
+                                contentDescription = stringResource(R.string.mode_panorama),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .align(align)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(fillFrac)
+                                    .testTag("panorama_live_preview_image")
+                            )
+                        }
+
+                        // Center vertical Champagne Gold alignment hairline + level dot + animated chevron
+                        PanoramaGuideCanvas(
+                            direction = direction,
+                            isCapturing = uiState.isPanoramaCapturing,
+                            sweepFraction = sweepFraction,
+                            tiltNormalized = tiltNormalized,
+                            dotColor = dotColor,
+                            chevronPhase = chevronPhase,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            } else {
+                // Horizontal Liquid Glass Guide Container (Auto-Detecting / L -> R / R -> L)
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 340.dp)
+                        .fillMaxWidth()
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            cornerRadius = 16.dp,
+                            topColor = PanoramaGlassFill,
+                            bottomColor = PanoramaGlassBottom,
+                            borderWidth = 1.dp,
+                            coolHighlightAlpha = 0.36f,
+                            warmHighlightAlpha = 0.08f,
+                            specularSheenAlpha = 0.16f,
+                            activeGlowColor = when {
+                                keepLevelWarning -> StuDOAmber
+                                uiState.isPanoramaCapturing -> ChampagneGold
+                                else -> null
+                            }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .testTag("panorama_horizon_bar"),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.30f))
+                            .testTag("panorama_guide_strip")
+                    ) {
+                        if (previewImageBitmap != null && uiState.isPanoramaCapturing) {
+                            val align = if (direction == PanoramaDirection.RIGHT_TO_LEFT) {
+                                Alignment.CenterEnd
+                            } else {
+                                Alignment.CenterStart
+                            }
+                            val fillFrac = sweepFraction.coerceIn(0.06f, 1f)
+                            Image(
+                                bitmap = previewImageBitmap,
+                                contentDescription = stringResource(R.string.mode_panorama),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .align(align)
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(fillFrac)
+                                    .testTag("panorama_live_preview_image")
+                            )
+                        }
+
+                        // Center horizontal Champagne Gold alignment hairline + 4-way arrows / chevron + pitch dot
+                        PanoramaGuideCanvas(
+                            direction = direction,
+                            isCapturing = uiState.isPanoramaCapturing,
+                            sweepFraction = sweepFraction,
+                            tiltNormalized = tiltNormalized,
+                            dotColor = dotColor,
+                            chevronPhase = chevronPhase,
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Subtle 4-way directional arrows when idle or AUTO-DETECTING
+                        if (!uiState.isPanoramaCapturing || direction == PanoramaDirection.AUTO_DETECTING) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("panorama_auto_arrows")
+                            ) {
+                                Text(
+                                    text = "←",
+                                    color = ChampagneGold.copy(alpha = 0.78f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.CenterStart)
+                                )
+                                Text(
+                                    text = "→",
+                                    color = ChampagneGold.copy(alpha = 0.78f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.CenterEnd)
+                                )
+                                Text(
+                                    text = "↑",
+                                    color = ChampagneGold.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                )
+                                Text(
+                                    text = "↓",
+                                    color = ChampagneGold.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (uiState.isPanoramaCapturing) {
+                                "${uiState.panoramaFramesCaptured} STRIPS"
+                            } else {
+                                stringResource(R.string.mode_panorama_sub)
+                            },
+                            color = if (uiState.isPanoramaCapturing) ChampagneGold else StuDOSilverMuted,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when {
+                                keepLevelWarning -> "$keepLevelLabel (${uiState.panoramaTiltDegrees.roundToInt()}°)"
+                                uiState.isPanoramaCapturing && direction == PanoramaDirection.AUTO_DETECTING ->
+                                    stringResource(R.string.panorama_auto_hint)
+                                uiState.isPanoramaCapturing ->
+                                    stringResource(R.string.panorama_sweep_hint)
+                                else -> stringResource(R.string.panorama_auto_hint)
+                            },
+                            color = when {
+                                keepLevelWarning -> StuDOAmber
+                                uiState.isPanoramaCapturing && isLevel -> StuDOGreen
+                                else -> StuDOSilver
+                            },
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanoramaGuideCanvas(
+    direction: PanoramaDirection,
+    isCapturing: Boolean,
+    sweepFraction: Float,
+    tiltNormalized: Float,
+    dotColor: Color,
+    chevronPhase: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.testTag("panorama_directional_chevron")) {
+        val isVertical = direction.isVertical
+        if (!isVertical) {
+            val cy = size.height * 0.5f
+            val padX = 12.dp.toPx()
+            val startX = padX
+            val endX = (size.width - padX).coerceAtLeast(startX + 1f)
+            val spanX = endX - startX
+
+            // Soft glow + crisp Champagne Gold center alignment hairline
+            drawLine(
+                color = ChampagneGold.copy(alpha = 0.22f),
+                start = Offset(startX, cy),
+                end = Offset(endX, cy),
+                strokeWidth = 3.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = ChampagneGold.copy(alpha = 0.84f),
+                start = Offset(startX, cy),
+                end = Offset(endX, cy),
+                strokeWidth = 1.25.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            val indicatorX = when {
+                !isCapturing || direction == PanoramaDirection.AUTO_DETECTING -> size.width * 0.5f
+                direction == PanoramaDirection.RIGHT_TO_LEFT -> (endX - spanX * sweepFraction).coerceIn(startX, endX)
+                else -> (startX + spanX * sweepFraction).coerceIn(startX, endX)
+            }
+
+            // Target pitch-level ring centered on Champagne Gold hairline
+            drawCircle(
+                color = ChampagneGold.copy(alpha = 0.58f),
+                radius = 7.dp.toPx(),
+                center = Offset(indicatorX, cy),
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+
+            // Live pitch-level indicator dot
+            val maxDeviationY = size.height * 0.34f
+            val dotY = cy + tiltNormalized * maxDeviationY
+            drawCircle(
+                color = dotColor,
+                radius = 4.2.dp.toPx(),
+                center = Offset(indicatorX, dotY)
+            )
+
+            // Animated Champagne Gold directional chevron guiding sweep speed
+            if (isCapturing && direction.isLocked) {
+                val sign = if (direction == PanoramaDirection.RIGHT_TO_LEFT) -1f else 1f
+                val drift = (chevronPhase - 0.5f) * 14.dp.toPx() * sign
+                val chevX = (indicatorX + sign * 22.dp.toPx() + drift)
+                    .coerceIn(padX + 6.dp.toPx(), size.width - padX - 6.dp.toPx())
+                val chevAlpha = (1f - abs(chevronPhase - 0.5f) * 1.4f).coerceIn(0.35f, 1f)
+                val halfH = 6.5.dp.toPx()
+                val tipOffset = 6.dp.toPx() * sign
+                val path = Path().apply {
+                    moveTo(chevX - tipOffset * 0.4f, cy - halfH)
+                    lineTo(chevX + tipOffset * 0.6f, cy)
+                    lineTo(chevX - tipOffset * 0.4f, cy + halfH)
+                }
+                drawPath(
+                    path = path,
+                    color = ChampagneGold.copy(alpha = chevAlpha),
+                    style = Stroke(
+                        width = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+        } else {
+            val cx = size.width * 0.5f
+            val padY = 14.dp.toPx()
+            val startY = padY
+            val endY = (size.height - padY).coerceAtLeast(startY + 1f)
+            val spanY = endY - startY
+
+            // Center vertical Champagne Gold alignment hairline
+            drawLine(
+                color = ChampagneGold.copy(alpha = 0.22f),
+                start = Offset(cx, startY),
+                end = Offset(cx, endY),
+                strokeWidth = 3.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = ChampagneGold.copy(alpha = 0.84f),
+                start = Offset(cx, startY),
+                end = Offset(cx, endY),
+                strokeWidth = 1.25.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            val indicatorY = when {
+                !isCapturing -> size.height * 0.5f
+                direction == PanoramaDirection.BOTTOM_TO_TOP -> (endY - spanY * sweepFraction).coerceIn(startY, endY)
+                else -> (startY + spanY * sweepFraction).coerceIn(startY, endY)
+            }
+
+            drawCircle(
+                color = ChampagneGold.copy(alpha = 0.58f),
+                radius = 7.dp.toPx(),
+                center = Offset(cx, indicatorY),
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+
+            val maxDeviationX = size.width * 0.32f
+            val dotX = cx + tiltNormalized * maxDeviationX
+            drawCircle(
+                color = dotColor,
+                radius = 4.2.dp.toPx(),
+                center = Offset(dotX, indicatorY)
+            )
+
+            if (isCapturing && direction.isLocked) {
+                val sign = if (direction == PanoramaDirection.BOTTOM_TO_TOP) -1f else 1f
+                val drift = (chevronPhase - 0.5f) * 14.dp.toPx() * sign
+                val chevY = (indicatorY + sign * 22.dp.toPx() + drift)
+                    .coerceIn(padY + 6.dp.toPx(), size.height - padY - 6.dp.toPx())
+                val chevAlpha = (1f - abs(chevronPhase - 0.5f) * 1.4f).coerceIn(0.35f, 1f)
+                val halfW = 6.5.dp.toPx()
+                val tipOffset = 6.dp.toPx() * sign
+                val path = Path().apply {
+                    moveTo(cx - halfW, chevY - tipOffset * 0.4f)
+                    lineTo(cx, chevY + tipOffset * 0.6f)
+                    lineTo(cx + halfW, chevY - tipOffset * 0.4f)
+                }
+                drawPath(
+                    path = path,
+                    color = ChampagneGold.copy(alpha = chevAlpha),
+                    style = Stroke(
+                        width = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
             }
         }
     }

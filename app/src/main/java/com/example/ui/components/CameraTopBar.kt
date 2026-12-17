@@ -64,8 +64,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -122,6 +125,8 @@ fun CameraTopBar(
     onOpenGallery: () -> Unit = {},
     onOpenFiles: () -> Unit = {},
     onTriggerHaptic: () -> Unit = {},
+    onBrandCapsuleBoundsChanged: ((Rect) -> Unit)? = null,
+    onRightCapsuleBoundsChanged: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showSourceSelector by remember { mutableStateOf(false) }
@@ -182,6 +187,9 @@ fun CameraTopBar(
             Row(
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .onGloballyPositioned { coords ->
+                        onBrandCapsuleBoundsChanged?.invoke(coords.boundsInRoot())
+                    }
                     .graphicsLayer {
                         scaleX = brandPressScale
                         scaleY = brandPressScale
@@ -561,6 +569,9 @@ fun CameraTopBar(
         // Right Glass Capsule: Existing Mode-Specific Camera Controls (order & visibility preserved)
         Row(
             modifier = Modifier
+                .onGloballyPositioned { coords ->
+                    onRightCapsuleBoundsChanged?.invoke(coords.boundsInRoot())
+                }
                 .liquidGlassSurface(
                     shape = RoundedCornerShape(22.dp),
                     cornerRadius = 22.dp,

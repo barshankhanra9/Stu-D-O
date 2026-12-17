@@ -18,24 +18,36 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,23 +65,33 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -79,6 +101,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.model.ActiveCameraPanel
 import com.example.model.CameraMode
 import com.example.model.CaptureAspectRatio
@@ -112,6 +137,8 @@ import com.example.ui.components.TimelapseHudOverlay
 import com.example.ui.components.VideoSettingsPanel
 import com.example.ui.components.WatermarkStudioScreen
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.rememberStuDOHaptic
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.StuDOBlack
 import com.example.ui.theme.StuDOWhite
@@ -265,6 +292,7 @@ fun CameraScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val instantThumbnailBitmap by viewModel.instantThumbnailBitmap.collectAsStateWithLifecycle()
+    val panoramaPreviewBitmap by viewModel.panoramaPreviewBitmap.collectAsStateWithLifecycle()
     val mediaCaptureManager = viewModel.mediaCaptureManager
     val snackbarHostState = remember { SnackbarHostState() }
     val initialCameraPermission = remember(context) {
@@ -803,9 +831,16 @@ fun CameraScreen(
                 isGalleryActive
 
             // Skip drawing translucent camera HUD layers while full-screen modal screens cover the window
+            var brandCapsuleBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+            var rightCapsuleBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+            var hudOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        hudOriginInRoot = coords.positionInRoot()
+                    }
                     .drawWithContent {
                         if (!isFullScreenModalOpen) {
                             drawContent()
@@ -895,6 +930,8 @@ fun CameraScreen(
                     onOpenGallery = onOpenGalleryPicker,
                     onOpenFiles = onOpenFilesPicker,
                     onTriggerHaptic = onTriggerHaptic,
+                    onBrandCapsuleBoundsChanged = { brandCapsuleBoundsInRoot = it },
+                    onRightCapsuleBoundsChanged = { rightCapsuleBoundsInRoot = it },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
 
@@ -1022,14 +1059,17 @@ fun CameraScreen(
                     )
                 }
 
-                // Panorama Central Liquid Glass Horizon Alignment Bar & Stitching Pill
+                // Panorama Central Liquid Glass Multi-Direction Guide Strip & Stitching Pill
                 AnimatedVisibility(
                     visible = uiState.cameraMode == CameraMode.PANORAMA && !uiState.isMoreDrawerExpanded,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(150)),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    PanoramaHudOverlay(uiState = uiState)
+                    PanoramaHudOverlay(
+                        uiState = uiState,
+                        livePreviewBitmap = panoramaPreviewBitmap
+                    )
                 }
 
                 // Timelapse Floating Interval Selector & Elapsed -> Output Duration HUD
@@ -1138,40 +1178,25 @@ fun CameraScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
 
-                // Floating Liquid Glass "Resume Edit" Draft Pill while an unfinished paused edit exists
+                // Floating Draggable Liquid Glass "Resume Edit" Draft Pill (default at top-left beside STU•D•O)
                 val activeDraft = uiState.activeEditorDraft
                 val showResumeDraftPill = activeDraft != null &&
                     !isFullScreenModalOpen &&
                     !uiState.isMoreDrawerExpanded &&
                     !uiState.isRecordingVideo &&
+                    !uiState.isPanoramaCapturing &&
+                    !uiState.isPanoramaStitching &&
                     uiState.countdownSecondsLeft == null
-                val placeResumeTop = uiState.cameraMode == CameraMode.PORTRAIT ||
-                    uiState.cameraMode == CameraMode.PRO ||
-                    uiState.cameraMode == CameraMode.TIMELAPSE ||
-                    uiState.isDualCaptureMode ||
-                    uiState.isSpotColorMode
-                AnimatedVisibility(
-                    visible = showResumeDraftPill,
-                    enter = fadeIn(tween(170)) + slideInVertically(tween(180)) { if (placeResumeTop) -it / 2 else it / 2 },
-                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { if (placeResumeTop) -it / 2 else it / 2 },
-                    modifier = if (placeResumeTop) {
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 64.dp)
-                    } else {
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 190.dp)
-                    }
-                ) {
-                    if (activeDraft != null) {
-                        ResumeEditFloatingPill(
-                            draft = activeDraft,
-                            onResume = { viewModel.resumeEditorDraft() }
-                        )
-                    }
+                if (activeDraft != null) {
+                    FloatingResumeEditOverlay(
+                        draft = activeDraft,
+                        visible = showResumeDraftPill,
+                        brandCapsuleBoundsInRoot = brandCapsuleBoundsInRoot,
+                        rightCapsuleBoundsInRoot = rightCapsuleBoundsInRoot,
+                        hudOriginInRoot = hudOriginInRoot,
+                        hapticsEnabled = uiState.isHapticFeedbackEnabled,
+                        onResume = { viewModel.resumeEditorDraft() }
+                    )
                 }
 
                 // Self-Timer Animated Countdown Overlay
@@ -1364,6 +1389,208 @@ fun CameraScreen(
 }
 
 @Composable
+internal fun FloatingResumeEditOverlay(
+    draft: com.example.editor.PhotoEditorDraft,
+    visible: Boolean,
+    brandCapsuleBoundsInRoot: Rect?,
+    rightCapsuleBoundsInRoot: Rect?,
+    hudOriginInRoot: Offset,
+    hapticsEnabled: Boolean,
+    onResume: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val haptic = rememberStuDOHaptic(hapticsEnabled)
+
+    val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("floating_resume_edit_bounds")
+    ) {
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val containerHeightPx = with(density) { maxHeight.toPx() }
+
+        val edgeMarginPx = with(density) { 8.dp.toPx() }
+        val topFallbackPx = statusTopPx + with(density) { 8.dp.toPx() }
+        val bottomSafePx = navBottomPx + with(density) { 12.dp.toPx() }
+        val gapBesideBrandPx = with(density) { 6.dp.toPx() }
+
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        var hasUserDragged by remember(draft.imageUriString, draft.updatedAtMillis) {
+            mutableStateOf(false)
+        }
+        var isDragging by remember { mutableStateOf(false) }
+
+        val offsetX = remember(draft.imageUriString, draft.updatedAtMillis) { Animatable(0f) }
+        val offsetY = remember(draft.imageUriString, draft.updatedAtMillis) { Animatable(0f) }
+
+        val pillW = pillSize.width.toFloat()
+        val pillH = pillSize.height.toFloat()
+        val minX = edgeMarginPx
+        val maxX = (containerWidthPx - pillW - edgeMarginPx).coerceAtLeast(minX)
+        val minY = (statusTopPx + with(density) { 2.dp.toPx() }).coerceAtMost(
+            (containerHeightPx - pillH - bottomSafePx).coerceAtLeast(0f)
+        )
+        val maxY = (containerHeightPx - pillH - bottomSafePx).coerceAtLeast(minY)
+
+        val latestMinX by rememberUpdatedState(minX)
+        val latestMaxX by rememberUpdatedState(maxX)
+        val latestMinY by rememberUpdatedState(minY)
+        val latestMaxY by rememberUpdatedState(maxY)
+
+        // Compute default top-left placement strictly right beside STU•D•O capsule:
+        // [ STU•D•O ] [ Resume Edit ]
+        val defaultPos = remember(
+            brandCapsuleBoundsInRoot,
+            rightCapsuleBoundsInRoot,
+            hudOriginInRoot,
+            pillW,
+            pillH,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            topFallbackPx
+        ) {
+            val brand = brandCapsuleBoundsInRoot
+            if (brand != null && brand.width > 0f && pillW > 0f && pillH > 0f) {
+                val besideX = (brand.right - hudOriginInRoot.x) + gapBesideBrandPx
+                val besideY = (brand.top - hudOriginInRoot.y) + ((brand.height - pillH) * 0.5f)
+                val rightLeft = rightCapsuleBoundsInRoot
+                    ?.takeIf { it.width > 0f }
+                    ?.let { it.left - hudOriginInRoot.x }
+                val fitsBesideRightCapsule = rightLeft == null ||
+                    (besideX + pillW <= rightLeft - with(density) { 4.dp.toPx() })
+                if (fitsBesideRightCapsule && besideX <= maxX) {
+                    Offset(
+                        x = besideX.coerceIn(minX, maxX),
+                        y = besideY.coerceIn(minY, maxY)
+                    )
+                } else {
+                    // Narrow-screen fallback: top-left directly under STU•D•O without colliding right capsule
+                    val underY = (brand.bottom - hudOriginInRoot.y) + with(density) { 6.dp.toPx() }
+                    Offset(
+                        x = (brand.left - hudOriginInRoot.x).coerceIn(minX, maxX),
+                        y = underY.coerceIn(minY, maxY)
+                    )
+                }
+            } else {
+                Offset(
+                    x = with(density) { 104.dp.toPx() }.coerceIn(minX, maxX),
+                    y = topFallbackPx.coerceIn(minY, maxY)
+                )
+            }
+        }
+
+        LaunchedEffect(
+            pillSize,
+            containerWidthPx,
+            containerHeightPx,
+            defaultPos,
+            hasUserDragged,
+            isDragging
+        ) {
+            if (pillSize.width <= 0 || pillSize.height <= 0 || containerWidthPx <= 0f) return@LaunchedEffect
+            if (!hasUserDragged) {
+                offsetX.snapTo(defaultPos.x)
+                offsetY.snapTo(defaultPos.y)
+            } else if (!isDragging) {
+                val clampedX = offsetX.value.coerceIn(minX, maxX)
+                val clampedY = offsetY.value.coerceIn(minY, maxY)
+                if (abs(offsetX.value - clampedX) > 0.5f) {
+                    launch {
+                        offsetX.animateTo(
+                            clampedX,
+                            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+                if (abs(offsetY.value - clampedY) > 0.5f) {
+                    launch {
+                        offsetY.animateTo(
+                            clampedY,
+                            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+            }
+        }
+
+        val dragScale by animateFloatAsState(
+            targetValue = if (isDragging) 1.05f else 1.0f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            label = "resume_edit_drag_scale"
+        )
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(170)) + scaleIn(initialScale = 0.92f, animationSpec = tween(170)),
+            exit = fadeOut(tween(130)) + scaleOut(targetScale = 0.92f, animationSpec = tween(130)),
+            modifier = Modifier
+                .onSizeChanged { pillSize = it }
+                .offset {
+                    IntOffset(
+                        x = offsetX.value.roundToInt(),
+                        y = offsetY.value.roundToInt()
+                    )
+                }
+                .graphicsLayer {
+                    scaleX = dragScale
+                    scaleY = dragScale
+                }
+        ) {
+            ResumeEditFloatingPill(
+                draft = draft,
+                onResume = onResume,
+                modifier = Modifier.pointerInput(draft.imageUriString, draft.updatedAtMillis) {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            hasUserDragged = true
+                            haptic.tick()
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            coroutineScope.launch {
+                                val targetX = offsetX.value.coerceIn(latestMinX, latestMaxX)
+                                val targetY = offsetY.value.coerceIn(latestMinY, latestMaxY)
+                                launch {
+                                    offsetX.animateTo(
+                                        targetX,
+                                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                    )
+                                }
+                                launch {
+                                    offsetY.animateTo(
+                                        targetY,
+                                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                    )
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            hasUserDragged = true
+                            coroutineScope.launch {
+                                offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(latestMinX, latestMaxX))
+                                offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(latestMinY, latestMaxY))
+                            }
+                        }
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
 internal fun ResumeEditFloatingPill(
     draft: com.example.editor.PhotoEditorDraft,
     onResume: () -> Unit,
@@ -1383,58 +1610,68 @@ internal fun ResumeEditFloatingPill(
     }
     val label = stringResource(R.string.camera_resume_edit)
 
-    Row(
+    Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0x9E14151B))
-            .border(
-                width = 1.dp,
-                color = com.example.ui.theme.ChampagneGold.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(24.dp)
-            )
             .clickable(onClick = onResume)
-            .padding(start = 7.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
             .testTag("camera_resume_edit_pill"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        contentAlignment = Alignment.Center
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(Color.White.copy(alpha = 0.09f))
-                .border(
-                    width = 0.8.dp,
-                    color = Color.White.copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(9.dp)
-                ),
-            contentAlignment = Alignment.Center
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    cornerRadius = 20.dp,
+                    topColor = Color(0xAA16161C),
+                    bottomColor = Color(0xC2101015),
+                    borderWidth = 1.dp,
+                    coolHighlightAlpha = 0.28f,
+                    warmHighlightAlpha = 0.10f,
+                    specularSheenAlpha = 0.14f,
+                    activeGlowColor = ChampagneGold
+                )
+                .padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (thumbBitmap != null) {
-                Image(
-                    bitmap = thumbBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = null,
-                    tint = com.example.ui.theme.ChampagneGold,
-                    modifier = Modifier.size(16.dp)
-                )
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color.White.copy(alpha = 0.09f))
+                    .border(
+                        width = 0.8.dp,
+                        color = ChampagneGold.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(7.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbBitmap != null) {
+                    Image(
+                        bitmap = thumbBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = ChampagneGold,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
-        }
 
-        Text(
-            text = label,
-            color = StuDOWhite,
-            fontFamily = PlusJakartaSansFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.5.sp,
-            maxLines = 1
-        )
+            Text(
+                text = label,
+                color = StuDOWhite,
+                fontFamily = PlusJakartaSansFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }

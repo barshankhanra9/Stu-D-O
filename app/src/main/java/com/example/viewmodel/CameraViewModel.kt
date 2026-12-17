@@ -124,6 +124,9 @@ class CameraViewModel(
     private val _instantThumbnailBitmap = MutableStateFlow<android.graphics.Bitmap?>(null)
     val instantThumbnailBitmap: StateFlow<android.graphics.Bitmap?> = _instantThumbnailBitmap.asStateFlow()
 
+    private val _panoramaPreviewBitmap = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val panoramaPreviewBitmap: StateFlow<android.graphics.Bitmap?> = _panoramaPreviewBitmap.asStateFlow()
+
     private var activeCamera: Camera? = null
     private var activeCameraControl: CameraControl? = null
     private var activeCameraInfo: CameraInfo? = null
@@ -371,6 +374,20 @@ class CameraViewModel(
         override fun getLastAutoExposureTimeNs(): Long = lastAutoExposureTimeNs
 
         override fun getLastAutoIso(): Int = lastAutoIso
+
+        override fun grabLatestPanoramaFrame(): com.example.mode.YuvFrameSnapshot? {
+            return sportsFrameRingBuffer.grabLatestFrame()
+        }
+
+        override fun releasePanoramaFrame(snapshot: com.example.mode.YuvFrameSnapshot) {
+            sportsFrameRingBuffer.release(snapshot)
+        }
+
+        override fun onPanoramaPreviewUpdated(bitmap: android.graphics.Bitmap?) {
+            _panoramaPreviewBitmap.value = bitmap
+        }
+
+        override fun getTargetRotation(): Int = currentTargetRotation
     }
 
     private val modeRegistry = com.example.mode.CameraModeRegistry(modeControllerHost)
@@ -1448,9 +1465,12 @@ class CameraViewModel(
                 isOemBokehExtensionActive = false
                 portraitPipelineManager.onEnterPortraitMode()
             }
-            if (currentMode == CameraMode.SPORTS && mode != CameraMode.SPORTS) {
+            if ((currentMode == CameraMode.SPORTS && mode != CameraMode.SPORTS) ||
+                (currentMode == CameraMode.PANORAMA && mode != CameraMode.PANORAMA)
+            ) {
                 sportsFrameRingBuffer.clear()
-                if (_uiState.value.showFocusRing) {
+                _panoramaPreviewBitmap.value = null
+                if (currentMode == CameraMode.SPORTS && _uiState.value.showFocusRing) {
                     scheduleFocusIdleFade(dimDelayMs = 800L, hideAfterDimDelayMs = 600L)
                 }
             }

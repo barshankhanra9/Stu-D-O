@@ -92,6 +92,10 @@ interface ModeControllerHost {
     )
     fun getLastAutoExposureTimeNs(): Long
     fun getLastAutoIso(): Int
+    fun grabLatestPanoramaFrame(): YuvFrameSnapshot? = null
+    fun releasePanoramaFrame(snapshot: YuvFrameSnapshot) {}
+    fun onPanoramaPreviewUpdated(bitmap: Bitmap?) {}
+    fun getTargetRotation(): Int = android.view.Surface.ROTATION_0
 }
 
 interface CameraModeController {
