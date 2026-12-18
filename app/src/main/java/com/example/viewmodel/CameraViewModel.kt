@@ -157,6 +157,7 @@ class CameraViewModel(
     private var mediaStoreObserver: android.database.ContentObserver? = null
     private var screenFlashTimeoutJob: Job? = null
     private var nightCaptureJob: Job? = null
+    private var diagnosticsProbeJob: Job? = null
     private val captureTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
     private var mediaSound: MediaActionSound? = null
@@ -5742,17 +5743,63 @@ class CameraViewModel(
     }
 
     fun openDiagnostics() {
-        val report = capabilityDetector.generateDiagnosticReport(_uiState.value.oemEnhancementMode)
+        val state = _uiState.value
+        val activeCamId = if (state.lensFacing == CameraSelector.LENS_FACING_FRONT) {
+            getActiveLensCapability(isFront = true)?.cameraId
+        } else {
+            state.activeRearCameraId ?: getActiveLensCapability(isFront = false)?.cameraId
+        }
+        val immediate = capabilityDetector.buildImmediateDashboardSnapshot(
+            oemMode = state.oemEnhancementMode,
+            activeCameraId = activeCamId,
+            activeFacing = state.lensFacing,
+            capturePriority = state.capturePriority,
+            isHdrSettingEnabled = state.isHdrEnabled
+        )
         _uiState.update {
             it.copy(
                 isDiagnosticsDialogOpen = true,
-                diagnosticReportText = report
+                diagnosticReportText = immediate.plainTextReport,
+                diagnosticsDashboardData = immediate,
+                isDiagnosticsProbing = true
             )
+        }
+        diagnosticsProbeJob?.cancel()
+        diagnosticsProbeJob = viewModelScope.launch {
+            val probed = try {
+                capabilityDetector.probeDiagnosticsDashboard(
+                    oemMode = state.oemEnhancementMode,
+                    activeCameraId = activeCamId,
+                    activeFacing = state.lensFacing,
+                    capturePriority = state.capturePriority,
+                    isHdrSettingEnabled = state.isHdrEnabled
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            _uiState.update { cur ->
+                if (probed != null) {
+                    cur.copy(
+                        diagnosticReportText = probed.plainTextReport,
+                        diagnosticsDashboardData = probed,
+                        isDiagnosticsProbing = false
+                    )
+                } else {
+                    cur.copy(isDiagnosticsProbing = false)
+                }
+            }
         }
     }
 
     fun closeDiagnostics() {
-        _uiState.update { it.copy(isDiagnosticsDialogOpen = false) }
+        diagnosticsProbeJob?.cancel()
+        diagnosticsProbeJob = null
+        _uiState.update {
+            it.copy(
+                isDiagnosticsDialogOpen = false,
+                isDiagnosticsProbing = false
+            )
+        }
     }
 
     fun toggleQuickSettings() {

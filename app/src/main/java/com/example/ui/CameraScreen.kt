@@ -1329,7 +1329,9 @@ fun CameraScreen(
             if (uiState.isDiagnosticsDialogOpen) {
                 CameraDiagnosticsDialog(
                     reportText = uiState.diagnosticReportText,
-                    onDismiss = { viewModel.closeDiagnostics() }
+                    onDismiss = { viewModel.closeDiagnostics() },
+                    dashboardData = uiState.diagnosticsDashboardData,
+                    isProbing = uiState.isDiagnosticsProbing
                 )
             }
         }

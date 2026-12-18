@@ -172,6 +172,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.mlkit.segmentation.selfie)
   implementation(libs.mlkit.subject.segmentation)
+  implementation(libs.opencv)
   implementation(libs.play.services.base)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)

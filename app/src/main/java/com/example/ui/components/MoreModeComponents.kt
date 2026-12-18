@@ -789,6 +789,27 @@ fun PanoramaHudOverlay(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(12.dp),
+                            cornerRadius = 12.dp,
+                            topColor = PanoramaGlassFill,
+                            bottomColor = PanoramaGlassBottom,
+                            borderWidth = 1.dp
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${uiState.panoramaFramesCaptured}/${uiState.panoramaMaxFrames} FRAMES",
+                        color = ChampagneGold,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             } else {
                 // Horizontal Liquid Glass Guide Container (Auto-Detecting / L -> R / R -> L)
                 Column(
@@ -900,7 +921,7 @@ fun PanoramaHudOverlay(
                     ) {
                         Text(
                             text = if (uiState.isPanoramaCapturing) {
-                                "${uiState.panoramaFramesCaptured} STRIPS"
+                                "${uiState.panoramaFramesCaptured}/${uiState.panoramaMaxFrames} FRAMES"
                             } else {
                                 stringResource(R.string.mode_panorama_sub)
                             },

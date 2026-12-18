@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             com.example.editor.EditorDraftManager.clearDraftFilesOnExit(applicationContext)
         }
+        com.example.mode.OpenCvRuntime.ensureInitialized()
 
         // Handle cold-launch external gallery/share intents cleanly once
         if (savedInstanceState == null) {

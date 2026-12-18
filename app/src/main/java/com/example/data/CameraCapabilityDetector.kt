@@ -3,16 +3,30 @@ package com.example.data
 import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.Rect
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
-import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Build
 import android.util.Range
 import android.util.Size
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.core.CameraSelector
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import com.example.mode.OpenCvRuntime
+import com.example.model.CapturePriority
 import com.example.model.VideoFpsOption
 import com.example.model.VideoQualityOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.coroutines.resume
 
 data class PhysicalCameraSubSensor(
     val physicalId: String,
@@ -25,8 +39,11 @@ data class PhysicalCameraSubSensor(
     val maxResolutionRawSizes: List<Size>,
     val isUhrSupported: Boolean,
     val availableFocalLengths: List<Float> = emptyList(),
+    val availableApertures: List<Float> = emptyList(),
     val minimumFocusDistance: Float = 0f,
     val sensorPhysicalSizeMm: android.util.SizeF? = null,
+    val zoomRatioRange: Range<Float>? = null,
+    val maxDigitalZoom: Float = 1f,
     val proCapabilities: com.example.model.ProCameraCapabilities = com.example.model.ProCameraCapabilities(),
     val isDepthOutputSupported: Boolean = false,
     val depth16Sizes: List<Size> = emptyList(),
@@ -39,6 +56,7 @@ data class PhysicalCameraSubSensor(
 data class CameraSensorCapability(
     val cameraId: String,
     val facing: String,
+    val facingInt: Int = CameraCharacteristics.LENS_FACING_BACK,
     val hardwareLevel: String,
     val pixelArraySize: Size?,
     val activeArraySize: Rect? = null,
@@ -68,19 +86,33 @@ data class CameraSensorCapability(
     val isVideoRecordingSupported: Boolean = false,
     val isVideoStabilizationSupported: Boolean = false,
     val isOisSupported: Boolean = false,
+    val eisModesList: List<String> = emptyList(),
+    val oisModesList: List<String> = emptyList(),
     val targetFpsRanges: List<Range<Int>> = emptyList(),
     val highSpeedVideoFpsRanges: List<Range<Int>> = emptyList(),
     val highSpeedVideoSizes: List<Size> = emptyList(),
     val supportedSlowMotionFps: List<Int> = listOf(60),
     val availableFocalLengths: List<Float> = emptyList(),
+    val availableApertures: List<Float> = emptyList(),
     val minimumFocusDistance: Float = 0f,
     val sensorPhysicalSizeMm: android.util.SizeF? = null,
+    val zoomRatioRange: Range<Float>? = null,
+    val maxDigitalZoom: Float = 1f,
+    val isManualSensorSupported: Boolean = false,
+    val isManualPostProcessingSupported: Boolean = false,
+    val hasIsoRange: Boolean = false,
+    val hasExposureTimeRange: Boolean = false,
+    val hasAeCompensationRange: Boolean = false,
+    val availableAwbModesCount: Int = 0,
     val isDepthOutputSupported: Boolean = false,
     val depth16Sizes: List<Size> = emptyList(),
     val depthPointCloudSizes: List<Size> = emptyList()
 ) {
     val primaryFocalLengthMm: Float?
         get() = availableFocalLengths.firstOrNull { it.isFinite() && it > 0f }
+
+    val primaryApertureF: Float?
+        get() = availableApertures.firstOrNull { it.isFinite() && it > 0f }
 
     val maxGenuineJpegMegapixels: Double
         get() = (highestGenuineJpegSize.width.toDouble() * highestGenuineJpegSize.height.toDouble()) / 1_000_000.0
@@ -797,8 +829,20 @@ class CameraCapabilityDetector(private val context: Context) {
 
                     val pFocalLengths = physChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                         ?.filter { it.isFinite() && it > 0f } ?: emptyList()
+                    val pApertures = physChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                        ?.filter { it.isFinite() && it > 0f } ?: emptyList()
                     val pMinFocusDist = physChars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
                     val pSensorPhysSize = physChars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                    val pZoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            physChars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val pMaxDigitalZoom = physChars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
                     val pProCaps = parseProCapabilities(physChars)
                     val pCapsAll = physChars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
                     val pDepth16Sizes = try {
@@ -827,8 +871,11 @@ class CameraCapabilityDetector(private val context: Context) {
                             maxResolutionRawSizes = pMaxResRaw.sortedByDescending { it.width.toLong() * it.height.toLong() },
                             isUhrSupported = pUhrSupported,
                             availableFocalLengths = pFocalLengths,
+                            availableApertures = pApertures,
                             minimumFocusDistance = pMinFocusDist,
                             sensorPhysicalSizeMm = pSensorPhysSize,
+                            zoomRatioRange = pZoomRange,
+                            maxDigitalZoom = pMaxDigitalZoom,
                             proCapabilities = pProCaps,
                             isDepthOutputSupported = pDepthSupported,
                             depth16Sizes = pDepth16Sizes.sortedByDescending { it.width.toLong() * it.height.toLong() },
@@ -858,13 +905,52 @@ class CameraCapabilityDetector(private val context: Context) {
         val proCaps = parseProCapabilities(chars)
         val sensorMinFocusDist = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val sensorPhysSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val availableApertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+            ?.filter { it.isFinite() && it > 0f } ?: emptyList()
+        val zoomRatioRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+        val maxDigitalZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        val isManualSensorSupported = availableCapabilities.contains(
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+        )
+        val isManualPostProcessingSupported = availableCapabilities.contains(
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING
+        )
+        val hasIsoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) != null
+        val hasExposureTimeRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) != null
+        val aeCompRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        val hasAeCompRange = aeCompRange != null && aeCompRange.lower < aeCompRange.upper
+        val availableAwbModesCount = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.size ?: 0
 
         // Dynamic Video Capabilities Detection
-        val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-        val isVideoStabSupported = stabModes?.contains(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
+        val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
+        val eisModesList = stabModes.map { mode ->
+            when (mode) {
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF -> "OFF"
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "EIS ON"
+                2 -> "PREVIEW_STAB"
+                else -> "MODE_$mode"
+            }
+        }
+        val isVideoStabSupported = stabModes.contains(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON) ||
+            stabModes.contains(2)
 
-        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-        val isOisSupported = oisModes?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: intArrayOf()
+        val oisModesList = oisModes.map { mode ->
+            when (mode) {
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF -> "OFF"
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON -> "OIS ON"
+                else -> "MODE_$mode"
+            }
+        }
+        val isOisSupported = oisModes.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON)
 
         val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
         val highSpeedFpsRanges = try {
@@ -1050,6 +1136,7 @@ class CameraCapabilityDetector(private val context: Context) {
         return CameraSensorCapability(
             cameraId = id,
             facing = facing,
+            facingInt = facingInt,
             hardwareLevel = hwLevel,
             pixelArraySize = pixelArray,
             activeArraySize = activeArray,
@@ -1079,13 +1166,24 @@ class CameraCapabilityDetector(private val context: Context) {
             isVideoRecordingSupported = isVideoSupported,
             isVideoStabilizationSupported = isVideoStabSupported,
             isOisSupported = isOisSupported,
+            eisModesList = eisModesList,
+            oisModesList = oisModesList,
             targetFpsRanges = fpsRanges.toList(),
             highSpeedVideoFpsRanges = highSpeedFpsRanges.toList(),
             highSpeedVideoSizes = highSpeedVideoSizes.toList(),
             supportedSlowMotionFps = slowMoFpsList,
             availableFocalLengths = availableFocalLengths,
+            availableApertures = availableApertures,
             minimumFocusDistance = sensorMinFocusDist,
             sensorPhysicalSizeMm = sensorPhysSize,
+            zoomRatioRange = zoomRatioRange,
+            maxDigitalZoom = maxDigitalZoom,
+            isManualSensorSupported = isManualSensorSupported,
+            isManualPostProcessingSupported = isManualPostProcessingSupported,
+            hasIsoRange = hasIsoRange,
+            hasExposureTimeRange = hasExposureTimeRange,
+            hasAeCompensationRange = hasAeCompRange,
+            availableAwbModesCount = availableAwbModesCount,
             isDepthOutputSupported = isDepthOutputSupported || physicalSubSensors.any { it.isDepthOutputSupported },
             depth16Sizes = depth16Sizes.sortedByDescending { it.width.toLong() * it.height.toLong() },
             depthPointCloudSizes = depthPointCloudSizes.sortedByDescending { it.width.toLong() * it.height.toLong() }
@@ -1243,21 +1341,642 @@ class CameraCapabilityDetector(private val context: Context) {
         )
     }
 
+    fun probeMotionSensors(): MotionSensorTelemetry {
+        val sensorManager = try {
+            context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        } catch (_: Throwable) {
+            null
+        }
+        val rotVec = try { sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) } catch (_: Throwable) { null }
+        val gameRotVec = try { sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) } catch (_: Throwable) { null }
+        val gyro = try { sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) } catch (_: Throwable) { null }
+        val accel = try { sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) } catch (_: Throwable) { null }
+
+        val entries = listOf(
+            MotionSensorEntry(
+                sensorTypeName = "TYPE_ROTATION_VECTOR",
+                isAvailable = rotVec != null,
+                hardwareName = rotVec?.name,
+                vendor = rotVec?.vendor,
+                maxRange = rotVec?.maximumRange
+            ),
+            MotionSensorEntry(
+                sensorTypeName = "TYPE_GAME_ROTATION_VECTOR",
+                isAvailable = gameRotVec != null,
+                hardwareName = gameRotVec?.name,
+                vendor = gameRotVec?.vendor,
+                maxRange = gameRotVec?.maximumRange
+            ),
+            MotionSensorEntry(
+                sensorTypeName = "TYPE_GYROSCOPE",
+                isAvailable = gyro != null,
+                hardwareName = gyro?.name,
+                vendor = gyro?.vendor,
+                maxRange = gyro?.maximumRange
+            ),
+            MotionSensorEntry(
+                sensorTypeName = "TYPE_ACCELEROMETER",
+                isAvailable = accel != null,
+                hardwareName = accel?.name,
+                vendor = accel?.vendor,
+                maxRange = accel?.maximumRange
+            )
+        )
+
+        val (source, status) = when {
+            rotVec != null -> "Quaternion Rotation Vector (${rotVec.name})" to DiagnosticPillStatus.NATIVE_HARDWARE
+            gameRotVec != null -> "Game Rotation Vector Quaternion Fallback (${gameRotVec.name})" to DiagnosticPillStatus.FALLBACK_ACTIVE
+            gyro != null -> "Gyroscope Quaternion Integration Fallback (${gyro.name})" to DiagnosticPillStatus.FALLBACK_ACTIVE
+            accel != null -> "Accelerometer Gravity Vector Only (Limited Sweep Tracking)" to DiagnosticPillStatus.FALLBACK_ACTIVE
+            else -> "No Hardware Motion Sensors Detected" to DiagnosticPillStatus.UNSUPPORTED
+        }
+
+        return MotionSensorTelemetry(
+            activeTrackingSource = source,
+            status = status,
+            sensors = entries
+        )
+    }
+
+    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+    private fun selectorForCamera(cameraId: String, facingInt: Int): CameraSelector {
+        return CameraSelector.Builder()
+            .addCameraFilter { infos ->
+                val exact = infos.filter { info ->
+                    try {
+                        Camera2CameraInfo.from(info).cameraId == cameraId
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                exact.ifEmpty { infos }
+            }
+            .let { builder ->
+                when (facingInt) {
+                    CameraCharacteristics.LENS_FACING_BACK -> builder.requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                    CameraCharacteristics.LENS_FACING_FRONT -> builder.requireLensFacing(CameraSelector.LENS_FACING_FRONT)
+                    else -> builder
+                }
+            }
+            .build()
+    }
+
+    suspend fun probeDiagnosticsDashboard(
+        oemMode: com.example.model.OemEnhancementMode = com.example.model.OemEnhancementMode.AUTOMATIC,
+        activeCameraId: String? = null,
+        activeFacing: Int = CameraSelector.LENS_FACING_BACK,
+        capturePriority: CapturePriority = CapturePriority.LATENCY,
+        isHdrSettingEnabled: Boolean = false
+    ): DiagnosticsDashboardData = withContext(Dispatchers.Default) {
+        val cameras = detectAllCameras(forceRefresh = true)
+        val oemRegistry = com.example.oem.OemAdapterRegistry()
+        val activeOemAdapter = oemRegistry.resolveActiveAdapter(context, oemMode)
+        val motionTelemetry = probeMotionSensors()
+        val openCvReady = try {
+            OpenCvRuntime.ensureInitialized()
+        } catch (_: Throwable) {
+            false
+        }
+
+        val mainExecutor = try {
+            ContextCompat.getMainExecutor(context)
+        } catch (_: Throwable) {
+            java.util.concurrent.Executor { it.run() }
+        }
+
+        val cameraProvider: ProcessCameraProvider? = withTimeoutOrNull(1800L) {
+            try {
+                val future = ProcessCameraProvider.getInstance(context.applicationContext)
+                suspendCancellableCoroutine { cont ->
+                    future.addListener(
+                        {
+                            try {
+                                if (cont.isActive) cont.resume(future.get())
+                            } catch (_: Throwable) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                        mainExecutor
+                    )
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        val extensionsManager: ExtensionsManager? = if (cameraProvider != null) {
+            withTimeoutOrNull(1800L) {
+                try {
+                    val extFuture = ExtensionsManager.getInstanceAsync(context.applicationContext, cameraProvider)
+                    suspendCancellableCoroutine { cont ->
+                        extFuture.addListener(
+                            {
+                                try {
+                                    if (cont.isActive) cont.resume(extFuture.get())
+                                } catch (_: Throwable) {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            },
+                            mainExecutor
+                        )
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+
+        val lensExtensionMap = mutableMapOf<String, LensExtensionSupport>()
+        for (cam in cameras) {
+            val selector = selectorForCamera(cam.cameraId, cam.facingInt)
+            val isHdrAvail = try {
+                extensionsManager?.isExtensionAvailable(selector, ExtensionMode.HDR)
+            } catch (_: Throwable) {
+                null
+            }
+            val isBokehAvail = try {
+                extensionsManager?.isExtensionAvailable(selector, ExtensionMode.BOKEH)
+            } catch (_: Throwable) {
+                null
+            }
+            val isNightAvail = try {
+                extensionsManager?.isExtensionAvailable(selector, ExtensionMode.NIGHT)
+            } catch (_: Throwable) {
+                null
+            }
+            val isZslSupported = try {
+                cameraProvider?.getCameraInfo(selector)?.isZslSupported
+            } catch (_: Throwable) {
+                null
+            }
+            lensExtensionMap[cam.cameraId] = LensExtensionSupport(
+                cameraId = cam.cameraId,
+                isHdrExtensionAvailable = isHdrAvail,
+                isBokehExtensionAvailable = isBokehAvail,
+                isNightExtensionAvailable = isNightAvail,
+                isZslSupported = isZslSupported
+            )
+        }
+
+        val activeCam = cameras.firstOrNull { it.cameraId == activeCameraId }
+            ?: cameras.firstOrNull { it.facingInt == activeFacing }
+            ?: cameras.firstOrNull()
+        val activeExt = activeCam?.let { lensExtensionMap[it.cameraId] }
+
+        val coreEngines = listOf(
+            DiagnosticEngineBadge(
+                name = "OpenCV Stitcher",
+                status = if (openCvReady) DiagnosticPillStatus.SUPPORTED else DiagnosticPillStatus.UNSUPPORTED,
+                pillLabel = if (openCvReady) "SUPPORTED" else "UNSUPPORTED",
+                detail = if (openCvReady) {
+                    "OpenCV Stitcher.PANORAMA native library initialized"
+                } else {
+                    OpenCvRuntime.lastInitError ?: "OpenCV native initialization failed"
+                }
+            ),
+            DiagnosticEngineBadge(
+                name = "CameraX Provider",
+                status = if (cameraProvider != null) DiagnosticPillStatus.NATIVE_HARDWARE else DiagnosticPillStatus.FALLBACK_ACTIVE,
+                pillLabel = if (cameraProvider != null) "NATIVE HARDWARE" else "FALLBACK ACTIVE",
+                detail = if (cameraProvider != null) {
+                    "ProcessCameraProvider bound (${cameras.size} Camera2 HAL nodes)"
+                } else {
+                    "CameraManager HAL inspection active (Provider unavailable in current context)"
+                }
+            ),
+            DiagnosticEngineBadge(
+                name = "ExtensionsManager",
+                status = when {
+                    extensionsManager != null -> DiagnosticPillStatus.SUPPORTED
+                    cameraProvider != null -> DiagnosticPillStatus.FALLBACK_ACTIVE
+                    else -> DiagnosticPillStatus.UNSUPPORTED
+                },
+                pillLabel = when {
+                    extensionsManager != null -> "SUPPORTED"
+                    cameraProvider != null -> "FALLBACK ACTIVE"
+                    else -> "UNSUPPORTED"
+                },
+                detail = if (extensionsManager != null) {
+                    "CameraX Vendor Extensions probed per lens"
+                } else {
+                    "Vendor ExtensionsManager unavailable; using Camera2 + GL/Software pipelines"
+                }
+            )
+        )
+
+        val totalPhysicalCount = cameras.flatMap { it.physicalCameraIds }.distinct().size
+        val deviceOverview = DeviceOverviewTelemetry(
+            manufacturer = Build.MANUFACTURER.orEmpty().ifBlank { "Unknown" },
+            model = Build.MODEL.orEmpty().ifBlank { "Unknown" },
+            device = Build.DEVICE.orEmpty().ifBlank { "Unknown" },
+            hardware = Build.HARDWARE.orEmpty().ifBlank { "Unknown" },
+            androidRelease = Build.VERSION.RELEASE.orEmpty().ifBlank { "Unknown" },
+            sdkInt = Build.VERSION.SDK_INT,
+            totalLogicalCameras = cameras.size,
+            totalPhysicalCameras = totalPhysicalCount,
+            cameraIds = cameras.map { it.cameraId },
+            activeOemEngineName = activeOemAdapter.adapterName,
+            oemModeName = oemMode.displayName,
+            coreEngines = coreEngines
+        )
+
+        val featureMatrix = buildFeatureHealthMatrix(
+            activeCam = activeCam,
+            activeExt = activeExt,
+            capturePriority = capturePriority,
+            isHdrSettingEnabled = isHdrSettingEnabled,
+            motionTelemetry = motionTelemetry,
+            openCvReady = openCvReady
+        )
+
+        val captureMap = cameras.mapNotNull { cam ->
+            getCaptureTestResult(cam.cameraId)?.let { cam.cameraId to it }
+        }.toMap()
+        val records = resolutionCaptureRecords.toList()
+        val report = buildDiagnosticReportText(
+            cameras = cameras,
+            deviceOverview = deviceOverview,
+            featureMatrix = featureMatrix,
+            lensExtensionMap = lensExtensionMap,
+            motionTelemetry = motionTelemetry,
+            oemMode = oemMode
+        )
+
+        DiagnosticsDashboardData(
+            generatedTimestampMs = System.currentTimeMillis(),
+            activeCameraId = activeCam?.cameraId,
+            deviceOverview = deviceOverview,
+            featureHealthMatrix = featureMatrix,
+            cameras = cameras,
+            lensExtensionMap = lensExtensionMap,
+            motionSensors = motionTelemetry,
+            captureVerificationMap = captureMap,
+            shutterRecords = records,
+            plainTextReport = report
+        )
+    }
+
+    fun buildImmediateDashboardSnapshot(
+        oemMode: com.example.model.OemEnhancementMode = com.example.model.OemEnhancementMode.AUTOMATIC,
+        activeCameraId: String? = null,
+        activeFacing: Int = CameraSelector.LENS_FACING_BACK,
+        capturePriority: CapturePriority = CapturePriority.LATENCY,
+        isHdrSettingEnabled: Boolean = false
+    ): DiagnosticsDashboardData {
+        val cameras = detectAllCameras(forceRefresh = true)
+        val oemRegistry = com.example.oem.OemAdapterRegistry()
+        val activeOemAdapter = oemRegistry.resolveActiveAdapter(context, oemMode)
+        val motionTelemetry = probeMotionSensors()
+        val openCvReady = try { OpenCvRuntime.ensureInitialized() } catch (_: Throwable) { false }
+        val activeCam = cameras.firstOrNull { it.cameraId == activeCameraId }
+            ?: cameras.firstOrNull { it.facingInt == activeFacing }
+            ?: cameras.firstOrNull()
+        val coreEngines = listOf(
+            DiagnosticEngineBadge(
+                name = "OpenCV Stitcher",
+                status = if (openCvReady) DiagnosticPillStatus.SUPPORTED else DiagnosticPillStatus.UNSUPPORTED,
+                pillLabel = if (openCvReady) "SUPPORTED" else "UNSUPPORTED",
+                detail = if (openCvReady) {
+                    "OpenCV Stitcher.PANORAMA native library initialized"
+                } else {
+                    OpenCvRuntime.lastInitError ?: "OpenCV native initialization failed"
+                }
+            ),
+            DiagnosticEngineBadge(
+                name = "CameraX Provider",
+                status = DiagnosticPillStatus.FALLBACK_ACTIVE,
+                pillLabel = "PROBING...",
+                detail = "Querying ProcessCameraProvider & Camera2 HAL nodes"
+            ),
+            DiagnosticEngineBadge(
+                name = "ExtensionsManager",
+                status = DiagnosticPillStatus.FALLBACK_ACTIVE,
+                pillLabel = "PROBING...",
+                detail = "Querying Vendor Extensions per lens"
+            )
+        )
+        val totalPhysicalCount = cameras.flatMap { it.physicalCameraIds }.distinct().size
+        val deviceOverview = DeviceOverviewTelemetry(
+            manufacturer = Build.MANUFACTURER.orEmpty().ifBlank { "Unknown" },
+            model = Build.MODEL.orEmpty().ifBlank { "Unknown" },
+            device = Build.DEVICE.orEmpty().ifBlank { "Unknown" },
+            hardware = Build.HARDWARE.orEmpty().ifBlank { "Unknown" },
+            androidRelease = Build.VERSION.RELEASE.orEmpty().ifBlank { "Unknown" },
+            sdkInt = Build.VERSION.SDK_INT,
+            totalLogicalCameras = cameras.size,
+            totalPhysicalCameras = totalPhysicalCount,
+            cameraIds = cameras.map { it.cameraId },
+            activeOemEngineName = activeOemAdapter.adapterName,
+            oemModeName = oemMode.displayName,
+            coreEngines = coreEngines
+        )
+        val featureMatrix = buildFeatureHealthMatrix(
+            activeCam = activeCam,
+            activeExt = null,
+            capturePriority = capturePriority,
+            isHdrSettingEnabled = isHdrSettingEnabled,
+            motionTelemetry = motionTelemetry,
+            openCvReady = openCvReady
+        )
+        val captureMap = cameras.mapNotNull { cam ->
+            getCaptureTestResult(cam.cameraId)?.let { cam.cameraId to it }
+        }.toMap()
+        val records = resolutionCaptureRecords.toList()
+        val report = buildDiagnosticReportText(
+            cameras = cameras,
+            deviceOverview = deviceOverview,
+            featureMatrix = featureMatrix,
+            lensExtensionMap = emptyMap(),
+            motionTelemetry = motionTelemetry,
+            oemMode = oemMode
+        )
+        return DiagnosticsDashboardData(
+            generatedTimestampMs = System.currentTimeMillis(),
+            activeCameraId = activeCam?.cameraId,
+            deviceOverview = deviceOverview,
+            featureHealthMatrix = featureMatrix,
+            cameras = cameras,
+            lensExtensionMap = emptyMap(),
+            motionSensors = motionTelemetry,
+            captureVerificationMap = captureMap,
+            shutterRecords = records,
+            plainTextReport = report
+        )
+    }
+
+    private fun buildFeatureHealthMatrix(
+        activeCam: CameraSensorCapability?,
+        activeExt: LensExtensionSupport?,
+        capturePriority: CapturePriority,
+        isHdrSettingEnabled: Boolean,
+        motionTelemetry: MotionSensorTelemetry,
+        openCvReady: Boolean
+    ): List<FeatureHealthRow> {
+        val camLabel = activeCam?.let { "Cam ${it.cameraId}" } ?: "Active Lens"
+
+        // 1. Standard & Hi-Res Capture
+        val zslFlag = activeExt?.isZslSupported
+        val activeCapturePipeline = if (capturePriority == CapturePriority.LATENCY) {
+            "MINIMIZE_LATENCY"
+        } else {
+            "MAXIMIZE_QUALITY"
+        }
+        val zslNote = when (zslFlag) {
+            true -> "ZSL HAL supported (intentionally bypassed to preserve full >8MP streams)"
+            false -> "ZSL HAL not exposed"
+            null -> "ZSL flag unprobed"
+        }
+        val maxResMapNote = if (activeCam?.hasMaxResolutionMap == true) {
+            "SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION exposed (${activeCam.maxResolutionJpegSizes.size} sizes)"
+        } else {
+            "MAXIMUM_RESOLUTION HAL map not exposed; using ${if ((activeCam?.highResolutionJpegSizes?.size ?: 0) > 0) "High-Res Stall" else "Standard"} stream"
+        }
+        val standardRow = FeatureHealthRow(
+            id = "standard_hires",
+            title = "Standard & Hi-Res Capture",
+            status = when {
+                activeCam == null -> DiagnosticPillStatus.UNSUPPORTED
+                activeCam.hasMaxResolutionMap || activeCam.hardwareLevel in listOf("FULL", "LEVEL_3") -> DiagnosticPillStatus.NATIVE_HARDWARE
+                else -> DiagnosticPillStatus.SUPPORTED
+            },
+            pillLabel = when {
+                activeCam == null -> "UNSUPPORTED"
+                activeCam.hasMaxResolutionMap || activeCam.hardwareLevel in listOf("FULL", "LEVEL_3") -> "NATIVE HARDWARE"
+                else -> "SUPPORTED"
+            },
+            explanation = "$activeCapturePipeline active ($camLabel) • $zslNote • $maxResMapNote."
+        )
+
+        // 2. HDR Mode
+        val hdrAvail = activeExt?.isHdrExtensionAvailable == true
+        val hdrRow = FeatureHealthRow(
+            id = "hdr_mode",
+            title = "HDR Mode",
+            status = if (hdrAvail) DiagnosticPillStatus.NATIVE_HARDWARE else DiagnosticPillStatus.FALLBACK_ACTIVE,
+            pillLabel = if (hdrAvail) "NATIVE HARDWARE" else "FALLBACK ACTIVE",
+            explanation = if (hdrAvail) {
+                "Native OEM HDR Extension (ExtensionMode.HDR) active on $camLabel${if (!isHdrSettingEnabled) " (toggle currently OFF)" else ""}."
+            } else {
+                "ExtensionMode.HDR unavailable on $camLabel; Software HDR Tone-Mapping (HdrToneMapper) fallback active."
+            }
+        )
+
+        // 3. Portrait Mode
+        val bokehAvail = activeExt?.isBokehExtensionAvailable == true
+        val depthAvail = activeCam?.isDepthOutputSupported == true
+        val portraitRow = FeatureHealthRow(
+            id = "portrait_mode",
+            title = "Portrait Mode",
+            status = if (bokehAvail || depthAvail) DiagnosticPillStatus.NATIVE_HARDWARE else DiagnosticPillStatus.FALLBACK_ACTIVE,
+            pillLabel = if (bokehAvail || depthAvail) "NATIVE HARDWARE" else "FALLBACK ACTIVE",
+            explanation = when {
+                bokehAvail -> "Hardware / OEM Bokeh Extension (ExtensionMode.BOKEH) supported on $camLabel${if (depthAvail) " with DEPTH_OUTPUT" else ""}."
+                depthAvail -> "Hardware DEPTH_OUTPUT / DEPTH16 sensor map active on $camLabel (OEM Bokeh unavailable)."
+                else -> "ExtensionMode.BOKEH & DEPTH_OUTPUT absent on $camLabel; Software Portrait Depth Fallback (AI + GL Bokeh) active."
+            }
+        )
+
+        // 4. Night Mode
+        val nightAvail = activeExt?.isNightExtensionAvailable == true
+        val nightRow = FeatureHealthRow(
+            id = "night_mode",
+            title = "Night Mode",
+            status = if (nightAvail) DiagnosticPillStatus.NATIVE_HARDWARE else DiagnosticPillStatus.FALLBACK_ACTIVE,
+            pillLabel = if (nightAvail) "NATIVE HARDWARE" else "FALLBACK ACTIVE",
+            explanation = if (nightAvail) {
+                "Native OEM Night Extension (ExtensionMode.NIGHT) active on $camLabel."
+            } else {
+                "ExtensionMode.NIGHT unavailable on $camLabel; Multi-Frame Software Stacking Fallback active."
+            }
+        )
+
+        // 5. RAW / DNG Capture
+        val allRawSizes = ((activeCam?.standardRawSizes ?: emptyList()) + (activeCam?.maxResolutionRawSizes ?: emptyList()))
+            .distinctBy { it.width to it.height }
+            .sortedByDescending { it.width.toLong() * it.height.toLong() }
+        val rawSupported = activeCam?.isRawSupported == true && allRawSizes.isNotEmpty()
+        val rawSizesStr = allRawSizes.take(2).joinToString(", ") { "${it.width}×${it.height}" }
+        val rawRow = FeatureHealthRow(
+            id = "raw_dng",
+            title = "RAW / DNG Capture",
+            status = if (rawSupported) DiagnosticPillStatus.SUPPORTED else DiagnosticPillStatus.UNSUPPORTED,
+            pillLabel = if (rawSupported) "SUPPORTED" else "UNSUPPORTED",
+            explanation = if (rawSupported) {
+                "REQUEST_AVAILABLE_CAPABILITIES_RAW supported on $camLabel ($rawSizesStr${if (allRawSizes.size > 2) " +${allRawSizes.size - 2}" else ""})."
+            } else {
+                "Unsupported on this sensor (RAW disabled — REQUEST_AVAILABLE_CAPABILITIES_RAW not exposed on $camLabel)."
+            }
+        )
+
+        // 6. Pro Manual Controls
+        val isoOk = activeCam != null && (activeCam.isManualSensorSupported || activeCam.hasIsoRange) && activeCam.hasIsoRange
+        val shutterOk = activeCam != null && (activeCam.isManualSensorSupported || activeCam.hasExposureTimeRange) && activeCam.hasExposureTimeRange
+        val focusOk = activeCam != null && activeCam.minimumFocusDistance > 0f && activeCam.proCapabilities.isManualFocusSupported
+        val wbOk = activeCam != null && (activeCam.isManualPostProcessingSupported || activeCam.availableAwbModesCount > 1)
+        val proFlags = listOf(
+            ProControlHealthFlag(
+                label = "ISO",
+                isSupported = isoOk,
+                detail = if (isoOk) "${activeCam!!.proCapabilities.minIso}–${activeCam.proCapabilities.maxIso}" else "Locked by HAL"
+            ),
+            ProControlHealthFlag(
+                label = "Shutter",
+                isSupported = shutterOk,
+                detail = if (shutterOk) "Manual Exposure Range" else "Locked by HAL"
+            ),
+            ProControlHealthFlag(
+                label = "Manual Focus",
+                isSupported = focusOk,
+                detail = if (focusOk) String.format(Locale.US, "%.1fD max", activeCam!!.minimumFocusDistance) else "Fixed Focus"
+            ),
+            ProControlHealthFlag(
+                label = "White Balance",
+                isSupported = wbOk,
+                detail = if (wbOk) "${activeCam!!.availableAwbModesCount} AWB modes" else "Auto WB Only"
+            )
+        )
+        val proSupportedCount = proFlags.count { it.isSupported }
+        val proStatus = when {
+            activeCam == null -> DiagnosticPillStatus.UNSUPPORTED
+            activeCam.isManualSensorSupported && activeCam.isManualPostProcessingSupported && proSupportedCount == 4 ->
+                DiagnosticPillStatus.NATIVE_HARDWARE
+            proSupportedCount > 0 -> DiagnosticPillStatus.FALLBACK_ACTIVE
+            else -> DiagnosticPillStatus.UNSUPPORTED
+        }
+        val lockedList = proFlags.filter { !it.isSupported }.joinToString(", ") { it.label }
+        val proRow = FeatureHealthRow(
+            id = "pro_manual",
+            title = "Pro Manual Controls",
+            status = proStatus,
+            pillLabel = when (proStatus) {
+                DiagnosticPillStatus.NATIVE_HARDWARE -> "NATIVE HARDWARE"
+                DiagnosticPillStatus.FALLBACK_ACTIVE -> "FALLBACK ACTIVE"
+                else -> "UNSUPPORTED"
+            },
+            explanation = when {
+                activeCam == null -> "No active lens characteristics available."
+                proSupportedCount == 4 && activeCam.isManualSensorSupported ->
+                    "MANUAL_SENSOR & MANUAL_POST_PROCESSING active; all 4 manual controls unlocked on $camLabel."
+                proSupportedCount > 0 ->
+                    "Partial Camera2 manual control on $camLabel (Locked/Unsupported: ${lockedList.ifBlank { "POST_PROCESSING" }})."
+                else ->
+                    "MANUAL_SENSOR & MANUAL_POST_PROCESSING unsupported on $camLabel; Auto exposure/focus active."
+            },
+            subFlags = proFlags
+        )
+
+        // 7. Panorama & Motion Sensors
+        val panoStatus = when {
+            !openCvReady -> DiagnosticPillStatus.UNSUPPORTED
+            motionTelemetry.status == DiagnosticPillStatus.NATIVE_HARDWARE -> DiagnosticPillStatus.NATIVE_HARDWARE
+            motionTelemetry.status == DiagnosticPillStatus.FALLBACK_ACTIVE -> DiagnosticPillStatus.FALLBACK_ACTIVE
+            else -> DiagnosticPillStatus.UNSUPPORTED
+        }
+        val panoRow = FeatureHealthRow(
+            id = "panorama_sensors",
+            title = "Panorama & Motion Sensors",
+            status = panoStatus,
+            pillLabel = when (panoStatus) {
+                DiagnosticPillStatus.NATIVE_HARDWARE -> "NATIVE HARDWARE"
+                DiagnosticPillStatus.FALLBACK_ACTIVE -> "FALLBACK ACTIVE"
+                else -> "UNSUPPORTED"
+            },
+            explanation = if (openCvReady) {
+                "${motionTelemetry.activeTrackingSource} + OpenCV Stitcher."
+            } else {
+                "OpenCV Stitcher unavailable (${OpenCvRuntime.lastInitError ?: "init failed"}); Sensor: ${motionTelemetry.activeTrackingSource}."
+            }
+        )
+
+        return listOf(standardRow, hdrRow, portraitRow, nightRow, rawRow, proRow, panoRow)
+    }
+
     fun generateDiagnosticReport(oemMode: com.example.model.OemEnhancementMode = com.example.model.OemEnhancementMode.AUTOMATIC): String {
         val cameras = detectAllCameras()
         val oemRegistry = com.example.oem.OemAdapterRegistry()
         val activeOemAdapter = oemRegistry.resolveActiveAdapter(context, oemMode)
+        val motionTelemetry = probeMotionSensors()
+        val openCvReady = try { OpenCvRuntime.ensureInitialized() } catch (_: Throwable) { false }
+        val totalPhysicalCount = cameras.flatMap { it.physicalCameraIds }.distinct().size
+        val overview = DeviceOverviewTelemetry(
+            manufacturer = Build.MANUFACTURER.orEmpty().ifBlank { "Unknown" },
+            model = Build.MODEL.orEmpty().ifBlank { "Unknown" },
+            device = Build.DEVICE.orEmpty().ifBlank { "Unknown" },
+            hardware = Build.HARDWARE.orEmpty().ifBlank { "Unknown" },
+            androidRelease = Build.VERSION.RELEASE.orEmpty().ifBlank { "Unknown" },
+            sdkInt = Build.VERSION.SDK_INT,
+            totalLogicalCameras = cameras.size,
+            totalPhysicalCameras = totalPhysicalCount,
+            cameraIds = cameras.map { it.cameraId },
+            activeOemEngineName = activeOemAdapter.adapterName,
+            oemModeName = oemMode.displayName,
+            coreEngines = listOf(
+                DiagnosticEngineBadge(
+                    name = "OpenCV Stitcher",
+                    status = if (openCvReady) DiagnosticPillStatus.SUPPORTED else DiagnosticPillStatus.UNSUPPORTED,
+                    pillLabel = if (openCvReady) "SUPPORTED" else "UNSUPPORTED",
+                    detail = if (openCvReady) "OpenCV Stitcher initialized" else "Unavailable"
+                )
+            )
+        )
+        val matrix = buildFeatureHealthMatrix(
+            activeCam = cameras.firstOrNull(),
+            activeExt = null,
+            capturePriority = CapturePriority.LATENCY,
+            isHdrSettingEnabled = false,
+            motionTelemetry = motionTelemetry,
+            openCvReady = openCvReady
+        )
+        return buildDiagnosticReportText(
+            cameras = cameras,
+            deviceOverview = overview,
+            featureMatrix = matrix,
+            lensExtensionMap = emptyMap(),
+            motionTelemetry = motionTelemetry,
+            oemMode = oemMode
+        )
+    }
 
+    private fun buildDiagnosticReportText(
+        cameras: List<CameraSensorCapability>,
+        deviceOverview: DeviceOverviewTelemetry,
+        featureMatrix: List<FeatureHealthRow>,
+        lensExtensionMap: Map<String, LensExtensionSupport>,
+        motionTelemetry: MotionSensorTelemetry,
+        oemMode: com.example.model.OemEnhancementMode
+    ): String {
+        val oemRegistry = com.example.oem.OemAdapterRegistry()
         val sb = StringBuilder()
         sb.appendLine("==================================================")
         sb.appendLine("STU•D•O CAMERA CAPABILITY DIAGNOSTIC REPORT")
-        sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
-        sb.appendLine("Android OS: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-        sb.appendLine("Total Accessible Cameras: ${cameras.size}")
-        sb.appendLine("Active OEM Engine: ${activeOemAdapter.adapterName} [Mode: ${oemMode.displayName}]")
+        sb.appendLine("Device: ${deviceOverview.manufacturer} ${deviceOverview.model} (${deviceOverview.device} / HW: ${deviceOverview.hardware})")
+        sb.appendLine("Android OS: ${deviceOverview.androidRelease} (API ${deviceOverview.sdkInt})")
+        sb.appendLine("Total Accessible Cameras: ${deviceOverview.totalLogicalCameras} Logical (${deviceOverview.totalPhysicalCameras} Physical IDs)")
+        sb.appendLine("Active OEM Engine: ${deviceOverview.activeOemEngineName} [Mode: ${deviceOverview.oemModeName}]")
+        sb.appendLine("Core Engines: ${deviceOverview.coreEngines.joinToString(" | ") { "${it.name}: ${it.pillLabel}" }}")
         sb.appendLine("Diagnostic Protocol: Direct Camera2 HAL3 Inspection")
-        sb.appendLine("Note: All metrics read from standard public Android Camera2 APIs.")
+        sb.appendLine("Note: All metrics read from standard public Android Camera2, SensorManager & CameraX APIs.")
         sb.appendLine("==================================================")
+        sb.appendLine()
+
+        sb.appendLine("FEATURE HEALTH & ACTIVE FALLBACK MATRIX")
+        sb.appendLine("--------------------------------------------------")
+        featureMatrix.forEach { row ->
+            sb.appendLine("• ${row.title} [${row.pillLabel}]: ${row.explanation}")
+            if (row.subFlags.isNotEmpty()) {
+                sb.appendLine("  Controls: ${row.subFlags.joinToString(", ") { "${it.label}=${if (it.isSupported) "OK (${it.detail})" else "LOCKED (${it.detail})"}" }}")
+            }
+        }
+        sb.appendLine()
+
+        sb.appendLine("MOTION & QUATERNION SENSORS")
+        sb.appendLine("--------------------------------------------------")
+        sb.appendLine("Active Sweep Source: ${motionTelemetry.activeTrackingSource}")
+        motionTelemetry.sensors.forEach { s ->
+            sb.appendLine("  • ${s.sensorTypeName}: ${if (s.isAvailable) "${s.hardwareName} (${s.vendor})" else "Not present"}")
+        }
         sb.appendLine()
 
         for (cam in cameras) {
@@ -1269,6 +1988,27 @@ class CameraCapabilityDetector(private val context: Context) {
                     com.example.util.CameraMetadataUtil.formatFocalLengthMm(it) ?: "${it}mm"
                 }
                 sb.appendLine("Available Focal Lengths (LENS_INFO_AVAILABLE_FOCAL_LENGTHS): [$focalStr]")
+            }
+            if (cam.availableApertures.isNotEmpty()) {
+                val apStr = cam.availableApertures.joinToString(", ") { String.format(Locale.US, "f/%.2f", it) }
+                sb.appendLine("Available Apertures (LENS_INFO_AVAILABLE_APERTURES): [$apStr]")
+            }
+            cam.sensorPhysicalSizeMm?.let { phys ->
+                sb.appendLine("Sensor Physical Size: ${String.format(Locale.US, "%.2f × %.2f mm", phys.width, phys.height)}")
+            }
+            val zoomText = cam.zoomRatioRange?.let {
+                String.format(Locale.US, "%.2fx – %.1fx (CONTROL_ZOOM_RATIO_RANGE)", it.lower, it.upper)
+            } ?: String.format(Locale.US, "1.0x – %.1fx (Digital Max)", cam.maxDigitalZoom)
+            sb.appendLine("Zoom Ratio Range: $zoomText")
+            sb.appendLine("Pro Sensor Bounds: ISO ${cam.proCapabilities.minIso}–${cam.proCapabilities.maxIso} | Shutter ${cam.proCapabilities.minShutterNanos}ns–${cam.proCapabilities.maxShutterNanos}ns | MinFocus ${String.format(Locale.US, "%.2fD", cam.minimumFocusDistance)} | EV [${cam.proCapabilities.minEv}..${cam.proCapabilities.maxEv}] step ${cam.proCapabilities.evStep}")
+            sb.appendLine("Stabilization: OIS=${if (cam.isOisSupported) "ON" else "OFF"} (${cam.oisModesList.joinToString()}) | EIS=${if (cam.isVideoStabilizationSupported) "ON" else "OFF"} (${cam.eisModesList.joinToString()})")
+            if (cam.highSpeedVideoSizes.isNotEmpty() || cam.highSpeedVideoFpsRanges.isNotEmpty()) {
+                val hsFps = cam.highSpeedVideoFpsRanges.joinToString { "${it.lower}-${it.upper}fps" }
+                sb.appendLine("Constrained High-Speed Video: Sizes=${cam.highSpeedVideoSizes.size}, FPS=[$hsFps]")
+            }
+
+            lensExtensionMap[cam.cameraId]?.let { ext ->
+                sb.appendLine("CameraX Probe: ZSL=${ext.isZslSupported ?: "N/A"}, HDR_EXT=${ext.isHdrExtensionAvailable ?: "N/A"}, BOKEH_EXT=${ext.isBokehExtensionAvailable ?: "N/A"}, NIGHT_EXT=${ext.isNightExtensionAvailable ?: "N/A"}")
             }
 
             // Pixel Array vs Active Array

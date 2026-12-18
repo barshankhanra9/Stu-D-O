@@ -25,62 +25,231 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Pure Kotlin angular state machine tracking 4-way automatic pan detection (>= 6°),
- * monotonic narrow-strip triggers (every 3.0°, ignoring pauses and backward motion),
- * off-axis tilt warnings (> 4.0°), and 180° auto-finish.
+ * Gimbal-lock-free unit quaternion `[x, y, z, w]` used for 3D device rotation tracking.
+ */
+data class UnitQuaternion(
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val w: Float
+) {
+    fun normalized(): UnitQuaternion {
+        val norm = sqrt(x * x + y * y + z * z + w * w)
+        return if (norm > 1e-6f) {
+            val inv = 1f / norm
+            UnitQuaternion(x * inv, y * inv, z * inv, w * inv)
+        } else {
+            IDENTITY
+        }
+    }
+
+    fun inverse(): UnitQuaternion = UnitQuaternion(-x, -y, -z, w)
+
+    operator fun times(other: UnitQuaternion): UnitQuaternion {
+        return UnitQuaternion(
+            x = w * other.x + x * other.w + y * other.z - z * other.y,
+            y = w * other.y - x * other.z + y * other.w + z * other.x,
+            z = w * other.z + x * other.y - y * other.x + z * other.w,
+            w = w * other.w - x * other.x - y * other.y - z * other.z
+        ).normalized()
+    }
+
+    /**
+     * Rotates 3D vector `(vx, vy, vz)` by this unit quaternion: `v' = q * v * q^-1`.
+     */
+    fun rotateVector(vx: Float, vy: Float, vz: Float): Triple<Float, Float, Float> {
+        val tx = 2f * (y * vz - z * vy)
+        val ty = 2f * (z * vx - x * vz)
+        val tz = 2f * (x * vy - y * vx)
+
+        val cx = y * tz - z * ty
+        val cy = z * tx - x * tz
+        val cz = x * ty - y * tx
+
+        return Triple(
+            vx + w * tx + cx,
+            vy + w * ty + cy,
+            vz + w * tz + cz
+        )
+    }
+
+    companion object {
+        val IDENTITY = UnitQuaternion(0f, 0f, 0f, 1f)
+
+        /**
+         * Reads Android `Sensor.TYPE_ROTATION_VECTOR` / `TYPE_GAME_ROTATION_VECTOR` values
+         * `[x, y, z, (w)]` as a normalized unit quaternion `[x, y, z, w]`.
+         */
+        fun fromRotationVector(values: FloatArray): UnitQuaternion {
+            val x = values.getOrElse(0) { 0f }
+            val y = values.getOrElse(1) { 0f }
+            val z = values.getOrElse(2) { 0f }
+            val w = if (values.size >= 4) {
+                values[3]
+            } else {
+                sqrt(max(0f, 1f - x * x - y * y - z * z))
+            }
+            return UnitQuaternion(x, y, z, w).normalized()
+        }
+
+        /**
+         * Builds an incremental unit quaternion from gyroscope angular velocity `(wx, wy, wz)` rad/s.
+         */
+        fun fromAngularVelocity(wx: Float, wy: Float, wz: Float, dtSec: Float): UnitQuaternion {
+            val mag = sqrt(wx * wx + wy * wy + wz * wz)
+            val angle = mag * dtSec
+            if (angle < 1e-6f || mag < 1e-6f) return IDENTITY
+            val half = angle * 0.5f
+            val s = sin(half) / mag
+            return UnitQuaternion(wx * s, wy * s, wz * s, cos(half)).normalized()
+        }
+    }
+}
+
+/**
+ * Pure Kotlin quaternion-based 4-direction motion tracker:
+ * - Computes `qDelta = qCurrent * inverse(qStart)` (and local-screen projection `qLocal = inverse(qStart) * qCurrent`)
+ *   to project the camera forward look-vector `(0, 0, -1)` into the phone's local screen plane
+ *   `(deltaHorizontalDegrees, deltaVerticalDegrees)` without Euler gimbal lock in upright portrait mode.
+ * - Locks sweep direction cleanly into LEFT_TO_RIGHT, RIGHT_TO_LEFT, BOTTOM_TO_TOP, or TOP_TO_BOTTOM at `6.0°`.
+ * - Triggers clean full-FOV keyframes strictly every `11.0°` along the locked direction (up to 10 keyframes max,
+ *   ignoring backward movement or pauses), warns on `> 4.0°` off-axis tilt, and auto-finishes at `120°`.
  */
 internal class PanoramaSweepTracker(
     private val lockThresholdDeg: Float = PanoramaModeController.DIRECTION_LOCK_DEGREES,
     private val stepDegrees: Float = PanoramaModeController.STEP_DEGREES,
     private val maxAngleDegrees: Float = PanoramaModeController.MAX_SWEEP_ANGLE_DEGREES,
+    private val maxFrames: Int = PanoramaModeController.MAX_PANORAMA_FRAMES,
     private val keepLevelThresholdDeg: Float = PanoramaModeController.KEEP_LEVEL_THRESHOLD_DEGREES
 ) {
     data class SweepStepResult(
         val direction: PanoramaDirection,
         val justLockedDirection: Boolean,
+        val deltaHorizontalDegrees: Float,
+        val deltaVerticalDegrees: Float,
         val signedAxisAngleDeg: Float,
         val monotonicSweepAngleDeg: Float,
         val offAxisTiltDeg: Float,
         val keepLevelWarning: Boolean,
-        val shouldCaptureStrip: Boolean,
+        val shouldCaptureKeyframe: Boolean,
         val shouldAutoFinish: Boolean
     )
 
     var direction: PanoramaDirection = PanoramaDirection.AUTO_DETECTING
         private set
-    var cumulativeYawDeg: Float = 0f
+    var startQuaternion: UnitQuaternion? = null
         private set
-    var cumulativePitchDeg: Float = 0f
+    var deltaHorizontalDegrees: Float = 0f
+        private set
+    var deltaVerticalDegrees: Float = 0f
         private set
     var maxForwardAngleDeg: Float = 0f
         private set
     var lastCapturedAngleDeg: Float = 0f
         private set
+    var capturedKeyframesCount: Int = 0
+        private set
 
     fun reset() {
         direction = PanoramaDirection.AUTO_DETECTING
-        cumulativeYawDeg = 0f
-        cumulativePitchDeg = 0f
+        startQuaternion = null
+        deltaHorizontalDegrees = 0f
+        deltaVerticalDegrees = 0f
         maxForwardAngleDeg = 0f
         lastCapturedAngleDeg = 0f
+        capturedKeyframesCount = 0
     }
 
-    fun onAngularDelta(dYawDeg: Float, dPitchDeg: Float): SweepStepResult {
-        cumulativeYawDeg += dYawDeg
-        cumulativePitchDeg += dPitchDeg
+    fun markInitialAnchorCaptured() {
+        lastCapturedAngleDeg = 0f
+        capturedKeyframesCount = 1
+    }
+
+    /**
+     * Projects the camera's forward look-vector `(0, 0, -1)` using `qCurrent` relative to `qStart`
+     * into the phone's local screen plane `(deltaHorizontalDegrees, deltaVerticalDegrees)`.
+     */
+    fun onQuaternionSample(
+        qCurrentRaw: UnitQuaternion,
+        startRotation: Int = Surface.ROTATION_0
+    ): SweepStepResult {
+        val qCurrent = qCurrentRaw.normalized()
+        val qStart = startQuaternion ?: run {
+            startQuaternion = qCurrent
+            qCurrent
+        }
+
+        // World-space delta: qDelta = qCurrent * inverse(qStart).
+        // Expressed in the starting phone's local screen basis: qLocal = inverse(qStart) * qDelta * qStart = inverse(qStart) * qCurrent.
+        val qWorldDelta = qCurrent * qStart.inverse()
+        val qStartInv = qStart.inverse()
+        val qLocal = (qStartInv * qWorldDelta * qStart).normalized()
+
+        // Project camera forward look-vector (0, 0, -1) through qLocal into the phone's local screen plane
+        val (fx, fy, fz) = qLocal.rotateVector(0f, 0f, -1f)
+
+        val screenRight: Float
+        val screenUp: Float
+        when (startRotation) {
+            Surface.ROTATION_90 -> {
+                screenRight = -fy
+                screenUp = fx
+            }
+            Surface.ROTATION_180 -> {
+                screenRight = -fx
+                screenUp = -fy
+            }
+            Surface.ROTATION_270 -> {
+                screenRight = fy
+                screenUp = -fx
+            }
+            else -> {
+                screenRight = fx
+                screenUp = fy
+            }
+        }
+
+        val horizDeg: Float
+        val vertDeg: Float
+        if (direction.isVertical) {
+            // Sweeping up/down up to 120°: keep vertical sweep continuous around screen-X, horizontal drift via elevation
+            vertDeg = Math.toDegrees(atan2(screenUp.toDouble(), (-fz).toDouble())).toFloat()
+            horizDeg = Math.toDegrees(atan2(screenRight.toDouble(), hypot(screenUp.toDouble(), fz.toDouble()))).toFloat()
+        } else {
+            // Sweeping left/right (or auto-detecting): horizontal sweep continuous around screen-Y, vertical tilt via elevation
+            horizDeg = Math.toDegrees(atan2(screenRight.toDouble(), (-fz).toDouble())).toFloat()
+            vertDeg = Math.toDegrees(atan2(screenUp.toDouble(), hypot(screenRight.toDouble(), fz.toDouble()))).toFloat()
+        }
+
+        return onProjectedAngles(horizDeg, vertDeg)
+    }
+
+    /**
+     * Evaluates projected local screen-plane angles `(deltaHorizontalDeg, deltaVerticalDeg)`.
+     * Positive horizontal = LEFT_TO_RIGHT, negative = RIGHT_TO_LEFT.
+     * Positive vertical = BOTTOM_TO_TOP (UP), negative = TOP_TO_BOTTOM (DOWN).
+     */
+    fun onProjectedAngles(deltaHorizontalDeg: Float, deltaVerticalDeg: Float): SweepStepResult {
+        deltaHorizontalDegrees = deltaHorizontalDeg
+        deltaVerticalDegrees = deltaVerticalDeg
 
         var justLocked = false
         if (direction == PanoramaDirection.AUTO_DETECTING) {
-            val absYaw = abs(cumulativeYawDeg)
-            val absPitch = abs(cumulativePitchDeg)
-            if (absYaw >= lockThresholdDeg || absPitch >= lockThresholdDeg) {
-                direction = if (absYaw >= absPitch) {
-                    if (cumulativeYawDeg >= 0f) PanoramaDirection.LEFT_TO_RIGHT else PanoramaDirection.RIGHT_TO_LEFT
+            val absH = abs(deltaHorizontalDeg)
+            val absV = abs(deltaVerticalDeg)
+            if (absH >= lockThresholdDeg || absV >= lockThresholdDeg) {
+                direction = if (absH >= absV) {
+                    if (deltaHorizontalDeg >= 0f) PanoramaDirection.LEFT_TO_RIGHT else PanoramaDirection.RIGHT_TO_LEFT
                 } else {
-                    if (cumulativePitchDeg >= 0f) PanoramaDirection.BOTTOM_TO_TOP else PanoramaDirection.TOP_TO_BOTTOM
+                    if (deltaVerticalDeg >= 0f) PanoramaDirection.BOTTOM_TO_TOP else PanoramaDirection.TOP_TO_BOTTOM
                 }
                 justLocked = true
             }
@@ -88,40 +257,41 @@ internal class PanoramaSweepTracker(
 
         val signedAxisAngle = when (direction) {
             PanoramaDirection.AUTO_DETECTING -> {
-                if (abs(cumulativeYawDeg) >= abs(cumulativePitchDeg)) cumulativeYawDeg else cumulativePitchDeg
+                if (abs(deltaHorizontalDeg) >= abs(deltaVerticalDeg)) deltaHorizontalDeg else deltaVerticalDeg
             }
-            PanoramaDirection.LEFT_TO_RIGHT -> cumulativeYawDeg
-            PanoramaDirection.RIGHT_TO_LEFT -> cumulativeYawDeg
-            PanoramaDirection.BOTTOM_TO_TOP -> cumulativePitchDeg
-            PanoramaDirection.TOP_TO_BOTTOM -> cumulativePitchDeg
+            PanoramaDirection.LEFT_TO_RIGHT, PanoramaDirection.RIGHT_TO_LEFT -> deltaHorizontalDeg
+            PanoramaDirection.BOTTOM_TO_TOP, PanoramaDirection.TOP_TO_BOTTOM -> deltaVerticalDeg
         }
 
         val directionalProgress = when (direction) {
-            PanoramaDirection.AUTO_DETECTING -> max(abs(cumulativeYawDeg), abs(cumulativePitchDeg))
-            PanoramaDirection.LEFT_TO_RIGHT -> cumulativeYawDeg
-            PanoramaDirection.RIGHT_TO_LEFT -> -cumulativeYawDeg
-            PanoramaDirection.BOTTOM_TO_TOP -> cumulativePitchDeg
-            PanoramaDirection.TOP_TO_BOTTOM -> -cumulativePitchDeg
+            PanoramaDirection.AUTO_DETECTING -> max(abs(deltaHorizontalDeg), abs(deltaVerticalDeg))
+            PanoramaDirection.LEFT_TO_RIGHT -> deltaHorizontalDeg
+            PanoramaDirection.RIGHT_TO_LEFT -> -deltaHorizontalDeg
+            PanoramaDirection.BOTTOM_TO_TOP -> deltaVerticalDeg
+            PanoramaDirection.TOP_TO_BOTTOM -> -deltaVerticalDeg
         }
 
-        // Ignore pauses & backward movement: monotonic sweep only advances past prior peak
+        // Ignore pauses and backward movement: monotonic progress only advances past previous peak
         val advancedForward = directionalProgress > maxForwardAngleDeg
         if (advancedForward) {
             maxForwardAngleDeg = directionalProgress
         }
 
         val offAxisTilt = when (direction) {
-            PanoramaDirection.BOTTOM_TO_TOP, PanoramaDirection.TOP_TO_BOTTOM -> cumulativeYawDeg
-            else -> cumulativePitchDeg
+            PanoramaDirection.BOTTOM_TO_TOP, PanoramaDirection.TOP_TO_BOTTOM -> deltaHorizontalDeg
+            else -> deltaVerticalDeg
         }
 
         val keepLevelWarning = abs(offAxisTilt) > keepLevelThresholdDeg
-        val shouldCapture = advancedForward &&
-            maxForwardAngleDeg < maxAngleDegrees + stepDegrees * 0.5f &&
+        val shouldCapture = direction != PanoramaDirection.AUTO_DETECTING &&
+            advancedForward &&
+            capturedKeyframesCount < maxFrames &&
+            maxForwardAngleDeg <= maxAngleDegrees &&
             (maxForwardAngleDeg - lastCapturedAngleDeg) >= stepDegrees
 
         if (shouldCapture) {
             lastCapturedAngleDeg = maxForwardAngleDeg
+            capturedKeyframesCount++
         }
 
         val shouldFinish = direction != PanoramaDirection.AUTO_DETECTING &&
@@ -130,27 +300,25 @@ internal class PanoramaSweepTracker(
         return SweepStepResult(
             direction = direction,
             justLockedDirection = justLocked,
+            deltaHorizontalDegrees = deltaHorizontalDeg,
+            deltaVerticalDegrees = deltaVerticalDeg,
             signedAxisAngleDeg = signedAxisAngle,
             monotonicSweepAngleDeg = maxForwardAngleDeg.coerceIn(0f, maxAngleDegrees),
             offAxisTiltDeg = offAxisTilt,
             keepLevelWarning = keepLevelWarning,
-            shouldCaptureStrip = shouldCapture,
+            shouldCaptureKeyframe = shouldCapture,
             shouldAutoFinish = shouldFinish
         )
     }
 
     /**
-     * Resolves an appropriate direction if the user manually taps Stop before reaching 6°.
+     * Convenience incremental delta entry-point for tests and synthetic angle sequences.
      */
-    fun resolveFallbackDirectionOnEarlyStop(): PanoramaDirection {
-        if (direction != PanoramaDirection.AUTO_DETECTING) return direction
-        val absYaw = abs(cumulativeYawDeg)
-        val absPitch = abs(cumulativePitchDeg)
-        return if (absYaw >= absPitch) {
-            if (cumulativeYawDeg >= 0f) PanoramaDirection.LEFT_TO_RIGHT else PanoramaDirection.RIGHT_TO_LEFT
-        } else {
-            if (cumulativePitchDeg >= 0f) PanoramaDirection.BOTTOM_TO_TOP else PanoramaDirection.TOP_TO_BOTTOM
-        }
+    fun onAngularDelta(dHorizDeg: Float, dVertDeg: Float): SweepStepResult {
+        return onProjectedAngles(
+            deltaHorizontalDeg = deltaHorizontalDegrees + dHorizDeg,
+            deltaVerticalDeg = deltaVerticalDegrees + dVertDeg
+        )
     }
 }
 
@@ -160,11 +328,6 @@ class PanoramaModeController(
 
     override val mode: CameraMode = CameraMode.PANORAMA
 
-    private data class PendingAutoFrame(
-        val bitmap: Bitmap,
-        val angleDeg: Float
-    )
-
     private val sensorManager: SensorManager? by lazy {
         host.appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     }
@@ -172,11 +335,10 @@ class PanoramaModeController(
     private var activeMediaCaptureManager: MediaCaptureManager? = null
 
     private val sweepTracker = PanoramaSweepTracker()
-    private val stitchMutex = Mutex()
-    private val pendingAutoFrames = mutableListOf<PendingAutoFrame>()
-    private var stitchSession: MultiDirectionStripStitcher.IncrementalStitchSession? = null
+    private val frameMutex = Mutex()
+    private val capturedKeyframes = mutableListOf<Bitmap>()
     private var activeJob: Job? = null
-    private val inFlightStripJobs = AtomicInteger(0)
+    private val inFlightKeyframeJobs = AtomicInteger(0)
 
     @Volatile
     private var sweepStartRotation: Int = Surface.ROTATION_0
@@ -189,6 +351,7 @@ class PanoramaModeController(
 
     override fun bindUseCases(context: CameraBindContext) {
         host.clearProSettingsFromCamera()
+        OpenCvRuntime.ensureInitialized()
     }
 
     override fun onShutterClick(context: CameraCaptureContext) {
@@ -211,7 +374,7 @@ class PanoramaModeController(
         isFinishingSweep = false
         activeJob?.cancel()
         activeJob = null
-        clearSessionBuffers()
+        clearKeyframeBuffers()
         host.onPanoramaPreviewUpdated(null)
         host.updateUiState {
             it.copy(
@@ -236,18 +399,20 @@ class PanoramaModeController(
             host.showUserMessage("Insufficient storage space for panorama")
             return
         }
+        OpenCvRuntime.ensureInitialized()
         activeMediaCaptureManager = mediaCaptureManager
-        clearSessionBuffers()
+        clearKeyframeBuffers()
         sweepTracker.reset()
+        sweepTracker.markInitialAnchorCaptured()
         sweepStartRotation = host.getTargetRotation()
-        inFlightStripJobs.set(0)
+        inFlightKeyframeJobs.set(0)
         isCapturingSweep = true
         isFinishingSweep = false
 
         host.triggerHaptic()
         host.playShutterSound()
 
-        // Lock exposure (AE), white balance (AWB), and focus on start for seamless consistency
+        // Lock exposure (AE), white balance (AWB), and focus on start for seamless OpenCV stitching
         lockAeAwbAndFocus(host.getActiveCameraControl())
 
         host.onPanoramaPreviewUpdated(null)
@@ -268,8 +433,8 @@ class PanoramaModeController(
             )
         }
 
-        // Capture anchor Frame 0 immediately at 0°
-        dispatchFrameCapture(
+        // Capture anchor keyframe 0 immediately at 0°
+        dispatchKeyframeCapture(
             directionSnapshot = PanoramaDirection.AUTO_DETECTING,
             angleDeg = 0f
         )
@@ -289,84 +454,39 @@ class PanoramaModeController(
         val activeSensor = rotationVectorSensor ?: gyroscopeFallback ?: return
 
         val listener = object : SensorEventListener {
-            private val rotMatrix = FloatArray(9)
-            private val remappedMatrix = FloatArray(9)
-            private val orientation = FloatArray(3)
-            private var prevRawYawDeg: Float? = null
-            private var prevRawPitchDeg: Float? = null
+            private var gyroIntegratedQuat = UnitQuaternion.IDENTITY
             private var prevGyroTimestampNs: Long = 0L
             private var lastUiUpdateMs: Long = 0L
 
             override fun onSensorChanged(event: SensorEvent?) {
                 if (!isCapturingSweep || isFinishingSweep || event == null) return
 
-                val dYawDeg: Float
-                val dPitchDeg: Float
-
-                if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+                val qCurrent: UnitQuaternion = if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
                     val ts = event.timestamp
                     if (prevGyroTimestampNs == 0L) {
                         prevGyroTimestampNs = ts
-                        return
-                    }
-                    val dtSec = (ts - prevGyroTimestampNs) * 1e-9f
-                    prevGyroTimestampNs = ts
-                    if (dtSec <= 0f || dtSec > 0.25f) return
-
-                    val radToDeg = 57.29578f
-                    val wx = event.values[0]
-                    val wy = event.values[1]
-                    when (sweepStartRotation) {
-                        Surface.ROTATION_90 -> {
-                            dYawDeg = -wx * dtSec * radToDeg
-                            dPitchDeg = -wy * dtSec * radToDeg
-                        }
-                        Surface.ROTATION_180 -> {
-                            dYawDeg = wy * dtSec * radToDeg
-                            dPitchDeg = -wx * dtSec * radToDeg
-                        }
-                        Surface.ROTATION_270 -> {
-                            dYawDeg = wx * dtSec * radToDeg
-                            dPitchDeg = wy * dtSec * radToDeg
-                        }
-                        else -> {
-                            dYawDeg = -wy * dtSec * radToDeg
-                            dPitchDeg = wx * dtSec * radToDeg
-                        }
+                        gyroIntegratedQuat
+                    } else {
+                        val dtSec = (ts - prevGyroTimestampNs) * 1e-9f
+                        prevGyroTimestampNs = ts
+                        if (dtSec <= 0f || dtSec > 0.25f) return
+                        val deltaQ = UnitQuaternion.fromAngularVelocity(
+                            wx = event.values[0],
+                            wy = event.values[1],
+                            wz = event.values[2],
+                            dtSec = dtSec
+                        )
+                        gyroIntegratedQuat = (gyroIntegratedQuat * deltaQ).normalized()
+                        gyroIntegratedQuat
                     }
                 } else {
-                    SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-                    val remapX = when (sweepStartRotation) {
-                        Surface.ROTATION_90 -> SensorManager.AXIS_MINUS_Y
-                        Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X
-                        Surface.ROTATION_270 -> SensorManager.AXIS_Y
-                        else -> SensorManager.AXIS_X
-                    }
-                    SensorManager.remapCoordinateSystem(
-                        rotMatrix,
-                        remapX,
-                        SensorManager.AXIS_Z,
-                        remappedMatrix
-                    )
-                    SensorManager.getOrientation(remappedMatrix, orientation)
-
-                    val rawYawDeg = Math.toDegrees(orientation[0].toDouble()).toFloat()
-                    val rawPitchDeg = Math.toDegrees(orientation[1].toDouble()).toFloat()
-
-                    val prevY = prevRawYawDeg
-                    val prevP = prevRawPitchDeg
-                    if (prevY == null || prevP == null) {
-                        prevRawYawDeg = rawYawDeg
-                        prevRawPitchDeg = rawPitchDeg
-                        return
-                    }
-                    dYawDeg = ((rawYawDeg - prevY + 540f) % 360f) - 180f
-                    dPitchDeg = ((rawPitchDeg - prevP + 540f) % 360f) - 180f
-                    prevRawYawDeg = rawYawDeg
-                    prevRawPitchDeg = rawPitchDeg
+                    UnitQuaternion.fromRotationVector(event.values)
                 }
 
-                val stepResult = sweepTracker.onAngularDelta(dYawDeg, dPitchDeg)
+                val stepResult = sweepTracker.onQuaternionSample(
+                    qCurrentRaw = qCurrent,
+                    startRotation = sweepStartRotation
+                )
 
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - lastUiUpdateMs >= 28L || stepResult.justLockedDirection) {
@@ -392,8 +512,8 @@ class PanoramaModeController(
                     host.triggerHaptic()
                 }
 
-                if (stepResult.shouldCaptureStrip && inFlightStripJobs.get() < 3) {
-                    dispatchFrameCapture(
+                if (stepResult.shouldCaptureKeyframe && inFlightKeyframeJobs.get() < 2) {
+                    dispatchKeyframeCapture(
                         directionSnapshot = stepResult.direction,
                         angleDeg = stepResult.monotonicSweepAngleDeg
                     )
@@ -418,7 +538,7 @@ class PanoramaModeController(
         } catch (_: Throwable) {}
     }
 
-    private fun dispatchFrameCapture(
+    private fun dispatchKeyframeCapture(
         directionSnapshot: PanoramaDirection,
         angleDeg: Float
     ) {
@@ -427,82 +547,60 @@ class PanoramaModeController(
         val fallbackBitmap = if (yuvSnapshot == null) host.captureLatestFrameBitmap() else null
         if (yuvSnapshot == null && fallbackBitmap == null) return
 
-        inFlightStripJobs.incrementAndGet()
+        inFlightKeyframeJobs.incrementAndGet()
         host.scope.launch(Dispatchers.Default) {
             try {
-                stitchMutex.withLock {
-                    if (!isCapturingSweep && !isFinishingSweep) {
-                        if (fallbackBitmap != null && !fallbackBitmap.isRecycled) fallbackBitmap.recycle()
-                        return@withLock
-                    }
-
-                    val liveDirection = sweepTracker.direction
-                    val effectiveDir = if (liveDirection != PanoramaDirection.AUTO_DETECTING) {
-                        liveDirection
-                    } else {
-                        directionSnapshot
-                    }
-
-                    if (effectiveDir == PanoramaDirection.AUTO_DETECTING) {
-                        // Still < 6° pan: keep up to 3 lightweight upright frames while waiting for lock
-                        val upright = if (yuvSnapshot != null) {
-                            MultiDirectionStripStitcher.decodeSnapshotToUprightBitmap(yuvSnapshot)
-                        } else {
-                            fallbackBitmap?.let {
-                                MultiDirectionStripStitcher.normalizeFallbackBitmap(it).also { converted ->
-                                    if (converted !== it && !it.isRecycled) it.recycle()
-                                }
-                            }
+                val decoded = if (yuvSnapshot != null) {
+                    OpenCvPanoramaStitcher.decodeSnapshotToUprightKeyframe(
+                        snapshot = yuvSnapshot,
+                        maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                    )
+                } else {
+                    fallbackBitmap?.let { src ->
+                        OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
+                            src = src,
+                            maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                        ).also { normalized ->
+                            if (normalized !== src && !src.isRecycled) src.recycle()
                         }
-                        if (upright != null) {
-                            pendingAutoFrames.add(PendingAutoFrame(upright, angleDeg))
-                            // Bound memory if user lingers near 0°
-                            if (pendingAutoFrames.size > 4) {
-                                val dropped = pendingAutoFrames.removeAt(1)
-                                if (!dropped.bitmap.isRecycled) dropped.bitmap.recycle()
-                            }
-                            withContext(Dispatchers.Main) {
-                                host.updateUiState {
-                                    it.copy(panoramaFramesCaptured = pendingAutoFrames.size)
-                                }
-                            }
-                        }
+                    }
+                }
+
+                if (decoded == null) return@launch
+
+                var added = false
+                var count = 0
+                var previewBmp: Bitmap? = null
+                val effectiveDir: PanoramaDirection
+
+                frameMutex.withLock {
+                    effectiveDir = sweepTracker.direction.takeIf { it != PanoramaDirection.AUTO_DETECTING }
+                        ?: directionSnapshot
+                    if ((!isCapturingSweep && !isFinishingSweep) || capturedKeyframes.size >= MAX_PANORAMA_FRAMES) {
+                        if (!decoded.isRecycled) decoded.recycle()
                     } else {
-                        val session = ensureStitchSessionInitialized(effectiveDir)
-                        val strip = if (yuvSnapshot != null) {
-                            MultiDirectionStripStitcher.extractCenterStrip(
-                                snapshot = yuvSnapshot,
-                                direction = effectiveDir,
-                                angleDeg = angleDeg
+                        capturedKeyframes.add(decoded)
+                        added = true
+                        count = capturedKeyframes.size
+                        previewBmp = OpenCvPanoramaStitcher.renderLiveKeyframePreviewStrip(
+                            keyframes = capturedKeyframes,
+                            direction = effectiveDir
+                        )
+                    }
+                }
+
+                if (added) {
+                    withContext(Dispatchers.Main) {
+                        if (previewBmp != null) {
+                            host.onPanoramaPreviewUpdated(previewBmp)
+                        }
+                        host.triggerClockTickHaptic()
+                        host.updateUiState {
+                            it.copy(
+                                panoramaDirection = effectiveDir,
+                                panoramaFramesCaptured = count,
+                                panoramaSweepAngleDegrees = angleDeg
                             )
-                        } else {
-                            fallbackBitmap?.let {
-                                MultiDirectionStripStitcher.extractCenterStrip(
-                                    bitmap = it,
-                                    direction = effectiveDir,
-                                    angleDeg = angleDeg
-                                ).also { _ ->
-                                    if (!it.isRecycled) it.recycle()
-                                }
-                            }
-                        }
-                        if (strip != null) {
-                            session.appendStrip(strip)
-                            val previewBmp = session.renderLivePreviewBitmap()
-                            val count = session.stripCount
-                            withContext(Dispatchers.Main) {
-                                if (previewBmp != null) {
-                                    host.onPanoramaPreviewUpdated(previewBmp)
-                                }
-                                host.triggerClockTickHaptic()
-                                host.updateUiState {
-                                    it.copy(
-                                        panoramaDirection = effectiveDir,
-                                        panoramaFramesCaptured = count,
-                                        panoramaSweepAngleDegrees = angleDeg
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -510,33 +608,9 @@ class PanoramaModeController(
                 if (yuvSnapshot != null) {
                     host.releasePanoramaFrame(yuvSnapshot)
                 }
-                inFlightStripJobs.decrementAndGet()
+                inFlightKeyframeJobs.decrementAndGet()
             }
         }
-    }
-
-    private fun ensureStitchSessionInitialized(
-        lockedDir: PanoramaDirection
-    ): MultiDirectionStripStitcher.IncrementalStitchSession {
-        stitchSession?.let { return it }
-        val session = MultiDirectionStripStitcher.IncrementalStitchSession(
-            direction = lockedDir,
-            expectedStepDeg = STEP_DEGREES
-        )
-        for (pending in pendingAutoFrames) {
-            if (!pending.bitmap.isRecycled) {
-                val strip = MultiDirectionStripStitcher.extractCenterStrip(
-                    bitmap = pending.bitmap,
-                    direction = lockedDir,
-                    angleDeg = pending.angleDeg
-                )
-                session.appendStrip(strip)
-                pending.bitmap.recycle()
-            }
-        }
-        pendingAutoFrames.clear()
-        stitchSession = session
-        return session
     }
 
     @Synchronized
@@ -560,91 +634,120 @@ class PanoramaModeController(
             )
         }
 
-        activeJob = host.scope.launch(Dispatchers.Default) {
-            // Drain any brief in-flight strip ingestion job before finalizing
-            var waitCount = 0
-            while (inFlightStripJobs.get() > 0 && waitCount < 40) {
-                kotlinx.coroutines.delay(15L)
-                waitCount++
-            }
+        // If user panned past direction lock (6°) before tapping Stop while only 1 keyframe was stored,
+        // grab the current closing frame before launching OpenCV Stitcher so we have >= 2 overlapping keyframes.
+        val endYuvSnapshot = if (sweepTracker.maxForwardAngleDeg >= DIRECTION_LOCK_DEGREES) {
+            host.grabLatestPanoramaFrame()
+        } else {
+            null
+        }
+        val endFallbackBitmap = if (endYuvSnapshot == null && sweepTracker.maxForwardAngleDeg >= DIRECTION_LOCK_DEGREES) {
+            host.captureLatestFrameBitmap()
+        } else {
+            null
+        }
 
-            val resultBitmap: Bitmap? = stitchMutex.withLock {
-                val activeSession = stitchSession
-                if (activeSession == null && pendingAutoFrames.isNotEmpty()) {
-                    if (pendingAutoFrames.size == 1) {
-                        val single = pendingAutoFrames.removeAt(0).bitmap
-                        single.copy(Bitmap.Config.ARGB_8888, false).also {
-                            if (!single.isRecycled) single.recycle()
+        activeJob = host.scope.launch(Dispatchers.Default) {
+            try {
+                // Drain brief in-flight keyframe decoding jobs
+                var waitCount = 0
+                while (inFlightKeyframeJobs.get() > 0 && waitCount < 45) {
+                    kotlinx.coroutines.delay(15L)
+                    waitCount++
+                }
+
+                val framesToStitch: List<Bitmap> = frameMutex.withLock {
+                    if (capturedKeyframes.size == 1 && (endYuvSnapshot != null || endFallbackBitmap != null)) {
+                        val closingFrame = if (endYuvSnapshot != null) {
+                            OpenCvPanoramaStitcher.decodeSnapshotToUprightKeyframe(endYuvSnapshot)
+                        } else {
+                            endFallbackBitmap?.let { src ->
+                                OpenCvPanoramaStitcher.normalizeKeyframeBitmap(src).also { norm ->
+                                    if (norm !== src && !src.isRecycled) src.recycle()
+                                }
+                            }
                         }
-                    } else {
-                        val fallbackDir = sweepTracker.resolveFallbackDirectionOnEarlyStop()
-                        val earlySession = ensureStitchSessionInitialized(fallbackDir)
-                        earlySession.finalizeBitmap().also {
-                            earlySession.clear()
-                            stitchSession = null
+                        if (closingFrame != null) {
+                            capturedKeyframes.add(closingFrame)
                         }
+                    } else if (endFallbackBitmap != null && !endFallbackBitmap.isRecycled) {
+                        endFallbackBitmap.recycle()
                     }
-                } else {
-                    activeSession?.finalizeBitmap().also {
-                        activeSession?.clear()
-                        stitchSession = null
+                    capturedKeyframes.toList().also { capturedKeyframes.clear() }
+                }
+
+                val outcome = try {
+                    OpenCvPanoramaStitcher.stitchKeyframes(framesToStitch, sweepTracker.direction)
+                } finally {
+                    framesToStitch.forEach { bmp ->
+                        if (!bmp.isRecycled) bmp.recycle()
                     }
                 }
-            }
 
-            val savedUri = if (resultBitmap != null) {
-                try {
-                    withContext(Dispatchers.IO) {
-                        manager.saveBitmapToGallery(
-                            bitmap = resultBitmap,
-                            filenamePrefix = "StuDO_PANO_",
-                            quality = 97
+                var errorNotice: String? = null
+                val savedUri = when (outcome) {
+                    is OpenCvPanoramaStitcher.StitchOutcome.Success -> {
+                        val stitchedBitmap = outcome.bitmap
+                        try {
+                            withContext(Dispatchers.IO) {
+                                manager.saveBitmapToGallery(
+                                    bitmap = stitchedBitmap,
+                                    filenamePrefix = "StuDO_PANO_",
+                                    quality = 97
+                                )
+                            }
+                        } finally {
+                            if (!stitchedBitmap.isRecycled) stitchedBitmap.recycle()
+                        }
+                    }
+                    is OpenCvPanoramaStitcher.StitchOutcome.Error -> {
+                        errorNotice = outcome.reason
+                        null
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    isFinishingSweep = false
+                    host.onPanoramaPreviewUpdated(null)
+                    host.updateUiState {
+                        it.copy(
+                            isPanoramaCapturing = false,
+                            isPanoramaStitching = false,
+                            panoramaDirection = PanoramaDirection.AUTO_DETECTING,
+                            panoramaFramesCaptured = 0,
+                            panoramaYawDegrees = 0f,
+                            panoramaTiltDegrees = 0f,
+                            panoramaSweepAngleDegrees = 0f,
+                            panoramaKeepLevelWarning = false,
+                            panoramaStatusText = ""
                         )
                     }
-                } finally {
-                    if (!resultBitmap.isRecycled) resultBitmap.recycle()
+                    if (savedUri != null) {
+                        host.onExternalMediaSaved(
+                            uri = savedUri,
+                            isVideo = false,
+                            displayName = "StuDO_PANO_${System.currentTimeMillis()}.jpg",
+                            message = host.appContext.getString(R.string.panorama_saved)
+                        )
+                    } else {
+                        host.showUserMessage(
+                            errorNotice ?: "Panorama stitch failed — pan steadily across textured detail"
+                        )
+                    }
                 }
-            } else {
-                null
-            }
-
-            withContext(Dispatchers.Main) {
-                isFinishingSweep = false
-                host.onPanoramaPreviewUpdated(null)
-                host.updateUiState {
-                    it.copy(
-                        isPanoramaCapturing = false,
-                        isPanoramaStitching = false,
-                        panoramaDirection = PanoramaDirection.AUTO_DETECTING,
-                        panoramaFramesCaptured = 0,
-                        panoramaYawDegrees = 0f,
-                        panoramaTiltDegrees = 0f,
-                        panoramaSweepAngleDegrees = 0f,
-                        panoramaKeepLevelWarning = false,
-                        panoramaStatusText = ""
-                    )
-                }
-                if (savedUri != null) {
-                    host.onExternalMediaSaved(
-                        uri = savedUri,
-                        isVideo = false,
-                        displayName = "StuDO_PANO_${System.currentTimeMillis()}.jpg",
-                        message = host.appContext.getString(R.string.panorama_saved)
-                    )
-                } else {
-                    host.showUserMessage("No frames captured for panorama")
+            } finally {
+                if (endYuvSnapshot != null) {
+                    host.releasePanoramaFrame(endYuvSnapshot)
                 }
             }
         }
     }
 
-    private fun clearSessionBuffers() {
-        pendingAutoFrames.forEach {
-            if (!it.bitmap.isRecycled) it.bitmap.recycle()
+    private fun clearKeyframeBuffers() {
+        capturedKeyframes.forEach {
+            if (!it.isRecycled) it.recycle()
         }
-        pendingAutoFrames.clear()
-        stitchSession?.clear()
-        stitchSession = null
+        capturedKeyframes.clear()
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
@@ -686,9 +789,9 @@ class PanoramaModeController(
     companion object {
         private const val TAG = "PanoramaController"
         const val DIRECTION_LOCK_DEGREES = 6.0f
-        const val STEP_DEGREES = 3.0f
-        const val MAX_SWEEP_ANGLE_DEGREES = 180.0f
+        const val STEP_DEGREES = 11.0f
+        const val MAX_SWEEP_ANGLE_DEGREES = 120.0f
         const val KEEP_LEVEL_THRESHOLD_DEGREES = 4.0f
-        const val MAX_PANORAMA_FRAMES = 61
+        const val MAX_PANORAMA_FRAMES = 10
     }
 }
