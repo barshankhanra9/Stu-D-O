@@ -159,6 +159,8 @@ class CameraViewModel(
     private var nightCaptureJob: Job? = null
     private var diagnosticsProbeJob: Job? = null
     private val captureTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var lastConfirmedThumbUri: Uri? = null
     private val pendingScreenFlashListener = java.util.concurrent.atomic.AtomicReference<ImageCapture.ScreenFlashListener?>(null)
     private var mediaSound: MediaActionSound? = null
     private var developerTapCount = 0
@@ -232,7 +234,7 @@ class CameraViewModel(
             displayName: String,
             message: String
         ) {
-            viewModelScope.launch(Dispatchers.IO) {
+            com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("external_media_saved") {
                 if (isVideo) {
                     try {
                         VideoThumbnailUtil.loadThumbnail(appContext, uri)
@@ -267,13 +269,15 @@ class CameraViewModel(
                 }
                 withContext(Dispatchers.Main) {
                     val newestItem = finalMedia.firstOrNull()
+                    lastConfirmedThumbUri = uri
+                    _instantThumbnailBitmap.value = null
                     _uiState.update {
                         it.copy(
                             lastCapturedUri = uri,
                             latestMediaItem = newestItem,
                             galleryItems = finalMedia,
                             galleryMediaRevision = it.galleryMediaRevision + 1L,
-                            shutterFlashTrigger = System.currentTimeMillis(),
+                            thumbnailSaveConfirmTrigger = System.currentTimeMillis(),
                             userMessage = message
                         )
                     }
@@ -307,11 +311,10 @@ class CameraViewModel(
         }
 
         override fun onInstantThumbnailPreview(bitmap: android.graphics.Bitmap) {
-            _instantThumbnailBitmap.value = bitmap
+            // Decoupled from shutter press: thumbnail updates strictly after MediaStore commit
         }
 
         override fun triggerSportsShutterFeedback() {
-            pushInstantCapturePreview()
             _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
         }
 
@@ -401,18 +404,8 @@ class CameraViewModel(
         quickThumbnailProvider = provider
     }
 
-    private fun pushInstantCapturePreview() {
-        val snap = try {
-            quickThumbnailProvider?.invoke()
-        } catch (_: Throwable) {
-            null
-        }
-        if (snap != null && !snap.isRecycled) {
-            _instantThumbnailBitmap.value = snap
-        }
-    }
-
     init {
+        com.example.data.AppCaptureSaveCoordinator.init(appContext)
         val savedOemMode = preferencesRepo.getOemEnhancementMode()
         val activeOemAdapter = oemRegistry.resolveActiveAdapter(appContext, savedOemMode)
         val savedCacheLimit = preferencesRepo.getWatermarkCacheLimit()
@@ -531,6 +524,56 @@ class CameraViewModel(
                         portraitLiveFps = if (inPortrait) pStatus.livePreviewFps else 0f,
                         isPortraitSubjectDetected = if (inPortrait) (pStatus.isSubjectDetected || cur.isPortraitSubjectDetected) else false,
                         portraitSubjectCount = if (inPortrait) maxOf(pStatus.subjectCount, cur.portraitSubjectCount) else 0
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.example.data.AppCaptureSaveCoordinator.inFlightSaveCount.collect { count ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        inFlightCapturesCount = count,
+                        isSavingMedia = count > 0
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.example.data.AppCaptureSaveCoordinator.committedMediaEvents.collect { committed ->
+                if (committed.uri != Uri.EMPTY && committed.uri != lastConfirmedThumbUri) {
+                    lastConfirmedThumbUri = committed.uri
+                    val quickItem = MediaItem(
+                        id = committed.uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                        uri = committed.uri,
+                        isVideo = committed.isVideo,
+                        displayName = committed.displayName,
+                        dateAdded = committed.timestampMs / 1000L,
+                        mimeType = if (committed.isVideo) "video/mp4" else "image/jpeg",
+                        sizeBytes = committed.sizeBytes,
+                        width = committed.width,
+                        height = committed.height,
+                        durationMs = 0L
+                    )
+                    _instantThumbnailBitmap.value = null
+                    _uiState.update { cur ->
+                        val updatedGallery = if (cur.galleryItems.any { it.uri == committed.uri }) {
+                            cur.galleryItems
+                        } else {
+                            listOf(quickItem) + cur.galleryItems
+                        }
+                        cur.copy(
+                            lastCapturedUri = committed.uri,
+                            latestMediaItem = quickItem,
+                            galleryItems = updatedGallery,
+                            galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                            thumbnailSaveConfirmTrigger = System.currentTimeMillis()
+                        )
+                    }
+                    scheduleGalleryRefresh(
+                        mediaCaptureManager = mediaCaptureManager,
+                        actualSize = android.util.Size(committed.width, committed.height),
+                        actualMp = (committed.width.toDouble() * committed.height.toDouble()) / 1_000_000.0,
+                        rawUri = committed.rawUri
                     )
                 }
             }
@@ -2268,7 +2311,6 @@ class CameraViewModel(
                 }
             }
 
-            var captureStartedCounted = false
             mediaCaptureManager.capturePhoto(
                 imageCapture = imageCapture,
                 aspectRatio = snapshot.aspectRatio,
@@ -2284,8 +2326,6 @@ class CameraViewModel(
                 watermarkCacheLimitBytes = snapshot.watermarkCacheLimit.limitBytes,
                 onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
                 onCaptureStarted = {
-                    captureStartedCounted = true
-                    pushInstantCapturePreview()
                     triggerHeavyClickHaptic()
                     if (_uiState.value.isShutterSoundEnabled) {
                         try {
@@ -2295,15 +2335,8 @@ class CameraViewModel(
                     }
                     _uiState.update {
                         it.copy(
-                            inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                            isSavingMedia = true,
                             shutterFlashTrigger = System.currentTimeMillis()
                         )
-                    }
-                },
-                onThumbnailPreviewReady = { previewBitmap ->
-                    if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
-                        _instantThumbnailBitmap.value = previewBitmap
                     }
                 },
                 onShutterReady = {
@@ -2340,8 +2373,9 @@ class CameraViewModel(
                             isFallback = false
                         )
                     }
+                    lastConfirmedThumbUri = uri
+                    _instantThumbnailBitmap.value = null
                     _uiState.update { cur ->
-                        val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
@@ -2349,8 +2383,7 @@ class CameraViewModel(
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
                             lastCapturedUri = uri,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
+                            thumbnailSaveConfirmTrigger = System.currentTimeMillis()
                         )
                     }
                     refreshPrivateStorageStats()
@@ -2360,15 +2393,12 @@ class CameraViewModel(
                     nightCaptureJob?.cancel()
                     dismissScreenFlash()
                     _uiState.update { cur ->
-                        val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
                             isShutterSpinnerVisible = false,
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0,
                             userMessage = "Night capture failed: ${exc.localizedMessage ?: "Unknown error"}"
                         )
                     }
@@ -2377,22 +2407,19 @@ class CameraViewModel(
             return
         }
 
-        // Fallback: Custom Multi-Frame Burst Stacking Pipeline
+        // Fallback: Custom Multi-Frame Burst Stacking Pipeline (App-scoped NonCancellable)
         _uiState.update {
             it.copy(
                 isCapturing = true,
                 isNightCapturing = true,
                 isShutterSpinnerVisible = false,
-                inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                isSavingMedia = true,
                 nightCaptureProgress = 0.04f,
                 nightCaptureStatusText = holdSteadyText
             )
         }
 
         nightCaptureJob?.cancel()
-        nightCaptureJob = viewModelScope.launch {
-            var countCleared = false
+        nightCaptureJob = com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("night_burst") {
             try {
                 val saveResult = nightPipelineManager.captureAndStackNightBurst(
                     imageCapture = imageCapture,
@@ -2460,52 +2487,34 @@ class CameraViewModel(
                     )
                 }
 
-                countCleared = true
-                _uiState.update { cur ->
-                    val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
-                    cur.copy(
-                        isCapturing = false,
-                        isNightCapturing = false,
-                        isShutterSpinnerVisible = false,
-                        nightCaptureProgress = 0f,
-                        nightCaptureStatusText = "",
-                        lastCapturedUri = saveResult.uri,
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0
-                    )
-                }
-                refreshPrivateStorageStats()
-                scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                dismissScreenFlash()
-                countCleared = true
-                _uiState.update { cur ->
-                    val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
-                    cur.copy(
-                        isCapturing = false,
-                        isNightCapturing = false,
-                        isShutterSpinnerVisible = false,
-                        nightCaptureProgress = 0f,
-                        nightCaptureStatusText = "",
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0,
-                        userMessage = "Night capture failed: ${t.localizedMessage ?: "Unknown error"}"
-                    )
-                }
-            } finally {
-                if (!countCleared) {
+                withContext(Dispatchers.Main) {
+                    lastConfirmedThumbUri = saveResult.uri
+                    _instantThumbnailBitmap.value = null
                     _uiState.update { cur ->
-                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
                         cur.copy(
                             isCapturing = false,
                             isNightCapturing = false,
                             isShutterSpinnerVisible = false,
                             nightCaptureProgress = 0f,
                             nightCaptureStatusText = "",
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
+                            lastCapturedUri = saveResult.uri,
+                            thumbnailSaveConfirmTrigger = System.currentTimeMillis()
+                        )
+                    }
+                    refreshPrivateStorageStats()
+                    scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp)
+                }
+            } catch (t: Throwable) {
+                dismissScreenFlash()
+                withContext(Dispatchers.Main) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isCapturing = false,
+                            isNightCapturing = false,
+                            isShutterSpinnerVisible = false,
+                            nightCaptureProgress = 0f,
+                            nightCaptureStatusText = "",
+                            userMessage = "Night capture failed: ${t.localizedMessage ?: "Unknown error"}"
                         )
                     }
                 }
@@ -2573,7 +2582,6 @@ class CameraViewModel(
             provider?.unbindAll()
         } catch (_: Exception) {}
 
-        var captureStartedCounted = false
         val hasReboundViewfinder = java.util.concurrent.atomic.AtomicBoolean(false)
         fun triggerViewfinderRebindOnce(clearCapturing: Boolean) {
             if (hasReboundViewfinder.compareAndSet(false, true)) {
@@ -2589,7 +2597,7 @@ class CameraViewModel(
 
         val useScreenFlash = shouldUseScreenFlashForCapture()
 
-        viewModelScope.launch {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("uhr_launch") {
             if (useScreenFlash) {
                 _uiState.update { it.copy(isScreenFlashOverlayVisible = true) }
                 delay(260L)
@@ -2597,112 +2605,107 @@ class CameraViewModel(
             if (boundCamInfo != null) {
                 awaitCameraInfoClosed(boundCamInfo)
             }
-            ultraResCaptureManager.captureUltraHighResolution(
-                cameraId = cap.cameraId,
-                targetSize = targetSize,
-                rawSize = rawSize,
-                rawMode = _uiState.value.rawCaptureMode,
-                filter = _uiState.value.selectedFilter,
-                mirrorSelfie = _uiState.value.isSelfieMirrorEnabled && isFront,
-                watermarkConfig = _uiState.value.watermarkConfig,
-                oemAdapter = oemAdapter,
-                isHdrEnabled = isHdrPhotoCapture,
-                applySoftwareHdrToneMapping = applySoftwareHdrToneMap,
-                proSettings = currentProSettings,
-                defaultAutoIso = lastAutoIso,
-                defaultAutoShutterNanos = lastAutoExposureTimeNs,
-                defaultColorTransform = lastAutoColorTransform,
-                isSaveLocation = _uiState.value.isSaveLocationEnabled,
-                targetRotation = currentTargetRotation,
-                activeFocalLengthMm = _uiState.value.activeFocalLengthMm,
-                privateOriginalStorage = privateOriginalStorage,
-                retainCleanOriginal = _uiState.value.isPostCaptureWatermarkEditingEnabled,
-                watermarkCacheLimitBytes = _uiState.value.watermarkCacheLimit.limitBytes,
-                aspectRatio = _uiState.value.aspectRatio,
-                fullScreenAspectRatio = _uiState.value.fullScreenAspectRatio,
-                onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
-                onCaptureStarted = {
-                    captureStartedCounted = true
-                    pushInstantCapturePreview()
-                    triggerHeavyClickHaptic()
-                    if (_uiState.value.isShutterSoundEnabled) {
-                        try {
-                            if (mediaSound == null) mediaSound = MediaActionSound()
-                            mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
-                        } catch (_: Exception) {}
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isCapturing = true,
-                            inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                            isSavingMedia = true,
-                            shutterFlashTrigger = System.currentTimeMillis()
-                        )
-                    }
-                },
-                onShutterReady = {
-                    dismissScreenFlash()
-                    // Sensor closed and released! Rebind viewfinder cleanly and unblock shutter
-                    triggerViewfinderRebindOnce(clearCapturing = true)
-                },
-                onSuccess = { mainUri, rawUri ->
-                    dismissScreenFlash()
-                    val (actualW, actualH, actualBytes) = mediaCaptureManager.getMediaDimensionsAndSize(mainUri)
-                    val actualSize = if (actualW > 0 && actualH > 0) android.util.Size(actualW, actualH) else targetSize
-                    val actualMp = (actualSize.width.toDouble() * actualSize.height.toDouble()) / 1_000_000.0
-                    val isFallback = targetSize.width != actualSize.width || targetSize.height != actualSize.height
+            withContext(Dispatchers.Main) {
+                ultraResCaptureManager.captureUltraHighResolution(
+                    cameraId = cap.cameraId,
+                    targetSize = targetSize,
+                    rawSize = rawSize,
+                    rawMode = _uiState.value.rawCaptureMode,
+                    filter = _uiState.value.selectedFilter,
+                    mirrorSelfie = _uiState.value.isSelfieMirrorEnabled && isFront,
+                    watermarkConfig = _uiState.value.watermarkConfig,
+                    oemAdapter = oemAdapter,
+                    isHdrEnabled = isHdrPhotoCapture,
+                    applySoftwareHdrToneMapping = applySoftwareHdrToneMap,
+                    proSettings = currentProSettings,
+                    defaultAutoIso = lastAutoIso,
+                    defaultAutoShutterNanos = lastAutoExposureTimeNs,
+                    defaultColorTransform = lastAutoColorTransform,
+                    isSaveLocation = _uiState.value.isSaveLocationEnabled,
+                    targetRotation = currentTargetRotation,
+                    activeFocalLengthMm = _uiState.value.activeFocalLengthMm,
+                    privateOriginalStorage = privateOriginalStorage,
+                    retainCleanOriginal = _uiState.value.isPostCaptureWatermarkEditingEnabled,
+                    watermarkCacheLimitBytes = _uiState.value.watermarkCacheLimit.limitBytes,
+                    aspectRatio = _uiState.value.aspectRatio,
+                    fullScreenAspectRatio = _uiState.value.fullScreenAspectRatio,
+                    onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
+                    onCaptureStarted = {
+                        triggerHeavyClickHaptic()
+                        if (_uiState.value.isShutterSoundEnabled) {
+                            try {
+                                if (mediaSound == null) mediaSound = MediaActionSound()
+                                mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                            } catch (_: Exception) {}
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isCapturing = true,
+                                shutterFlashTrigger = System.currentTimeMillis()
+                            )
+                        }
+                    },
+                    onShutterReady = {
+                        dismissScreenFlash()
+                        // Sensor closed and released! Rebind viewfinder cleanly and unblock shutter
+                        triggerViewfinderRebindOnce(clearCapturing = true)
+                    },
+                    onSuccess = { mainUri, rawUri ->
+                        dismissScreenFlash()
+                        val (actualW, actualH, actualBytes) = mediaCaptureManager.getMediaDimensionsAndSize(mainUri)
+                        val actualSize = if (actualW > 0 && actualH > 0) android.util.Size(actualW, actualH) else targetSize
+                        val actualMp = (actualSize.width.toDouble() * actualSize.height.toDouble()) / 1_000_000.0
+                        val isFallback = targetSize.width != actualSize.width || targetSize.height != actualSize.height
 
-                    capabilityDetector.recordResolutionCapture(
-                        cameraId = cap.cameraId,
-                        lensFacing = if (isFront) "FRONT" else "BACK",
-                        requestedResolution = _uiState.value.photoResolution,
-                        targetDimensions = targetSize,
-                        actualDimensions = actualSize,
-                        fileSizeBytes = actualBytes,
-                        captureEngine = "Camera2 High-Res Stall / UHR",
-                        isFallback = isFallback
-                    )
-                    capabilityDetector.recordCaptureTestResult(
-                        cameraId = cap.cameraId,
-                        isSuccess = true,
-                        details = "Verified capture: ${actualSize.width} × ${actualSize.height} (${String.format(java.util.Locale.US, "%.1f", actualMp)} MP)" + if (rawUri != null) " + RAW DNG" else ""
-                    )
+                        capabilityDetector.recordResolutionCapture(
+                            cameraId = cap.cameraId,
+                            lensFacing = if (isFront) "FRONT" else "BACK",
+                            requestedResolution = _uiState.value.photoResolution,
+                            targetDimensions = targetSize,
+                            actualDimensions = actualSize,
+                            fileSizeBytes = actualBytes,
+                            captureEngine = "Camera2 High-Res Stall / UHR",
+                            isFallback = isFallback
+                        )
+                        capabilityDetector.recordCaptureTestResult(
+                            cameraId = cap.cameraId,
+                            isSuccess = true,
+                            details = "Verified capture: ${actualSize.width} × ${actualSize.height} (${String.format(java.util.Locale.US, "%.1f", actualMp)} MP)" + if (rawUri != null) " + RAW DNG" else ""
+                        )
 
-                    _uiState.update { cur ->
-                        val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
-                        cur.copy(
-                            isCapturing = false,
-                            isShutterSpinnerVisible = false,
-                            lastCapturedUri = mainUri,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
+                        lastConfirmedThumbUri = mainUri
+                        _instantThumbnailBitmap.value = null
+                        _uiState.update { cur ->
+                            cur.copy(
+                                isCapturing = false,
+                                isShutterSpinnerVisible = false,
+                                lastCapturedUri = mainUri,
+                                thumbnailSaveConfirmTrigger = System.currentTimeMillis()
+                            )
+                        }
+                        refreshPrivateStorageStats()
+                        scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp, rawUri)
+                    },
+                    onError = { errorMsg ->
+                        dismissScreenFlash()
+                        capabilityDetector.recordCaptureTestResult(
+                            cameraId = cap.cameraId,
+                            isSuccess = false,
+                            details = errorMsg
                         )
+                        android.util.Log.w("CameraViewModel", "Capture error: $errorMsg")
+                        val shouldRebind = hasReboundViewfinder.compareAndSet(false, true)
+                        _uiState.update { cur ->
+                            cur.copy(
+                                isCapturing = false,
+                                isShutterSpinnerVisible = false,
+                                userMessage = "Capture error: $errorMsg",
+                                viewfinderRebindKey = if (shouldRebind) cur.viewfinderRebindKey + 1 else cur.viewfinderRebindKey
+                            )
+                        }
                     }
-                    refreshPrivateStorageStats()
-                    scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp, rawUri)
-                },
-                onError = { errorMsg ->
-                    dismissScreenFlash()
-                    capabilityDetector.recordCaptureTestResult(
-                        cameraId = cap.cameraId,
-                        isSuccess = false,
-                        details = errorMsg
-                    )
-                    android.util.Log.w("CameraViewModel", "Capture error: $errorMsg")
-                    val shouldRebind = hasReboundViewfinder.compareAndSet(false, true)
-                    _uiState.update { cur ->
-                        val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
-                        cur.copy(
-                            isCapturing = false,
-                            isShutterSpinnerVisible = false,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0,
-                            userMessage = "Capture error: $errorMsg",
-                            viewfinderRebindKey = if (shouldRebind) cur.viewfinderRebindKey + 1 else cur.viewfinderRebindKey
-                        )
-                    }
-                }
-            )
+                )
+            }
         }
     }
 
@@ -2809,8 +2812,7 @@ class CameraViewModel(
             },
             onCaptureStarted = {
                 captureStartedCounted = true
-                // Instant (<16ms) visual feedback: push preview snapshot, mechanical shutter haptic, sound & non-blocking shutter unlock
-                pushInstantCapturePreview()
+                // Instant (<16ms) shutter curtain flash & mechanical haptic only (no unsaved thumbnail pop)
                 triggerHeavyClickHaptic()
                 if (_uiState.value.isShutterSoundEnabled) {
                     try {
@@ -2823,15 +2825,8 @@ class CameraViewModel(
                     it.copy(
                         isCapturing = if (unlockImmediately) false else true,
                         isShutterSpinnerVisible = if (unlockImmediately) false else showSpinnerForShot,
-                        inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                        isSavingMedia = true,
                         shutterFlashTrigger = System.currentTimeMillis()
                     )
-                }
-            },
-            onThumbnailPreviewReady = { previewBitmap ->
-                if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
-                    _instantThumbnailBitmap.value = previewBitmap
                 }
             },
             onShutterReady = {
@@ -2883,8 +2878,9 @@ class CameraViewModel(
                     height = actualSize.height
                 )
 
+                lastConfirmedThumbUri = uri
+                _instantThumbnailBitmap.value = null
                 _uiState.update { cur ->
-                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     val canClearLock = captureTokenCounter.get() == token
                     val updatedGallery = if (cur.galleryItems.any { it.uri == uri }) {
                         cur.galleryItems
@@ -2897,8 +2893,7 @@ class CameraViewModel(
                         lastCapturedUri = uri,
                         latestMediaItem = quickItem,
                         galleryItems = updatedGallery,
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0,
+                        thumbnailSaveConfirmTrigger = System.currentTimeMillis(),
                         portraitSidecarRevision = if (isPortraitMode) cur.portraitSidecarRevision + 1L else cur.portraitSidecarRevision
                     )
                 }
@@ -2908,13 +2903,10 @@ class CameraViewModel(
             onError = { exc ->
                 dismissScreenFlash()
                 _uiState.update { cur ->
-                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     val canClearLock = captureTokenCounter.get() == token
                     cur.copy(
                         isCapturing = if (canClearLock) false else cur.isCapturing,
                         isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0,
                         userMessage = "Capture failed: ${exc.localizedMessage ?: "Unknown error"}"
                     )
                 }
@@ -2938,7 +2930,6 @@ class CameraViewModel(
         val isFront = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT
         syncImageCaptureFlashMode(imageCapture)
 
-        var captureStartedCounted = false
         mediaCaptureManager.capturePhoto(
             imageCapture = imageCapture,
             aspectRatio = snapshot.aspectRatio,
@@ -2954,20 +2945,11 @@ class CameraViewModel(
             watermarkCacheLimitBytes = snapshot.watermarkCacheLimit.limitBytes,
             onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
             onCaptureStarted = {
-                captureStartedCounted = true
-                pushInstantCapturePreview()
                 onStartedCallback()
                 _uiState.update {
                     it.copy(
-                        inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                        isSavingMedia = true,
                         shutterFlashTrigger = System.currentTimeMillis()
                     )
-                }
-            },
-            onThumbnailPreviewReady = { previewBitmap ->
-                if (_uiState.value.inFlightCapturesCount <= 1 || _instantThumbnailBitmap.value == null) {
-                    _instantThumbnailBitmap.value = previewBitmap
                 }
             },
             onShutterReady = {
@@ -2995,14 +2977,14 @@ class CameraViewModel(
                         isFallback = false
                     )
                 }
+                lastConfirmedThumbUri = uri
+                _instantThumbnailBitmap.value = null
                 _uiState.update { cur ->
-                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     cur.copy(
                         isCapturing = false,
                         isShutterSpinnerVisible = false,
                         lastCapturedUri = uri,
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0
+                        thumbnailSaveConfirmTrigger = System.currentTimeMillis()
                     )
                 }
                 refreshPrivateStorageStats()
@@ -3012,12 +2994,9 @@ class CameraViewModel(
                 dismissScreenFlash()
                 onFinishedCallback(false)
                 _uiState.update { cur ->
-                    val remaining = if (captureStartedCounted) maxOf(0, cur.inFlightCapturesCount - 1) else cur.inFlightCapturesCount
                     cur.copy(
                         isCapturing = false,
                         isShutterSpinnerVisible = false,
-                        inFlightCapturesCount = remaining,
-                        isSavingMedia = remaining > 0,
                         userMessage = if (!isBurstFrame) {
                             "Capture failed: ${exc.localizedMessage ?: "Unknown error"}"
                         } else {
@@ -3035,13 +3014,7 @@ class CameraViewModel(
     ) {
         val state = _uiState.value
         val captureLocation = mediaCaptureManager.getCaptureLocationOrNull(state.isSaveLocationEnabled)
-        _uiState.update {
-            it.copy(
-                inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                isSavingMedia = true
-            )
-        }
-        viewModelScope.launch(Dispatchers.IO) {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("sports_single_yuv") {
             val saved = try {
                 com.example.mode.SportsBurstProcessor.saveYuvSnapshotToMediaStore(
                     context = appContext,
@@ -3059,11 +3032,19 @@ class CameraViewModel(
             } finally {
                 sportsFrameRingBuffer.release(snapshot)
             }
+            if (saved != null) {
+                saved.previewBitmap?.takeUnless { it.isRecycled }?.recycle()
+                com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                    uri = saved.uri,
+                    isVideo = false,
+                    displayName = "StuDO_SPORT_${System.currentTimeMillis()}.jpg",
+                    width = saved.width,
+                    height = saved.height,
+                    sizeBytes = saved.sizeBytes
+                )
+            }
             withContext(Dispatchers.Main) {
                 if (saved != null) {
-                    saved.previewBitmap?.takeUnless { it.isRecycled }?.let { bmp ->
-                        _instantThumbnailBitmap.value = bmp
-                    }
                     val quickItem = MediaItem(
                         id = saved.uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
                         uri = saved.uri,
@@ -3075,16 +3056,16 @@ class CameraViewModel(
                         width = saved.width,
                         height = saved.height
                     )
+                    lastConfirmedThumbUri = saved.uri
+                    _instantThumbnailBitmap.value = null
                     _uiState.update { cur ->
-                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
                         cur.copy(
                             isCapturing = false,
                             isShutterSpinnerVisible = false,
                             lastCapturedUri = saved.uri,
                             latestMediaItem = quickItem,
                             galleryItems = if (cur.galleryItems.any { it.uri == saved.uri }) cur.galleryItems else listOf(quickItem) + cur.galleryItems,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
+                            thumbnailSaveConfirmTrigger = System.currentTimeMillis()
                         )
                     }
                     scheduleGalleryRefresh(
@@ -3094,12 +3075,9 @@ class CameraViewModel(
                     )
                 } else {
                     _uiState.update { cur ->
-                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
                         cur.copy(
                             isCapturing = false,
-                            isShutterSpinnerVisible = false,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
+                            isShutterSpinnerVisible = false
                         )
                     }
                 }
@@ -3128,17 +3106,11 @@ class CameraViewModel(
     ) {
         val state = _uiState.value
         val captureLocation = mediaCaptureManager.getCaptureLocationOrNull(state.isSaveLocationEnabled)
-        _uiState.update {
-            it.copy(
-                inFlightCapturesCount = it.inFlightCapturesCount + 1,
-                isSavingMedia = true
-            )
-        }
         val task = kotlinx.coroutines.CompletableDeferred<Pair<Int, com.example.mode.SavedSportsFrame?>>()
         synchronized(sportsBurstSessionsLock) {
             sportsBurstSessions.getOrPut(burstGroupId) { mutableListOf() }.add(task)
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("sports_burst_frame") {
             try {
                 val res = com.example.mode.SportsBurstProcessor.saveYuvSnapshotToMediaStore(
                     context = appContext,
@@ -3153,29 +3125,9 @@ class CameraViewModel(
                     activeFocalLengthMm = state.activeFocalLengthMm,
                     filenamePrefix = "StuDO_BURST_"
                 )
-                if (res?.previewBitmap != null && !res.previewBitmap.isRecycled) {
-                    withContext(Dispatchers.Main) {
-                        _instantThumbnailBitmap.value = res.previewBitmap
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    _uiState.update { cur ->
-                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
-                        cur.copy(
-                            lastCapturedUri = res?.uri ?: cur.lastCapturedUri,
-                            inFlightCapturesCount = remaining,
-                            isSavingMedia = remaining > 0
-                        )
-                    }
-                }
+                res?.previewBitmap?.takeUnless { it.isRecycled }?.recycle()
                 task.complete(frameIndex to res)
             } catch (t: Throwable) {
-                withContext(Dispatchers.Main) {
-                    _uiState.update { cur ->
-                        val remaining = maxOf(0, cur.inFlightCapturesCount - 1)
-                        cur.copy(inFlightCapturesCount = remaining, isSavingMedia = remaining > 0)
-                    }
-                }
                 task.complete(frameIndex to null)
             } finally {
                 sportsFrameRingBuffer.release(snapshot)
@@ -3192,7 +3144,7 @@ class CameraViewModel(
         }
         if (tasks.isEmpty()) return
 
-        viewModelScope.launch(Dispatchers.IO) {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("sports_burst_finalize") {
             val results = tasks.mapNotNull {
                 try {
                     it.await()
@@ -3203,8 +3155,10 @@ class CameraViewModel(
             val savedResults = results.mapNotNull { (idx, frame) ->
                 frame?.let { idx to it }
             }
+            var bestFrame: com.example.mode.SavedSportsFrame? = null
             if (savedResults.isNotEmpty()) {
                 val bestEntry = savedResults.maxByOrNull { it.second.sharpnessScore }
+                bestFrame = bestEntry?.second ?: savedResults.last().second
                 val metaMap = LinkedHashMap<String, com.example.mode.BurstFrameMeta>(savedResults.size)
                 for ((idx, frame) in savedResults) {
                     metaMap[frame.uri.toString()] = com.example.mode.BurstFrameMeta(
@@ -3217,15 +3171,30 @@ class CameraViewModel(
                 mediaCaptureManager.burstMetadataStore.putBurstBatch(metaMap)
             }
             val refreshedMedia = mediaCaptureManager.getAllMedia()
+            val newest = refreshedMedia.firstOrNull()
+            val committedTargetUri = newest?.uri ?: bestFrame?.uri
+            if (committedTargetUri != null) {
+                com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                    uri = committedTargetUri,
+                    isVideo = false,
+                    displayName = newest?.displayName ?: "StuDO_BURST.jpg",
+                    width = bestFrame?.width ?: newest?.width ?: 0,
+                    height = bestFrame?.height ?: newest?.height ?: 0,
+                    sizeBytes = bestFrame?.sizeBytes ?: newest?.sizeBytes ?: 0L
+                )
+            }
             withContext(Dispatchers.Main) {
-                val newest = refreshedMedia.firstOrNull()
                 _instantThumbnailBitmap.value = null
+                if (committedTargetUri != null) {
+                    lastConfirmedThumbUri = committedTargetUri
+                }
                 _uiState.update { cur ->
                     cur.copy(
                         galleryItems = refreshedMedia,
                         latestMediaItem = newest ?: cur.latestMediaItem,
-                        lastCapturedUri = newest?.uri ?: cur.lastCapturedUri,
+                        lastCapturedUri = committedTargetUri ?: cur.lastCapturedUri,
                         galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                        thumbnailSaveConfirmTrigger = if (committedTargetUri != null) System.currentTimeMillis() else cur.thumbnailSaveConfirmTrigger,
                         userMessage = if (savedResults.size > 1) {
                             "Saved ${savedResults.size} burst frames · ★ Best selected"
                         } else if (savedResults.size == 1) {
@@ -3389,7 +3358,8 @@ class CameraViewModel(
                                 } else {
                                     "Video saved to gallery"
                                 }
-                                viewModelScope.launch(Dispatchers.IO) {
+                                val displayName = "${filenamePrefix}${System.currentTimeMillis()}.mp4"
+                                com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("video_finalize") {
                                     // 1. Immediately decode and pre-warm thumbnail cache from the saved video URI
                                     try {
                                         VideoThumbnailUtil.loadThumbnail(appContext, uri)
@@ -3412,7 +3382,7 @@ class CameraViewModel(
                                                 id = uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
                                                 uri = uri,
                                                 isVideo = true,
-                                                displayName = "${filenamePrefix}${System.currentTimeMillis()}.mp4",
+                                                displayName = displayName,
                                                 dateAdded = System.currentTimeMillis() / 1000,
                                                 mimeType = "video/mp4",
                                                 sizeBytes = 0L,
@@ -3425,12 +3395,22 @@ class CameraViewModel(
                                         allMedia
                                     }
 
+                                    com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                        uri = uri,
+                                        isVideo = true,
+                                        displayName = displayName,
+                                        message = savedMsg
+                                    )
+
                                     withContext(Dispatchers.Main) {
+                                        lastConfirmedThumbUri = uri
+                                        _instantThumbnailBitmap.value = null
                                         _uiState.update {
                                             it.copy(
                                                 lastCapturedUri = uri,
                                                 latestMediaItem = finalMedia.firstOrNull(),
                                                 galleryItems = finalMedia,
+                                                thumbnailSaveConfirmTrigger = System.currentTimeMillis(),
                                                 userMessage = savedMsg
                                             )
                                         }
@@ -4843,7 +4823,7 @@ class CameraViewModel(
         if (_uiState.value.isPostCaptureSaving) return
         _uiState.update { it.copy(isPostCaptureSaving = true) }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("post_watermark_update") {
             val exportRes = privateOriginalStorage.updateExistingGalleryPhoto(
                 galleryUri = target.galleryUri,
                 originalId = target.originalId,
@@ -4901,7 +4881,7 @@ class CameraViewModel(
         if (_uiState.value.isPostCaptureSaving) return
         _uiState.update { it.copy(isPostCaptureSaving = true) }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("post_watermark_copy") {
             val exportRes = privateOriginalStorage.saveNewGalleryCopyFromOriginal(
                 originalId = target.originalId,
                 config = config,
@@ -4911,8 +4891,14 @@ class CameraViewModel(
                 is com.example.data.PostCaptureExportResult.Success -> {
                     val refreshedMedia = mediaCaptureManager.getAllMedia()
                     privateOriginalStorage.unmarkOriginalActive(target.originalId)
+                    com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                        uri = exportRes.galleryUri,
+                        isVideo = false,
+                        displayName = "StuDO_WM_COPY.jpg"
+                    )
                     withContext(Dispatchers.Main) {
                         refreshPrivateStorageStats()
+                        lastConfirmedThumbUri = exportRes.galleryUri
                         _uiState.update { cur ->
                             val newIdx = refreshedMedia.indexOfFirst { it.uri == exportRes.galleryUri }.coerceAtLeast(0)
                             cur.copy(
@@ -4922,6 +4908,7 @@ class CameraViewModel(
                                 lastCapturedUri = refreshedMedia.firstOrNull()?.uri ?: exportRes.galleryUri,
                                 selectedQuickPhotoUri = exportRes.galleryUri,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                                thumbnailSaveConfirmTrigger = System.currentTimeMillis(),
                                 isWatermarkStudioOpen = false,
                                 postCaptureWatermarkTarget = null,
                                 isPostCaptureSaving = false,
@@ -5938,7 +5925,7 @@ class CameraViewModel(
         val target = _uiState.value.postCapturePortraitTarget ?: return
         if (_uiState.value.isPortraitEditorSaving) return
         _uiState.update { it.copy(isPortraitEditorSaving = true) }
-        viewModelScope.launch {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("portrait_update") {
             val res = portraitSidecarStorage.reRenderAndUpdateExisting(
                 target = target,
                 newBlurIntensity = blurIntensity,
@@ -5981,7 +5968,7 @@ class CameraViewModel(
         val target = _uiState.value.postCapturePortraitTarget ?: return
         if (_uiState.value.isPortraitEditorSaving) return
         _uiState.update { it.copy(isPortraitEditorSaving = true) }
-        viewModelScope.launch {
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("portrait_save_copy") {
             val res = portraitSidecarStorage.reRenderAndSaveCopy(
                 target = target,
                 newBlurIntensity = blurIntensity,
@@ -5990,11 +5977,19 @@ class CameraViewModel(
                 isSaveLocation = _uiState.value.isSaveLocationEnabled
             )
             val refreshed = withContext(Dispatchers.IO) { mediaCaptureManager.getAllMedia() }
+            if (res is com.example.data.PostCaptureExportResult.Success) {
+                com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                    uri = res.galleryUri,
+                    isVideo = false,
+                    displayName = "StuDO_PORTRAIT_COPY.jpg"
+                )
+            }
             withContext(Dispatchers.Main) {
                 when (res) {
                     is com.example.data.PostCaptureExportResult.Success -> {
                         val copyIdx = refreshed.indexOfFirst { it.uri == res.galleryUri }
                             .takeIf { it >= 0 } ?: 0
+                        lastConfirmedThumbUri = res.galleryUri
                         _uiState.update { cur ->
                             cur.copy(
                                 isPortraitEditorSaving = false,
@@ -6005,6 +6000,7 @@ class CameraViewModel(
                                 currentGalleryIndex = if (cur.isGalleryOpen) copyIdx else cur.currentGalleryIndex,
                                 lastCapturedUri = refreshed.firstOrNull()?.uri ?: res.galleryUri,
                                 galleryMediaRevision = cur.galleryMediaRevision + 1L,
+                                thumbnailSaveConfirmTrigger = System.currentTimeMillis(),
                                 portraitSidecarRevision = cur.portraitSidecarRevision + 1L,
                                 userMessage = "Saved Portrait copy (${com.example.model.PortraitApertureFormatter.formatFStop(blurIntensity)})"
                             )
@@ -6046,7 +6042,8 @@ class CameraViewModel(
         mediaStoreObserver = null
         clearEditorDraft(deleteExternalTemp = true)
         deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
-        nightCaptureJob?.cancel()
+        // Deliberately do NOT cancel nightCaptureJob or active MediaStore writes:
+        // AppCaptureSaveCoordinator keeps in-flight photo/video/night/portrait saves running un-cancellably.
         if (_uiState.value.isRecordingVideo || activeRecording != null) {
             try {
                 if (isRecordingStarted) {

@@ -28,6 +28,7 @@ import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.example.data.AppCaptureSaveCoordinator
 import com.example.data.CacheEvictionResult
 import com.example.data.PrivateOriginalStorageManager
 import com.example.model.CameraFilter
@@ -80,15 +81,17 @@ data class NightBurstSaveResult(
 class NightPipelineManager(context: Context) {
 
     private val appContext = context.applicationContext
-    private val burstCaptureExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var cachedExtensionsManager: ExtensionsManager? = null
 
+    init {
+        AppCaptureSaveCoordinator.init(appContext)
+    }
+
     fun shutdown() {
-        try {
-            burstCaptureExecutor.shutdownNow()
-        } catch (_: Throwable) {}
+        // Deliberately keep shared burst executor alive so in-flight Night bursts and stacking
+        // finish cleanly inside AppCaptureSaveCoordinator even if the Activity stops.
     }
 
     /**
@@ -240,8 +243,10 @@ class NightPipelineManager(context: Context) {
         val burstJpegs = ArrayList<ByteArray>(frameCount)
         var firstFrameExifTags: Map<String, String> = emptyMap()
         var firstFrameMetadata: com.example.util.RealCameraMetadata? = null
+        val saveToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
 
         try {
+            try {
             onProgress(0.05f, false)
 
             // Apply AE lock + moderate/high EV boost during burst acquisition
@@ -309,112 +314,126 @@ class NightPipelineManager(context: Context) {
 
         var stackedBitmap: Bitmap? = null
         try {
-            val stackResult = withContext(Dispatchers.Default) {
-                NightFrameStacker.stackJpegBurst(
-                    jpegFrames = burstJpegs,
-                    config = stackConfig,
-                    mirrorHorizontal = isFrontCamera && mirrorSelfie,
-                    onProgress = { stackFrac ->
-                        onProgress(0.64f + stackFrac * 0.26f, true)
-                    }
-                )
-            }
-            // Free raw compressed burst buffers immediately after stacking completes
-            burstJpegs.clear()
-            stackedBitmap = stackResult.bitmap
-
-            // Apply crop, active filter, optional private clean original, watermark, and save to MediaStore
-            val saveRes = withContext(Dispatchers.IO) {
-                var currentBmp: Bitmap = stackedBitmap!!
-                val cropped = AspectRatioCropUtil.cropBitmapIfNeeded(
-                    bitmap = currentBmp,
-                    aspectRatio = aspectRatio,
-                    fullScreenAspectRatio = fullScreenAspectRatio
-                )
-                if (cropped !== currentBmp) {
-                    currentBmp.recycle()
-                    currentBmp = cropped
-                    stackedBitmap = currentBmp
-                }
-
-                if (filter != CameraFilter.NATURAL) {
-                    val filtered = CameraLiveFilterEngine.applyFilterToBitmap(
-                        source = currentBmp,
-                        filter = filter,
-                        recycleSource = true
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val stackResult = withContext(Dispatchers.Default) {
+                    NightFrameStacker.stackJpegBurst(
+                        jpegFrames = burstJpegs,
+                        config = stackConfig,
+                        mirrorHorizontal = isFrontCamera && mirrorSelfie,
+                        onProgress = { stackFrac ->
+                            onProgress(0.64f + stackFrac * 0.26f, true)
+                        }
                     )
-                    currentBmp = filtered
-                    stackedBitmap = currentBmp
                 }
+                // Free raw compressed burst buffers immediately after stacking completes
+                burstJpegs.clear()
+                stackedBitmap = stackResult.bitmap
 
-                val hasWatermark = watermarkConfig?.isEnabled == true
-                var retainedEntryId: String? = null
-                if (hasWatermark && retainCleanOriginal && privateOriginalStorage != null) {
-                    val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(
-                        firstFrameMetadata ?: CameraMetadataUtil.fallbackMetadata(currentBmp.width, currentBmp.height),
-                        activeFocalLengthMm
-                    )
-                    val entry = privateOriginalStorage.saveOriginalFromBitmap(
+                // Apply crop, active filter, optional private clean original, watermark, and save to MediaStore
+                val saveRes = withContext(Dispatchers.IO) {
+                    var currentBmp: Bitmap = stackedBitmap!!
+                    val cropped = AspectRatioCropUtil.cropBitmapIfNeeded(
                         bitmap = currentBmp,
-                        exifAttributes = firstFrameExifTags,
-                        metadata = meta,
-                        isSaveLocation = isSaveLocation,
-                        protectUntilUnmarked = true
+                        aspectRatio = aspectRatio,
+                        fullScreenAspectRatio = fullScreenAspectRatio
                     )
-                    retainedEntryId = entry?.originalId
-                }
-
-                if (watermarkConfig != null && watermarkConfig.isEnabled) {
-                    val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(
-                        firstFrameMetadata ?: CameraMetadataUtil.fallbackMetadata(currentBmp.width, currentBmp.height),
-                        activeFocalLengthMm
-                    )
-                    val stamped = WatermarkPainter.applyWatermark(currentBmp, watermarkConfig, meta, appContext)
-                    if (stamped !== currentBmp) {
+                    if (cropped !== currentBmp) {
                         currentBmp.recycle()
-                        currentBmp = stamped
+                        currentBmp = cropped
                         stackedBitmap = currentBmp
                     }
-                }
 
-                onProgress(0.94f, true)
+                    if (filter != CameraFilter.NATURAL) {
+                        val filtered = CameraLiveFilterEngine.applyFilterToBitmap(
+                            source = currentBmp,
+                            filter = filter,
+                            recycleSource = true
+                        )
+                        currentBmp = filtered
+                        stackedBitmap = currentBmp
+                    }
 
-                val (savedUri, fileBytes) = writeBitmapToMediaStore(
-                    bitmap = currentBmp,
-                    exifAttributes = firstFrameExifTags,
-                    isSaveLocation = isSaveLocation
-                )
+                    val hasWatermark = watermarkConfig?.isEnabled == true
+                    var retainedEntryId: String? = null
+                    if (hasWatermark && retainCleanOriginal && privateOriginalStorage != null) {
+                        val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(
+                            firstFrameMetadata ?: CameraMetadataUtil.fallbackMetadata(currentBmp.width, currentBmp.height),
+                            activeFocalLengthMm
+                        )
+                        val entry = privateOriginalStorage.saveOriginalFromBitmap(
+                            bitmap = currentBmp,
+                            exifAttributes = firstFrameExifTags,
+                            metadata = meta,
+                            isSaveLocation = isSaveLocation,
+                            protectUntilUnmarked = true
+                        )
+                        retainedEntryId = entry?.originalId
+                    }
 
-                if (retainedEntryId != null && privateOriginalStorage != null && watermarkConfig != null) {
-                    privateOriginalStorage.linkGalleryOutput(savedUri, retainedEntryId, watermarkConfig)
-                    val eviction = privateOriginalStorage.enforceCacheLimitBytes(
-                        limitBytes = watermarkCacheLimitBytes,
-                        protectedOriginalId = retainedEntryId
-                    )
-                    privateOriginalStorage.unmarkOriginalActive(retainedEntryId)
-                    if (eviction.evictedCount > 0) {
-                        withContext(Dispatchers.Main) {
-                            onEvictionNotice?.invoke(eviction)
+                    if (watermarkConfig != null && watermarkConfig.isEnabled) {
+                        val meta = CameraMetadataUtil.withActiveFocalLengthIfMissing(
+                            firstFrameMetadata ?: CameraMetadataUtil.fallbackMetadata(currentBmp.width, currentBmp.height),
+                            activeFocalLengthMm
+                        )
+                        val stamped = WatermarkPainter.applyWatermark(currentBmp, watermarkConfig, meta, appContext)
+                        if (stamped !== currentBmp) {
+                            currentBmp.recycle()
+                            currentBmp = stamped
+                            stackedBitmap = currentBmp
                         }
                     }
-                }
 
-                NightBurstSaveResult(
-                    uri = savedUri,
-                    width = currentBmp.width,
-                    height = currentBmp.height,
-                    sizeBytes = fileBytes,
-                    frameCount = stackResult.alignedFrameCount,
-                    usedHardwareExtension = false
-                )
+                    onProgress(0.94f, true)
+
+                    val (savedUri, fileBytes) = writeBitmapToMediaStore(
+                        bitmap = currentBmp,
+                        exifAttributes = firstFrameExifTags,
+                        isSaveLocation = isSaveLocation
+                    )
+
+                    if (retainedEntryId != null && privateOriginalStorage != null && watermarkConfig != null) {
+                        privateOriginalStorage.linkGalleryOutput(savedUri, retainedEntryId, watermarkConfig)
+                        val eviction = privateOriginalStorage.enforceCacheLimitBytes(
+                            limitBytes = watermarkCacheLimitBytes,
+                            protectedOriginalId = retainedEntryId
+                        )
+                        privateOriginalStorage.unmarkOriginalActive(retainedEntryId)
+                        if (eviction.evictedCount > 0) {
+                            withContext(Dispatchers.Main) {
+                                onEvictionNotice?.invoke(eviction)
+                            }
+                        }
+                    }
+
+                    com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                        uri = savedUri,
+                        isVideo = false,
+                        displayName = "StuDO_NIGHT.jpg",
+                        width = currentBmp.width,
+                        height = currentBmp.height,
+                        sizeBytes = fileBytes
+                    )
+
+                    NightBurstSaveResult(
+                        uri = savedUri,
+                        width = currentBmp.width,
+                        height = currentBmp.height,
+                        sizeBytes = fileBytes,
+                        frameCount = stackResult.alignedFrameCount,
+                        usedHardwareExtension = false
+                    )
+                }
+                onProgress(1f, true)
+                saveRes
             }
-            onProgress(1f, true)
-            return saveRes
         } finally {
             burstJpegs.clear()
             if (stackedBitmap != null && !stackedBitmap!!.isRecycled) {
                 stackedBitmap!!.recycle()
             }
+        }
+        } finally {
+            com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken)
         }
     }
 
@@ -672,5 +691,6 @@ class NightPipelineManager(context: Context) {
 
     companion object {
         private const val TAG = "NightPipelineManager"
+        private val burstCaptureExecutor = Executors.newSingleThreadExecutor()
     }
 }

@@ -157,6 +157,20 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!com.example.data.AppCaptureSaveCoordinator.hasPendingSaves()) {
+            com.example.data.CaptureSaveForegroundService.stop(applicationContext)
+        }
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && com.example.data.AppCaptureSaveCoordinator.hasPendingSaves()) {
+            com.example.data.CaptureSaveForegroundService.startIfSavesPending(applicationContext)
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
         if (!isChangingConfigurations) {
             cameraViewModel.clearEditorDraft(deleteExternalTemp = true)

@@ -20,6 +20,9 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.Quality
@@ -31,7 +34,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -47,14 +49,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -66,11 +67,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -392,6 +393,79 @@ internal suspend fun awaitCameraStateClosed(
     }
 }
 
+internal fun targetPreviewResolutionForAspect(is16by9: Boolean): android.util.Size {
+    return if (is16by9) android.util.Size(1920, 1080) else android.util.Size(1440, 1080)
+}
+
+internal fun buildHighResPreviewResolutionSelector(
+    is16by9: Boolean,
+    sharedAspectStrategy: AspectRatioStrategy
+): ResolutionSelector {
+    val targetPreviewSize = targetPreviewResolutionForAspect(is16by9)
+    return ResolutionSelector.Builder()
+        .setAllowedResolutionMode(ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION)
+        .setAspectRatioStrategy(sharedAspectStrategy)
+        .setResolutionStrategy(
+            ResolutionStrategy(
+                targetPreviewSize,
+                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            )
+        )
+        .build()
+}
+
+internal fun resolvePreviewImplementationMode(
+    selectedFilter: CameraFilter,
+    isGlPortraitBlurVisible: Boolean,
+    isSpotColorMode: Boolean
+): PreviewView.ImplementationMode {
+    val needsCompatibleTexture =
+        (selectedFilter != CameraFilter.NATURAL && !isGlPortraitBlurVisible) || isSpotColorMode
+    return if (needsCompatibleTexture) {
+        PreviewView.ImplementationMode.COMPATIBLE
+    } else {
+        PreviewView.ImplementationMode.PERFORMANCE
+    }
+}
+
+private fun capturePreviewSnapshotBitmap(
+    previewView: PreviewView?,
+    maxEdgePx: Float,
+    minEdgePx: Int = 16
+): Bitmap? {
+    if (previewView == null) return null
+    var tv: android.view.TextureView? = null
+    for (i in 0 until previewView.childCount) {
+        val child = previewView.getChildAt(i)
+        if (child is android.view.TextureView) {
+            tv = child
+            break
+        }
+    }
+    if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+        val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
+        val scale = minOf(1f, maxEdgePx / longest)
+        val targetW = (tv.width * scale).toInt().coerceAtLeast(minEdgePx)
+        val targetH = (tv.height * scale).toInt().coerceAtLeast(minEdgePx)
+        return tv.getBitmap(targetW, targetH)
+    }
+    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+        return null
+    }
+    val fullBmp = previewView.bitmap ?: return null
+    val longest = maxOf(fullBmp.width, fullBmp.height).toFloat().coerceAtLeast(1f)
+    return if (longest > maxEdgePx) {
+        val scale = maxEdgePx / longest
+        val tw = (fullBmp.width * scale).toInt().coerceAtLeast(minEdgePx)
+        val th = (fullBmp.height * scale).toInt().coerceAtLeast(minEdgePx)
+        val scaled = Bitmap.createScaledBitmap(fullBmp, tw, th, true)
+        if (scaled !== fullBmp && !fullBmp.isRecycled) fullBmp.recycle()
+        scaled
+    } else {
+        fullBmp
+    }
+}
+
 @Composable
 fun CameraViewfinder(
     uiState: CameraUiState,
@@ -498,92 +572,34 @@ fun CameraViewfinder(
     DisposableEffect(Unit) {
         val provider: () -> Bitmap? = {
             try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
-                        }
-                    }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    tv.getBitmap(
-                        (tv.width / 8).coerceIn(48, 240),
-                        (tv.height / 8).coerceIn(64, 320)
-                    )
-                } else {
-                    null
-                }
+                capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = 280f,
+                    minEdgePx = 48
+                )
             } catch (_: Throwable) {
                 null
             }
         }
         val frameCaptureProvider: () -> Bitmap? = {
             try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
-                        }
-                    }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 3072f else 1280f
-                    val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
-                    val scale = minOf(1f, maxEdge / longest)
-                    val targetW = (tv.width * scale).toInt().coerceAtLeast(16)
-                    val targetH = (tv.height * scale).toInt().coerceAtLeast(16)
-                    tv.getBitmap(targetW, targetH)
-                } else {
-                    null
-                }
+                val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 3072f else 1280f
+                capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = maxEdge,
+                    minEdgePx = 16
+                )
             } catch (_: Throwable) {
                 null
             }
         }
         val quickThumbnailProvider: () -> Bitmap? = {
             try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
-                        }
-                    }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    val maxEdge = 256f
-                    val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
-                    val scale = minOf(1f, maxEdge / longest)
-                    val targetW = (tv.width * scale).toInt().coerceAtLeast(48)
-                    val targetH = (tv.height * scale).toInt().coerceAtLeast(48)
-                    tv.getBitmap(targetW, targetH)
-                } else {
-                    pv?.bitmap?.let { fullBmp ->
-                        val maxEdge = 256f
-                        val longest = maxOf(fullBmp.width, fullBmp.height).toFloat().coerceAtLeast(1f)
-                        if (longest > maxEdge) {
-                            val scale = maxEdge / longest
-                            val tw = (fullBmp.width * scale).toInt().coerceAtLeast(48)
-                            val th = (fullBmp.height * scale).toInt().coerceAtLeast(48)
-                            val scaled = Bitmap.createScaledBitmap(fullBmp, tw, th, true)
-                            if (scaled !== fullBmp && !fullBmp.isRecycled) fullBmp.recycle()
-                            scaled
-                        } else {
-                            fullBmp
-                        }
-                    }
-                }
+                capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = 256f,
+                    minEdgePx = 48
+                )
             } catch (_: Throwable) {
                 null
             }
@@ -678,22 +694,11 @@ fun CameraViewfinder(
                 continue
             }
             val raw = try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
-                        }
-                    }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    tv.getBitmap(40, 54)
-                } else {
-                    null
-                }
+                capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = 54f,
+                    minEdgePx = 24
+                )
             } catch (_: Throwable) {
                 null
             }
@@ -814,25 +819,11 @@ fun CameraViewfinder(
         lastObservedCameraKey = currentCameraKey
         if (prevKey != null && prevKey != currentCameraKey) {
             val capturedBmp = try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
-                        }
-                    }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    tv.getBitmap(
-                        (tv.width / 3).coerceIn(120, 480),
-                        (tv.height / 3).coerceIn(120, 640)
-                    )
-                } else {
-                    null
-                }
+                capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = 540f,
+                    minEdgePx = 96
+                )
             } catch (_: Throwable) {
                 null
             }
@@ -863,31 +854,19 @@ fun CameraViewfinder(
         previousAspectRatio = activeAspectRatio
         if (prev != null && prev != activeAspectRatio) {
             val snap = try {
-                val pv = previewViewInstance
-                var tv: android.view.TextureView? = null
-                if (pv != null) {
-                    for (i in 0 until pv.childCount) {
-                        val child = pv.getChildAt(i)
-                        if (child is android.view.TextureView) {
-                            tv = child
-                            break
+                val raw = capturePreviewSnapshotBitmap(
+                    previewView = previewViewInstance,
+                    maxEdgePx = 240f,
+                    minEdgePx = 48
+                )
+                if (raw != null && !raw.isRecycled) {
+                    withContext(Dispatchers.Default) {
+                        try {
+                            blurSnapshotBitmap(raw, radius = 8)
+                        } finally {
+                            if (!raw.isRecycled) raw.recycle()
                         }
                     }
-                }
-                if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    val raw = tv.getBitmap(
-                        (tv.width / 6).coerceIn(64, 200),
-                        (tv.height / 6).coerceIn(64, 280)
-                    )
-                    if (raw != null && !raw.isRecycled) {
-                        withContext(Dispatchers.Default) {
-                            try {
-                                blurSnapshotBitmap(raw, radius = 8)
-                            } finally {
-                                if (!raw.isRecycled) raw.recycle()
-                            }
-                        }
-                    } else null
                 } else null
             } catch (_: Throwable) {
                 null
@@ -907,27 +886,7 @@ fun CameraViewfinder(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        val density = LocalDensity.current
-        val view = LocalView.current
         val isFullScreen = activeAspectRatio == CaptureAspectRatio.RATIO_FULL
-        val isRoundedFrame = activeAspectRatio == CaptureAspectRatio.RATIO_4_3 ||
-            activeAspectRatio == CaptureAspectRatio.RATIO_1_1 ||
-            activeAspectRatio == CaptureAspectRatio.RATIO_16_9
-
-        var screenEdgeCornerRadiusDp by remember { mutableStateOf(0.dp) }
-        LaunchedEffect(view, density) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    val insets = view.rootWindowInsets
-                    val tl = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
-                    val tr = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
-                    val maxPx = maxOf(tl, tr)
-                    if (maxPx > 0) {
-                        screenEdgeCornerRadiusDp = with(density) { maxPx.toDp() }
-                    }
-                } catch (_: Throwable) {}
-            }
-        }
 
         val animatedTopEdgeColor by animateColorAsState(
             targetValue = if (!isFullScreen) edgeColors.top else Color.Black,
@@ -1069,50 +1028,17 @@ fun CameraViewfinder(
             label = "viewfinder_aspect_ratio"
         )
 
-        // 24dp corner radius in framed modes (4:3, 1:1, 16:9), smoothly morphing to screen-edge radius in FULL mode
-        val targetCornerRadius = if (isRoundedFrame) 24.dp else screenEdgeCornerRadiusDp
-        val animatedCornerRadius by animateDpAsState(
-            targetValue = targetCornerRadius,
-            animationSpec = spring(
-                dampingRatio = 0.8f,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "viewfinder_corner_radius"
-        )
-        val animatedFramePadding by animateDpAsState(
-            targetValue = if (isRoundedFrame) 10.dp else 0.dp,
-            animationSpec = spring(
-                dampingRatio = 0.8f,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "viewfinder_frame_padding"
-        )
-        val safeCornerRadius = animatedCornerRadius.coerceAtLeast(0.dp)
-        val safeFramePadding = animatedFramePadding.coerceAtLeast(0.dp)
-        val cornerRadiusPx = with(density) { safeCornerRadius.toPx() }
-        val frameShape = RoundedCornerShape(safeCornerRadius)
-
+        // Clean sharp-cornered rectangular viewfinder (0.dp corners, edge-to-edge width matching selected aspect)
         val baseSizeModifier = if (
             isFullScreen &&
-            kotlin.math.abs(animatedAspect - containerAspect) < 0.005f &&
-            safeFramePadding < 0.5.dp
+            kotlin.math.abs(animatedAspect - containerAspect) < 0.005f
         ) {
             Modifier
                 .fillMaxSize()
-                .then(
-                    if (safeCornerRadius > 0.5.dp) {
-                        Modifier.clip(frameShape).clipToBounds()
-                    } else {
-                        Modifier
-                    }
-                )
+                .clipToBounds()
         } else {
-            val hPad = safeFramePadding
-            val vPad = safeFramePadding
-            val availableW = (maxWidth - hPad * 2).coerceAtLeast(0.dp)
-            val availableH = (maxHeight - vPad * 2).coerceAtLeast(0.dp)
-            val matchHeightFirst = if (availableH > 0.dp && availableW > 0.dp && animatedAspect > 0f) {
-                (availableW / animatedAspect) > availableH
+            val matchHeightFirst = if (maxHeight > 0.dp && maxWidth > 0.dp && animatedAspect > 0f) {
+                (maxWidth / animatedAspect) > maxHeight
             } else {
                 animatedAspect < containerAspect
             }
@@ -1120,90 +1046,44 @@ fun CameraViewfinder(
             val fitModifier = if (matchHeightFirst) {
                 Modifier
                     .fillMaxHeight()
-                    .padding(vertical = vPad)
                     .aspectRatio(animatedAspect, matchHeightConstraintsFirst = true)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = hPad)
                     .aspectRatio(animatedAspect, matchHeightConstraintsFirst = false)
             }
 
             fitModifier
                 .align(Alignment.Center)
-                .clip(frameShape)
+                .clip(RectangleShape)
                 .clipToBounds()
         }
 
-        val rimAlpha by animateFloatAsState(
-            targetValue = when {
-                !isFullScreen -> 1f
-                screenEdgeCornerRadiusDp > 0.5.dp -> 0.55f
-                else -> 0f
-            },
-            animationSpec = spring(
-                dampingRatio = 0.8f,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "viewfinder_rim_alpha"
-        )
-
         val activeBorderFlash = borderGlowAlpha.value
-        val framedBorderModifier = if ((rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) || activeBorderFlash > 0.01f) {
+        val framedBorderModifier = if (activeBorderFlash > 0.01f) {
             Modifier.drawWithContent {
                 drawContent()
-                val strokePx = 1.5.dp.toPx()
-                val inset = strokePx / 2f
-                val rPx = (cornerRadiusPx - inset).coerceAtLeast(0f)
-                val cr = CornerRadius(rPx, rPx)
-                if (rimAlpha > 0.01f && animatedCornerRadius > 0.5.dp) {
-                    val innerRimBrush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.22f * rimAlpha),
-                            Color.White.copy(alpha = 0.12f * rimAlpha),
-                            Color.White.copy(alpha = 0.06f * rimAlpha)
-                        ),
-                        startY = 0f,
-                        endY = size.height
-                    )
-                    drawRoundRect(
-                        brush = innerRimBrush,
-                        topLeft = Offset(inset, inset),
-                        size = Size(
-                            (size.width - strokePx).coerceAtLeast(0f),
-                            (size.height - strokePx).coerceAtLeast(0f)
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(width = strokePx)
-                    )
-                }
-                if (activeBorderFlash > 0.01f) {
-                    val champagneGold = Color(0xFFE2B144)
-                    val goldStrokePx = 2.dp.toPx()
-                    val goldInset = goldStrokePx / 2f
-                    val goldRadius = (cornerRadiusPx - goldInset).coerceAtLeast(0f)
-                    val goldCornerRadius = CornerRadius(goldRadius, goldRadius)
-                    drawRoundRect(
-                        color = champagneGold.copy(alpha = 0.96f * activeBorderFlash),
-                        topLeft = Offset(goldInset, goldInset),
-                        size = Size(
-                            (size.width - goldStrokePx).coerceAtLeast(0f),
-                            (size.height - goldStrokePx).coerceAtLeast(0f)
-                        ),
-                        cornerRadius = goldCornerRadius,
-                        style = Stroke(width = goldStrokePx)
-                    )
-                    drawRoundRect(
-                        color = champagneGold.copy(alpha = 0.42f * activeBorderFlash),
-                        topLeft = Offset(goldStrokePx, goldStrokePx),
-                        size = Size(
-                            (size.width - goldStrokePx * 2f).coerceAtLeast(0f),
-                            (size.height - goldStrokePx * 2f).coerceAtLeast(0f)
-                        ),
-                        cornerRadius = goldCornerRadius,
-                        style = Stroke(width = goldStrokePx * 2.4f)
-                    )
-                }
+                val champagneGold = Color(0xFFE2B144)
+                val goldStrokePx = 2.dp.toPx()
+                val goldInset = goldStrokePx / 2f
+                drawRect(
+                    color = champagneGold.copy(alpha = 0.96f * activeBorderFlash),
+                    topLeft = Offset(goldInset, goldInset),
+                    size = Size(
+                        (size.width - goldStrokePx).coerceAtLeast(0f),
+                        (size.height - goldStrokePx).coerceAtLeast(0f)
+                    ),
+                    style = Stroke(width = goldStrokePx)
+                )
+                drawRect(
+                    color = champagneGold.copy(alpha = 0.42f * activeBorderFlash),
+                    topLeft = Offset(goldStrokePx, goldStrokePx),
+                    size = Size(
+                        (size.width - goldStrokePx * 2f).coerceAtLeast(0f),
+                        (size.height - goldStrokePx * 2f).coerceAtLeast(0f)
+                    ),
+                    style = Stroke(width = goldStrokePx * 2.4f)
+                )
             }
         } else {
             Modifier
@@ -1287,59 +1167,64 @@ fun CameraViewfinder(
                     }
                 }
 
-            AndroidView(
-                modifier = previewModifier,
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        // TextureView (COMPATIBLE) integrates cleanly with Compose clipping, rounded frames,
-                        // RenderEffect filters, and splash transitions without SurfaceView surfaceDestroyed
-                        // invalidating CameraX Preview mid-CaptureSession.
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        previewViewInstance = this
-                    }
-                },
-                update = { previewView ->
-                    if (previewViewInstance != previewView) {
-                        previewViewInstance = previewView
-                    }
-                    // Hide PreviewView via INVISIBLE (retaining SurfaceTexture + meteringPointFactory)
-                    // when Portrait GL Blur, Dual Capture GL, or Spot Color GL surface is rendering.
-                    val hidePreviewForGl = isGlPortraitBlurVisible ||
-                        uiState.isDualCaptureMode ||
-                        uiState.isSpotColorMode
-                    val targetPreviewVisibility = if (hidePreviewForGl) View.INVISIBLE else View.VISIBLE
-                    if (previewView.visibility != targetPreviewVisibility) {
-                        previewView.visibility = targetPreviewVisibility
-                    }
-                    // On API < 31 (where Compose RenderEffect is unavailable), apply ColorMatrixColorFilter
-                    // directly on PreviewView's internal TextureView hardware layer so live filters still render.
-                    val fallbackFilter = if (!shouldPausePreview && liveFilterEffect.composeRenderEffect == null) {
-                        liveFilterEffect.colorMatrixFilter
-                    } else {
-                        null
-                    }
-                    for (i in 0 until previewView.childCount) {
-                        val tv = previewView.getChildAt(i) as? android.view.TextureView ?: continue
-                        if (fallbackFilter != null) {
-                            val paint = android.graphics.Paint().apply {
-                                colorFilter = fallbackFilter
+            val targetImplementationMode = resolvePreviewImplementationMode(
+                selectedFilter = uiState.selectedFilter,
+                isGlPortraitBlurVisible = isGlPortraitBlurVisible,
+                isSpotColorMode = uiState.isSpotColorMode
+            )
+
+            key(targetImplementationMode) {
+                AndroidView(
+                    modifier = previewModifier,
+                    factory = { ctx ->
+                        PreviewView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                            implementationMode = targetImplementationMode
+                            previewViewInstance = this
+                        }
+                    },
+                    update = { previewView ->
+                        if (previewViewInstance != previewView) {
+                            previewViewInstance = previewView
+                        }
+                        // Hide PreviewView via INVISIBLE (retaining surface + meteringPointFactory)
+                        // when Portrait GL Blur, Dual Capture GL, or Spot Color GL surface is rendering.
+                        val hidePreviewForGl = isGlPortraitBlurVisible ||
+                            uiState.isDualCaptureMode ||
+                            uiState.isSpotColorMode
+                        val targetPreviewVisibility = if (hidePreviewForGl) View.INVISIBLE else View.VISIBLE
+                        if (previewView.visibility != targetPreviewVisibility) {
+                            previewView.visibility = targetPreviewVisibility
+                        }
+                        // On API < 31 (where Compose RenderEffect is unavailable), apply ColorMatrixColorFilter
+                        // directly on PreviewView's internal TextureView hardware layer so live filters still render.
+                        val fallbackFilter = if (!shouldPausePreview && liveFilterEffect.composeRenderEffect == null) {
+                            liveFilterEffect.colorMatrixFilter
+                        } else {
+                            null
+                        }
+                        for (i in 0 until previewView.childCount) {
+                            val tv = previewView.getChildAt(i) as? android.view.TextureView ?: continue
+                            if (fallbackFilter != null) {
+                                val paint = android.graphics.Paint().apply {
+                                    colorFilter = fallbackFilter
+                                }
+                                if (tv.layerType != View.LAYER_TYPE_HARDWARE) {
+                                    tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                                } else {
+                                    tv.setLayerPaint(paint)
+                                }
+                            } else if (tv.layerType != View.LAYER_TYPE_NONE) {
+                                tv.setLayerType(View.LAYER_TYPE_NONE, null)
                             }
-                            if (tv.layerType != View.LAYER_TYPE_HARDWARE) {
-                                tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-                            } else {
-                                tv.setLayerPaint(paint)
-                            }
-                        } else if (tv.layerType != View.LAYER_TYPE_NONE) {
-                            tv.setLayerType(View.LAYER_TYPE_NONE, null)
                         }
                     }
-                }
-            )
+                )
+            }
 
             // Universal OpenGL ES 2.0 Live Portrait Blur Surface (mounted ONLY in Portrait Mode when
             // ExtensionMode.BOKEH is unavailable and the FPS watchdog has not paused live blur).
@@ -2039,19 +1924,23 @@ fun CameraViewfinder(
                         targetBindingRequest.core.aspectRatio == CaptureAspectRatio.RATIO_FULL
                 }
                 val sharedAspectStrategy = if (is16_9) {
-                    androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
                 } else {
-                    androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                    AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
                 }
-                val defaultAspectResolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                val defaultAspectResolutionSelector = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(sharedAspectStrategy)
                     .build()
+                val previewResolutionSelector = buildHighResPreviewResolutionSelector(
+                    is16by9 = is16_9,
+                    sharedAspectStrategy = sharedAspectStrategy
+                )
                 val displayRotation = pv.display?.rotation ?: Surface.ROTATION_0
                 latestOnTargetRotationChanged(displayRotation)
 
                 fun buildPreviewUseCase(): Preview {
                     val previewBuilder = Preview.Builder()
-                        .setResolutionSelector(defaultAspectResolutionSelector)
+                        .setResolutionSelector(previewResolutionSelector)
                         .setTargetRotation(displayRotation)
                         .apply {
                             if (targetBindingRequest.core.isVideoMode) {
@@ -2347,7 +2236,7 @@ fun CameraViewfinder(
                                 try {
                                     // Extensions must bind Preview + ImageCapture only
                                     val oemPreview = Preview.Builder()
-                                        .setResolutionSelector(defaultAspectResolutionSelector)
+                                        .setResolutionSelector(previewResolutionSelector)
                                         .setTargetRotation(displayRotation)
                                         .build()
                                     val oemImageCapture = imageCapture
@@ -2444,7 +2333,7 @@ fun CameraViewfinder(
                                 try {
                                     // CameraX Night Extension requires Preview + ImageCapture only (never ImageAnalysis)
                                     val nightExtPreview = Preview.Builder()
-                                        .setResolutionSelector(defaultAspectResolutionSelector)
+                                        .setResolutionSelector(previewResolutionSelector)
                                         .setTargetRotation(displayRotation)
                                         .build()
                                     val boundNightCam = cameraProvider.bindToLifecycle(
@@ -3103,7 +2992,7 @@ fun CameraViewfinder(
                                         )
                                     }
                                     val hsPreviewBuilder = Preview.Builder()
-                                        .setResolutionSelector(defaultAspectResolutionSelector)
+                                        .setResolutionSelector(previewResolutionSelector)
                                         .setTargetRotation(displayRotation)
                                         .setDynamicRange(DynamicRange.SDR)
                                     if (hsRange != null) {

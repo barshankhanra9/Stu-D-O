@@ -156,19 +156,22 @@ class TimelapseModeController(
             )
         }
 
-        host.scope.launch(Dispatchers.Default) {
+        val encToFinish = encoderSession
+        encoderSession = null
+        val tempFile = outputTempFile
+        outputTempFile = null
+        val displayName = "StuDO_TL_${System.currentTimeMillis()}.mp4"
+
+        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("timelapse_finalize") {
             var savedUri: android.net.Uri? = null
             var outWidth = 0
             var outHeight = 0
-            val tempFile = outputTempFile
             try {
                 val result = encoderMutex.withLock {
-                    val enc = encoderSession
-                    encoderSession = null
-                    if (enc != null) {
-                        outWidth = enc.width
-                        outHeight = enc.height
-                        enc.finish()
+                    if (encToFinish != null) {
+                        outWidth = encToFinish.width
+                        outHeight = encToFinish.height
+                        encToFinish.finish()
                     } else {
                         0
                     }
@@ -185,6 +188,16 @@ class TimelapseModeController(
                             height = outHeight
                         )
                     }
+                    if (savedUri != null) {
+                        com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                            uri = savedUri,
+                            isVideo = true,
+                            displayName = displayName,
+                            width = outWidth,
+                            height = outHeight,
+                            message = host.appContext.getString(R.string.timelapse_saved)
+                        )
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed finalizing timelapse MP4", e)
@@ -192,7 +205,6 @@ class TimelapseModeController(
                 try {
                     tempFile?.delete()
                 } catch (_: Throwable) {}
-                outputTempFile = null
             }
 
             withContext(Dispatchers.Main) {
@@ -208,7 +220,7 @@ class TimelapseModeController(
                     host.onExternalMediaSaved(
                         uri = savedUri,
                         isVideo = true,
-                        displayName = "StuDO_TL_${System.currentTimeMillis()}.mp4",
+                        displayName = displayName,
                         message = host.appContext.getString(R.string.timelapse_saved)
                     )
                 } else {
@@ -227,23 +239,25 @@ class TimelapseModeController(
         encoderSession = null
         val fileToDelete = outputTempFile
         outputTempFile = null
-        host.scope.launch(Dispatchers.Default) {
-            encoderMutex.withLock {
-                try {
-                    encToRelease?.abort()
-                } catch (_: Throwable) {}
-                try {
-                    fileToDelete?.delete()
-                } catch (_: Throwable) {}
+        if (encToRelease != null || fileToDelete != null) {
+            com.example.data.AppCaptureSaveCoordinator.applicationScope.launch(Dispatchers.Default) {
+                encoderMutex.withLock {
+                    try {
+                        encToRelease?.abort()
+                    } catch (_: Throwable) {}
+                    try {
+                        fileToDelete?.delete()
+                    } catch (_: Throwable) {}
+                }
             }
-        }
-        host.updateUiState {
-            it.copy(
-                isTimelapseRecording = false,
-                isTimelapseEncoding = false,
-                timelapseElapsedSeconds = 0L,
-                timelapseFramesCaptured = 0
-            )
+            host.updateUiState {
+                it.copy(
+                    isTimelapseRecording = false,
+                    isTimelapseEncoding = false,
+                    timelapseElapsedSeconds = 0L,
+                    timelapseFramesCaptured = 0
+                )
+            }
         }
     }
 

@@ -36,21 +36,26 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import com.example.util.MemoryMappedBufferUtil
 
-class UltraResCaptureManager(private val context: Context) {
+class UltraResCaptureManager(context: Context) {
+
+    private val context: Context = context.applicationContext
 
     private val cameraManager by lazy {
-        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        this.context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val postProcessingExecutor = Executors.newFixedThreadPool(2)
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
 
+    init {
+        AppCaptureSaveCoordinator.init(this.context)
+    }
+
     fun shutdown() {
-        mainHandler.removeCallbacksAndMessages(null)
-        stopBackgroundThread()
-        try { postProcessingExecutor.shutdownNow() } catch (_: Throwable) {}
+        // Do NOT kill background camera threads or post-capture MediaStore writers here:
+        // individual captures release their hardware & HandlerThread once frame acquisition completes,
+        // while AppCaptureSaveCoordinator finishes writing JPEG/DNG files un-cancellably.
     }
 
     private fun startBackgroundThread() {
@@ -108,6 +113,7 @@ class UltraResCaptureManager(private val context: Context) {
 
         startBackgroundThread()
         val handler = backgroundHandler ?: Handler(context.mainLooper)
+        val saveToken = AppCaptureSaveCoordinator.beginExternalSave()
 
         try {
             val characteristics = cameraManager.getCameraCharacteristics(cameraId)
@@ -206,6 +212,7 @@ class UltraResCaptureManager(private val context: Context) {
                 isDispatched = true
                 handler.removeCallbacksAndMessages(null)
                 cleanupResourcesLocked()
+                AppCaptureSaveCoordinator.completeExternalSave(saveToken)
                 ContextCompat.getMainExecutor(context).execute {
                     onError(msg)
                 }
@@ -224,6 +231,18 @@ class UltraResCaptureManager(private val context: Context) {
                     val finalRawErr = rawError
                     handler.removeCallbacksAndMessages(null)
                     cleanupResourcesLocked()
+                    AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+
+                    val primaryCommitted = finalJpegUri ?: finalDngUri
+                    if (primaryCommitted != null) {
+                        val isDngPrimary = (finalJpegUri == null && finalDngUri != null)
+                        AppCaptureSaveCoordinator.notifyMediaCommitted(
+                            uri = primaryCommitted,
+                            isVideo = false,
+                            displayName = if (isDngPrimary) "StuDO_RAW.dng" else "StuDO_UHR.jpg",
+                            rawUri = finalDngUri
+                        )
+                    }
 
                     ContextCompat.getMainExecutor(context).execute {
                         if (expectRaw && expectJpeg) {
@@ -263,6 +282,16 @@ class UltraResCaptureManager(private val context: Context) {
                         isDispatched = true
                         notifyShutterReadyLocked()
                         cleanupResourcesLocked()
+                        AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+                        val partialPrimary = savedJpegUri ?: savedDngUri
+                        if (partialPrimary != null) {
+                            AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                uri = partialPrimary,
+                                isVideo = false,
+                                displayName = if (savedJpegUri == null) "StuDO_RAW.dng" else "StuDO_UHR.jpg",
+                                rawUri = savedDngUri
+                            )
+                        }
                         ContextCompat.getMainExecutor(context).execute {
                             if (savedJpegUri != null || savedDngUri != null) {
                                 onSuccess(savedJpegUri ?: savedDngUri!!, savedDngUri)
@@ -306,8 +335,8 @@ class UltraResCaptureManager(private val context: Context) {
                         }
                     }
 
-                    if (jpegBytes != null && !postProcessingExecutor.isShutdown) {
-                        postProcessingExecutor.execute {
+                    if (jpegBytes != null) {
+                        AppCaptureSaveCoordinator.launchNonCancellableSave("uhr_jpeg") {
                             var outUri: Uri? = null
                             var errStr: String? = null
                             try {
@@ -367,32 +396,26 @@ class UltraResCaptureManager(private val context: Context) {
                             if (!expectJpeg || jpegReceived) {
                                 releaseCameraHardwareLocked()
                             }
-                            if (!postProcessingExecutor.isShutdown) {
-                                postProcessingExecutor.execute {
-                                    var outUri: Uri? = null
-                                    var errStr: String? = null
-                                    try {
-                                        outUri = writeDngToMediaStore(characteristics, res, image, targetRotation, isSaveLocation, isHdrEnabled)
-                                        if (outUri == null) {
-                                            errStr = "Failed to write DNG file to MediaStore"
-                                        }
-                                    } catch (t: Throwable) {
-                                        android.util.Log.e("UltraResCapture", "Error writing RAW DNG", t)
-                                        errStr = t.localizedMessage ?: "Unknown DNG write error"
-                                    } finally {
-                                        try { image.close() } catch (_: Exception) {}
-                                        synchronized(stateLock) {
-                                            if (outUri != null) savedDngUri = outUri
-                                            if (errStr != null) rawError = errStr
-                                            rawProcessed = true
-                                            checkCompletionLocked()
-                                        }
+                            AppCaptureSaveCoordinator.launchNonCancellableSave("uhr_raw_dng") {
+                                var outUri: Uri? = null
+                                var errStr: String? = null
+                                try {
+                                    outUri = writeDngToMediaStore(characteristics, res, image, targetRotation, isSaveLocation, isHdrEnabled)
+                                    if (outUri == null) {
+                                        errStr = "Failed to write DNG file to MediaStore"
+                                    }
+                                } catch (t: Throwable) {
+                                    android.util.Log.e("UltraResCapture", "Error writing RAW DNG", t)
+                                    errStr = t.localizedMessage ?: "Unknown DNG write error"
+                                } finally {
+                                    try { image.close() } catch (_: Exception) {}
+                                    synchronized(stateLock) {
+                                        if (outUri != null) savedDngUri = outUri
+                                        if (errStr != null) rawError = errStr
+                                        rawProcessed = true
+                                        checkCompletionLocked()
                                     }
                                 }
-                            } else {
-                                try { image.close() } catch (_: Exception) {}
-                                rawProcessed = true
-                                checkCompletionLocked()
                             }
                         } else {
                             // Hold the image until onCaptureCompleted delivers TotalCaptureResult
@@ -576,32 +599,26 @@ class UltraResCaptureManager(private val context: Context) {
                                                             if (!expectJpeg || jpegReceived) {
                                                                 releaseCameraHardwareLocked()
                                                             }
-                                                            if (!postProcessingExecutor.isShutdown) {
-                                                                postProcessingExecutor.execute {
-                                                                    var outUri: Uri? = null
-                                                                    var errStr: String? = null
-                                                                    try {
-                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
-                                                                        if (outUri == null) {
-                                                                            errStr = "Failed to write DNG file to MediaStore"
-                                                                        }
-                                                                    } catch (t: Throwable) {
-                                                                        android.util.Log.e("UltraResCapture", "Error writing RAW DNG", t)
-                                                                        errStr = t.localizedMessage ?: "Unknown DNG write error"
-                                                                    } finally {
-                                                                        try { rawImg.close() } catch (_: Exception) {}
-                                                                        synchronized(stateLock) {
-                                                                            if (outUri != null) savedDngUri = outUri
-                                                                            if (errStr != null) rawError = errStr
-                                                                            rawProcessed = true
-                                                                            checkCompletionLocked()
-                                                                        }
+                                                            AppCaptureSaveCoordinator.launchNonCancellableSave("uhr_raw_dng_completed") {
+                                                                var outUri: Uri? = null
+                                                                var errStr: String? = null
+                                                                try {
+                                                                    outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
+                                                                    if (outUri == null) {
+                                                                        errStr = "Failed to write DNG file to MediaStore"
+                                                                    }
+                                                                } catch (t: Throwable) {
+                                                                    android.util.Log.e("UltraResCapture", "Error writing RAW DNG", t)
+                                                                    errStr = t.localizedMessage ?: "Unknown DNG write error"
+                                                                } finally {
+                                                                    try { rawImg.close() } catch (_: Exception) {}
+                                                                    synchronized(stateLock) {
+                                                                        if (outUri != null) savedDngUri = outUri
+                                                                        if (errStr != null) rawError = errStr
+                                                                        rawProcessed = true
+                                                                        checkCompletionLocked()
                                                                     }
                                                                 }
-                                                            } else {
-                                                                try { rawImg.close() } catch (_: Exception) {}
-                                                                rawProcessed = true
-                                                                checkCompletionLocked()
                                                             }
                                                         } else if (!expectRaw) {
                                                             if (jpegReceived) {
@@ -682,29 +699,23 @@ class UltraResCaptureManager(private val context: Context) {
                                                             pendingRawImage = null
                                                             rawReceived = true
                                                             notifyShutterReadyLocked()
-                                                            if (!postProcessingExecutor.isShutdown) {
-                                                                postProcessingExecutor.execute {
-                                                                    var outUri: Uri? = null
-                                                                    var errStr: String? = null
-                                                                    try {
-                                                                        outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
-                                                                        if (outUri == null) errStr = "Failed to write DNG"
-                                                                    } catch (t: Throwable) {
-                                                                        errStr = t.localizedMessage
-                                                                    } finally {
-                                                                        try { rawImg.close() } catch (_: Exception) {}
-                                                                        synchronized(stateLock) {
-                                                                            if (outUri != null) savedDngUri = outUri
-                                                                            if (errStr != null) rawError = errStr
-                                                                            rawProcessed = true
-                                                                            checkCompletionLocked()
-                                                                        }
+                                                            AppCaptureSaveCoordinator.launchNonCancellableSave("uhr_raw_dng_legacy") {
+                                                                var outUri: Uri? = null
+                                                                var errStr: String? = null
+                                                                try {
+                                                                    outUri = writeDngToMediaStore(characteristics, result, rawImg, targetRotation, isSaveLocation, isHdrEnabled)
+                                                                    if (outUri == null) errStr = "Failed to write DNG"
+                                                                } catch (t: Throwable) {
+                                                                    errStr = t.localizedMessage
+                                                                } finally {
+                                                                    try { rawImg.close() } catch (_: Exception) {}
+                                                                    synchronized(stateLock) {
+                                                                        if (outUri != null) savedDngUri = outUri
+                                                                        if (errStr != null) rawError = errStr
+                                                                        rawProcessed = true
+                                                                        checkCompletionLocked()
                                                                     }
                                                                 }
-                                                            } else {
-                                                                try { rawImg.close() } catch (_: Exception) {}
-                                                                rawProcessed = true
-                                                                checkCompletionLocked()
                                                             }
                                                         } else if (!expectRaw) {
                                                             notifyShutterReadyLocked()
@@ -767,6 +778,7 @@ class UltraResCaptureManager(private val context: Context) {
             }, handler)
 
         } catch (e: Exception) {
+            AppCaptureSaveCoordinator.completeExternalSave(saveToken)
             stopBackgroundThread()
             onError("Capture system unavailable: ${e.localizedMessage}")
         }

@@ -161,8 +161,6 @@ fun CameraBottomBar(
         if (uiState.shutterFlashTrigger > 0L) {
             shutterRingPulse.snapTo(0f)
             shutterSweepProgress.snapTo(0f)
-            thumbPopScale.snapTo(0.84f)
-            thumbRimFlashAlpha.snapTo(1f)
             launch {
                 val pulseMs = if (latestIsVideoBasedMode) 360 else 140
                 shutterRingPulse.animateTo(
@@ -176,10 +174,17 @@ fun CameraBottomBar(
                     animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
                 )
             }
+        }
+    }
+
+    LaunchedEffect(uiState.thumbnailSaveConfirmTrigger) {
+        if (uiState.thumbnailSaveConfirmTrigger > 0L) {
+            thumbPopScale.snapTo(0.84f)
+            thumbRimFlashAlpha.snapTo(1f)
             launch {
                 thumbPopScale.animateTo(
-                    targetValue = 1.06f,
-                    animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing)
+                    targetValue = 1.05f,
+                    animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
                 )
                 thumbPopScale.animateTo(
                     targetValue = 1.0f,
@@ -189,7 +194,7 @@ fun CameraBottomBar(
             launch {
                 thumbRimFlashAlpha.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
                 )
             }
         }

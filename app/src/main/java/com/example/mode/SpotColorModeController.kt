@@ -41,7 +41,6 @@ class SpotColorModeController(
     @Volatile
     private var activeRecorder: GlVideoRecorder? = null
 
-    private val captureExecutor = Executors.newSingleThreadExecutor()
     private var timerJob: Job? = null
     private var tempVideoFile: File? = null
     private var activeMediaCaptureManager: MediaCaptureManager? = null
@@ -121,134 +120,158 @@ class SpotColorModeController(
             .setMetadata(metadata)
             .build()
 
-        host.triggerHaptic()
         host.updateUiState {
-            it.copy(
-                isCapturing = true,
-                shutterFlashTrigger = System.currentTimeMillis()
-            )
+            it.copy(isCapturing = true)
         }
 
-        ic.takePicture(
-            outputOptions,
-            captureExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onCaptureStarted() {
-                    host.scope.launch(Dispatchers.Main) {
-                        host.playShutterSound()
+        val saveToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
+
+        try {
+            ic.takePicture(
+                outputOptions,
+                sharedCaptureExecutor,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onCaptureStarted() {
+                        host.scope.launch(Dispatchers.Main) {
+                            host.triggerHaptic()
+                            host.playShutterSound()
+                            host.updateUiState {
+                                it.copy(shutterFlashTrigger = System.currentTimeMillis())
+                            }
+                        }
                     }
-                }
 
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    host.scope.launch(Dispatchers.Default) {
-                        var rawBitmap: Bitmap? = null
-                        var uprightBitmap: Bitmap? = null
-                        var croppedBitmap: Bitmap? = null
-                        var spotBitmap: Bitmap? = null
-                        var finalBitmap: Bitmap? = null
-                        var savedUri: android.net.Uri? = null
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave(
+                            label = "spot_color_photo",
+                            onFinished = { com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken) }
+                        ) {
+                            var rawBitmap: Bitmap? = null
+                            var uprightBitmap: Bitmap? = null
+                            var croppedBitmap: Bitmap? = null
+                            var spotBitmap: Bitmap? = null
+                            var finalBitmap: Bitmap? = null
+                            var savedUri: android.net.Uri? = null
+                            val displayName = "StuDO_SPOT_${System.currentTimeMillis()}.jpg"
 
-                        try {
-                            val exif = ExifInterface(tempJpeg.absolutePath)
-                            val exifOrientation = exif.getAttributeInt(
-                                ExifInterface.TAG_ORIENTATION,
-                                ExifInterface.ORIENTATION_NORMAL
-                            )
-                            val realMeta: RealCameraMetadata = CameraMetadataUtil.extract(exif)
-
-                            rawBitmap = BitmapFactory.decodeFile(tempJpeg.absolutePath)
-                                ?: throw IllegalStateException("Failed to decode captured JPEG")
-                            uprightBitmap = normalizeOrientation(rawBitmap, exifOrientation)
-
-                            val latestState = host.currentUiState
-                            val fullAspect = if (latestState.fullScreenAspectRatio > 0f) {
-                                latestState.fullScreenAspectRatio
-                            } else {
-                                9f / 20f
-                            }
-                            val cropRect = AspectRatioCropUtil.computeCenterCropRect(
-                                width = uprightBitmap.width,
-                                height = uprightBitmap.height,
-                                aspectRatio = latestState.aspectRatio,
-                                fullScreenAspectRatio = fullAspect
-                            )
-                            croppedBitmap = if (cropRect != null) {
-                                Bitmap.createBitmap(
-                                    uprightBitmap,
-                                    cropRect.left,
-                                    cropRect.top,
-                                    cropRect.width(),
-                                    cropRect.height()
+                            try {
+                                val exif = ExifInterface(tempJpeg.absolutePath)
+                                val exifOrientation = exif.getAttributeInt(
+                                    ExifInterface.TAG_ORIENTATION,
+                                    ExifInterface.ORIENTATION_NORMAL
                                 )
-                            } else {
-                                uprightBitmap
-                            }
+                                val realMeta: RealCameraMetadata = CameraMetadataUtil.extract(exif)
 
-                            spotBitmap = SpotColorShader.applySpotColorToBitmap(
-                                source = croppedBitmap,
-                                targetHueDegrees = latestState.spotColorHueDegrees,
-                                tolerancePercent = latestState.spotColorTolerancePercent
-                            )
+                                rawBitmap = BitmapFactory.decodeFile(tempJpeg.absolutePath)
+                                    ?: throw IllegalStateException("Failed to decode captured JPEG")
+                                uprightBitmap = normalizeOrientation(rawBitmap, exifOrientation)
 
-                            finalBitmap = if (latestState.watermarkConfig.isEnabled) {
-                                WatermarkPainter.applyWatermark(
-                                    source = spotBitmap,
-                                    config = latestState.watermarkConfig,
-                                    metadata = realMeta.copy(
-                                        resolutionText = "${spotBitmap.width}×${spotBitmap.height}"
-                                    ),
-                                    context = host.appContext,
-                                    recycleSource = false
-                                )
-                            } else {
-                                spotBitmap
-                            }
-
-                            savedUri = withContext(Dispatchers.IO) {
-                                mediaCaptureManager.saveBitmapToGallery(
-                                    bitmap = finalBitmap,
-                                    filenamePrefix = "StuDO_SPOT_",
-                                    quality = 96
-                                )
-                            }
-                        } catch (t: Throwable) {
-                            Log.e(TAG, "Spot Color photo processing failed", t)
-                        } finally {
-                            listOf(finalBitmap, spotBitmap, croppedBitmap, uprightBitmap, rawBitmap)
-                                .distinct()
-                                .forEach { bmp ->
-                                    try {
-                                        if (bmp != null && !bmp.isRecycled) bmp.recycle()
-                                    } catch (_: Throwable) {}
+                                val latestState = host.currentUiState
+                                val fullAspect = if (latestState.fullScreenAspectRatio > 0f) {
+                                    latestState.fullScreenAspectRatio
+                                } else {
+                                    9f / 20f
                                 }
-                            try { tempJpeg.delete() } catch (_: Throwable) {}
-                        }
-
-                        withContext(Dispatchers.Main) {
-                            host.updateUiState { it.copy(isCapturing = false) }
-                            if (savedUri != null) {
-                                host.onExternalMediaSaved(
-                                    uri = savedUri,
-                                    isVideo = false,
-                                    displayName = "StuDO_SPOT_${System.currentTimeMillis()}.jpg",
-                                    message = host.appContext.getString(R.string.spot_photo_saved)
+                                val cropRect = AspectRatioCropUtil.computeCenterCropRect(
+                                    width = uprightBitmap.width,
+                                    height = uprightBitmap.height,
+                                    aspectRatio = latestState.aspectRatio,
+                                    fullScreenAspectRatio = fullAspect
                                 )
-                            } else {
-                                host.showUserMessage("Failed to save Spot Color photo")
+                                croppedBitmap = if (cropRect != null) {
+                                    Bitmap.createBitmap(
+                                        uprightBitmap,
+                                        cropRect.left,
+                                        cropRect.top,
+                                        cropRect.width(),
+                                        cropRect.height()
+                                    )
+                                } else {
+                                    uprightBitmap
+                                }
+
+                                spotBitmap = SpotColorShader.applySpotColorToBitmap(
+                                    source = croppedBitmap,
+                                    targetHueDegrees = latestState.spotColorHueDegrees,
+                                    tolerancePercent = latestState.spotColorTolerancePercent
+                                )
+
+                                finalBitmap = if (latestState.watermarkConfig.isEnabled) {
+                                    WatermarkPainter.applyWatermark(
+                                        source = spotBitmap,
+                                        config = latestState.watermarkConfig,
+                                        metadata = realMeta.copy(
+                                            resolutionText = "${spotBitmap.width}×${spotBitmap.height}"
+                                        ),
+                                        context = host.appContext,
+                                        recycleSource = false
+                                    )
+                                } else {
+                                    spotBitmap
+                                }
+
+                                savedUri = withContext(Dispatchers.IO) {
+                                    mediaCaptureManager.saveBitmapToGallery(
+                                        bitmap = finalBitmap,
+                                        filenamePrefix = "StuDO_SPOT_",
+                                        quality = 96
+                                    )
+                                }
+                                if (savedUri != null) {
+                                    com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                        uri = savedUri,
+                                        isVideo = false,
+                                        displayName = displayName,
+                                        width = finalBitmap.width,
+                                        height = finalBitmap.height,
+                                        message = host.appContext.getString(R.string.spot_photo_saved)
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "Spot Color photo processing failed", t)
+                            } finally {
+                                listOf(finalBitmap, spotBitmap, croppedBitmap, uprightBitmap, rawBitmap)
+                                    .distinct()
+                                    .forEach { bmp ->
+                                        try {
+                                            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                                        } catch (_: Throwable) {}
+                                    }
+                                try { tempJpeg.delete() } catch (_: Throwable) {}
+                            }
+
+                            withContext(Dispatchers.Main) {
+                                host.updateUiState { it.copy(isCapturing = false) }
+                                if (savedUri != null) {
+                                    host.onExternalMediaSaved(
+                                        uri = savedUri,
+                                        isVideo = false,
+                                        displayName = displayName,
+                                        message = host.appContext.getString(R.string.spot_photo_saved)
+                                    )
+                                } else {
+                                    host.showUserMessage("Failed to save Spot Color photo")
+                                }
                             }
                         }
                     }
-                }
 
-                override fun onError(exception: ImageCaptureException) {
-                    try { tempJpeg.delete() } catch (_: Throwable) {}
-                    host.scope.launch(Dispatchers.Main) {
-                        host.updateUiState { it.copy(isCapturing = false) }
-                        host.showUserMessage(exception.message ?: "Spot Color capture failed")
+                    override fun onError(exception: ImageCaptureException) {
+                        com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+                        try { tempJpeg.delete() } catch (_: Throwable) {}
+                        host.scope.launch(Dispatchers.Main) {
+                            host.updateUiState { it.copy(isCapturing = false) }
+                            host.showUserMessage(exception.message ?: "Spot Color capture failed")
+                        }
                     }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+            try { tempJpeg.delete() } catch (_: Throwable) {}
+            host.updateUiState { it.copy(isCapturing = false) }
+            host.showUserMessage(t.message ?: "Spot Color capture failed")
+        }
     }
 
     private fun startSpotVideo(
@@ -338,11 +361,18 @@ class SpotColorModeController(
             )
         }
 
-        glView.stopVideoRecording { recorded ->
-            val fileToSave = recorded?.file ?: tempVideoFile
-            tempVideoFile = null
+        val fileToFallback = tempVideoFile
+        tempVideoFile = null
+        val saveToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
 
-            host.scope.launch(Dispatchers.IO) {
+        glView.stopVideoRecording { recorded ->
+            val fileToSave = recorded?.file ?: fileToFallback
+            val displayName = "StuDO_SPOT_${System.currentTimeMillis()}.mp4"
+
+            com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave(
+                label = "spot_color_video",
+                onFinished = { com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken) }
+            ) {
                 var savedUri: android.net.Uri? = null
                 try {
                     if (recorded != null && recorded.file.exists() && recorded.file.length() > 0L) {
@@ -353,6 +383,16 @@ class SpotColorModeController(
                             width = recorded.width,
                             height = recorded.height
                         )
+                        if (savedUri != null) {
+                            com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                uri = savedUri,
+                                isVideo = true,
+                                displayName = displayName,
+                                width = recorded.width,
+                                height = recorded.height,
+                                message = host.appContext.getString(R.string.spot_video_saved)
+                            )
+                        }
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed saving Spot Color video MP4", t)
@@ -373,7 +413,7 @@ class SpotColorModeController(
                         host.onExternalMediaSaved(
                             uri = savedUri,
                             isVideo = true,
-                            displayName = "StuDO_SPOT_${System.currentTimeMillis()}.mp4",
+                            displayName = displayName,
                             message = host.appContext.getString(R.string.spot_video_saved)
                         )
                     } else {
@@ -388,18 +428,21 @@ class SpotColorModeController(
         timerJob?.cancel()
         timerJob = null
         val rec = activeRecorder
+        val orphanedTemp = tempVideoFile
         activeRecorder = null
-        glSurfaceView?.cancelVideoRecording() ?: rec?.cancelAndDelete()
-        try { tempVideoFile?.delete() } catch (_: Throwable) {}
         tempVideoFile = null
-        host.updateUiState {
-            it.copy(
-                isRecordingVideo = false,
-                isRecordingPaused = false,
-                recordingDurationSeconds = 0L,
-                isSpotColorEncoding = false,
-                isCapturing = false
-            )
+        if (rec != null || orphanedTemp != null) {
+            glSurfaceView?.cancelVideoRecording() ?: rec?.cancelAndDelete()
+            try { orphanedTemp?.delete() } catch (_: Throwable) {}
+            host.updateUiState {
+                it.copy(
+                    isRecordingVideo = false,
+                    isRecordingPaused = false,
+                    recordingDurationSeconds = 0L,
+                    isSpotColorEncoding = false,
+                    isCapturing = false
+                )
+            }
         }
     }
 
@@ -426,5 +469,6 @@ class SpotColorModeController(
 
     companion object {
         private const val TAG = "SpotColorController"
+        private val sharedCaptureExecutor = Executors.newSingleThreadExecutor()
     }
 }

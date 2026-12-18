@@ -1238,11 +1238,13 @@ class DualCaptureModeController(
         }
 
         val fullScreenAspect = if (state.fullScreenAspectRatio > 0f) state.fullScreenAspectRatio else 9f / 20f
+        val saveToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
         glView.captureCompositeBitmap(
             aspectRatio = state.aspectRatio,
             fullScreenAspectRatio = fullScreenAspect
         ) { compositeBitmap ->
             if (compositeBitmap == null) {
+                com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken)
                 host.scope.launch(Dispatchers.Main) {
                     host.updateUiState { it.copy(isCapturing = false) }
                     host.showUserMessage("Unable to capture dual frame")
@@ -1250,9 +1252,13 @@ class DualCaptureModeController(
                 return@captureCompositeBitmap
             }
 
-            host.scope.launch(Dispatchers.Default) {
+            com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave(
+                label = "dual_photo",
+                onFinished = { com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken) }
+            ) {
                 var finalBitmap: Bitmap = compositeBitmap
                 var savedUri: android.net.Uri? = null
+                val displayName = "StuDO_DUAL_${System.currentTimeMillis()}.jpg"
                 try {
                     val wmConfig = host.currentUiState.watermarkConfig
                     if (wmConfig.isEnabled) {
@@ -1279,6 +1285,16 @@ class DualCaptureModeController(
                             quality = 96
                         )
                     }
+                    if (savedUri != null) {
+                        com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                            uri = savedUri,
+                            isVideo = false,
+                            displayName = displayName,
+                            width = finalBitmap.width,
+                            height = finalBitmap.height,
+                            message = host.appContext.getString(R.string.dual_photo_saved)
+                        )
+                    }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Dual photo save failed", t)
                 } finally {
@@ -1296,7 +1312,7 @@ class DualCaptureModeController(
                         host.onExternalMediaSaved(
                             uri = savedUri,
                             isVideo = false,
-                            displayName = "StuDO_DUAL_${System.currentTimeMillis()}.jpg",
+                            displayName = displayName,
                             message = host.appContext.getString(R.string.dual_photo_saved)
                         )
                     } else {
@@ -1394,11 +1410,18 @@ class DualCaptureModeController(
             )
         }
 
-        glView.stopVideoRecording { recorded ->
-            val fileToSave = recorded?.file ?: tempVideoFile
-            tempVideoFile = null
+        val fallbackTemp = tempVideoFile
+        tempVideoFile = null
+        val saveToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
 
-            host.scope.launch(Dispatchers.IO) {
+        glView.stopVideoRecording { recorded ->
+            val fileToSave = recorded?.file ?: fallbackTemp
+            val displayName = "StuDO_DUAL_${System.currentTimeMillis()}.mp4"
+
+            com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave(
+                label = "dual_video",
+                onFinished = { com.example.data.AppCaptureSaveCoordinator.completeExternalSave(saveToken) }
+            ) {
                 var savedUri: android.net.Uri? = null
                 try {
                     if (recorded != null && recorded.file.exists() && recorded.file.length() > 0L) {
@@ -1409,6 +1432,16 @@ class DualCaptureModeController(
                             width = recorded.width,
                             height = recorded.height
                         )
+                        if (savedUri != null) {
+                            com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                uri = savedUri,
+                                isVideo = true,
+                                displayName = displayName,
+                                width = recorded.width,
+                                height = recorded.height,
+                                message = host.appContext.getString(R.string.dual_video_saved)
+                            )
+                        }
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed saving Dual Video MP4", t)
@@ -1429,7 +1462,7 @@ class DualCaptureModeController(
                         host.onExternalMediaSaved(
                             uri = savedUri,
                             isVideo = true,
-                            displayName = "StuDO_DUAL_${System.currentTimeMillis()}.mp4",
+                            displayName = displayName,
                             message = host.appContext.getString(R.string.dual_video_saved)
                         )
                     } else {
@@ -1444,18 +1477,21 @@ class DualCaptureModeController(
         timerJob?.cancel()
         timerJob = null
         val rec = activeRecorder
+        val orphanedTemp = tempVideoFile
         activeRecorder = null
-        sessionCoordinator.glSurfaceView?.cancelVideoRecording() ?: rec?.cancelAndDelete()
-        try { tempVideoFile?.delete() } catch (_: Throwable) {}
         tempVideoFile = null
-        host.updateUiState {
-            it.copy(
-                isRecordingVideo = false,
-                isRecordingPaused = false,
-                recordingDurationSeconds = 0L,
-                isDualCaptureEncoding = false,
-                isCapturing = false
-            )
+        if (rec != null || orphanedTemp != null) {
+            sessionCoordinator.glSurfaceView?.cancelVideoRecording() ?: rec?.cancelAndDelete()
+            try { orphanedTemp?.delete() } catch (_: Throwable) {}
+            host.updateUiState {
+                it.copy(
+                    isRecordingVideo = false,
+                    isRecordingPaused = false,
+                    recordingDurationSeconds = 0L,
+                    isDualCaptureEncoding = false,
+                    isCapturing = false
+                )
+            }
         }
     }
 

@@ -1343,6 +1343,7 @@ data class CameraUiState(
     val supportedFpsPerQuality: Map<VideoQualityOption, List<VideoFpsOption>> = emptyMap(),
     val supportedVideoCodecs: List<VideoCodecOption> = listOf(VideoCodecOption.H264),
     val shutterFlashTrigger: Long = 0L,
+    val thumbnailSaveConfirmTrigger: Long = 0L,
     val lastCapturedUri: Uri? = null,
     val latestMediaItem: MediaItem? = null,
     val focusPoint: Offset? = null,

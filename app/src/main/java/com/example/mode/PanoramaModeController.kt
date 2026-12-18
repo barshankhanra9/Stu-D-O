@@ -427,26 +427,28 @@ class PanoramaModeController(
         stopSensorTracking()
         unlockAeAwbFocusAndRestoreEv(host.getActiveCameraControl())
         isCapturingSweep = false
-        isFinishingSweep = false
-        activeJob?.cancel()
-        activeJob = null
-        clearKeyframeBuffers()
-        host.onPanoramaPreviewUpdated(null)
-        host.updateUiState {
-            it.copy(
-                isPanoramaCapturing = false,
-                isPanoramaStitching = false,
-                panoramaDirection = PanoramaDirection.AUTO_DETECTING,
-                panoramaFramesCaptured = 0,
-                panoramaMaxFrames = MAX_PANORAMA_FRAMES,
-                panoramaYawDegrees = 0f,
-                panoramaTiltDegrees = 0f,
-                panoramaSweepAngleDegrees = 0f,
-                panoramaMaxAngleDegrees = MAX_SWEEP_ANGLE_DEGREES,
-                panoramaTargetStepDegrees = STEP_DEGREES,
-                panoramaKeepLevelWarning = false,
-                panoramaStatusText = ""
-            )
+        if (!isFinishingSweep) {
+            isFinishingSweep = false
+            activeJob?.cancel()
+            activeJob = null
+            clearKeyframeBuffers()
+            host.onPanoramaPreviewUpdated(null)
+            host.updateUiState {
+                it.copy(
+                    isPanoramaCapturing = false,
+                    isPanoramaStitching = false,
+                    panoramaDirection = PanoramaDirection.AUTO_DETECTING,
+                    panoramaFramesCaptured = 0,
+                    panoramaMaxFrames = MAX_PANORAMA_FRAMES,
+                    panoramaYawDegrees = 0f,
+                    panoramaTiltDegrees = 0f,
+                    panoramaSweepAngleDegrees = 0f,
+                    panoramaMaxAngleDegrees = MAX_SWEEP_ANGLE_DEGREES,
+                    panoramaTargetStepDegrees = STEP_DEGREES,
+                    panoramaKeepLevelWarning = false,
+                    panoramaStatusText = ""
+                )
+            }
         }
     }
 
@@ -716,7 +718,8 @@ class PanoramaModeController(
             null
         }
 
-        activeJob = host.scope.launch(Dispatchers.Default) {
+        activeJob = com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("panorama_stitch") {
+            val displayName = "StuDO_PANO_${System.currentTimeMillis()}.jpg"
             try {
                 // Drain brief in-flight full-resolution keyframe decoding jobs
                 var waitCount = 0
@@ -752,7 +755,9 @@ class PanoramaModeController(
                 }
 
                 val outcome = try {
-                    OpenCvPanoramaStitcher.stitchKeyframes(framesToStitch, sweepTracker.direction)
+                    withContext(Dispatchers.Default) {
+                        OpenCvPanoramaStitcher.stitchKeyframes(framesToStitch, sweepTracker.direction)
+                    }
                 } finally {
                     framesToStitch.forEach { bmp ->
                         if (!bmp.isRecycled) bmp.recycle()
@@ -763,12 +768,23 @@ class PanoramaModeController(
                 val savedUri = when (outcome) {
                     is OpenCvPanoramaStitcher.StitchOutcome.Success -> {
                         val stitchedBitmap = outcome.bitmap
+                        val w = stitchedBitmap.width
+                        val h = stitchedBitmap.height
                         try {
                             withContext(Dispatchers.IO) {
                                 manager.saveBitmapToGallery(
                                     bitmap = stitchedBitmap,
                                     filenamePrefix = "StuDO_PANO_",
                                     quality = 97
+                                )
+                            }?.also { committedUri ->
+                                com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
+                                    uri = committedUri,
+                                    isVideo = false,
+                                    displayName = displayName,
+                                    width = w,
+                                    height = h,
+                                    message = host.appContext.getString(R.string.panorama_saved)
                                 )
                             }
                         } finally {
@@ -801,7 +817,7 @@ class PanoramaModeController(
                         host.onExternalMediaSaved(
                             uri = savedUri,
                             isVideo = false,
-                            displayName = "StuDO_PANO_${System.currentTimeMillis()}.jpg",
+                            displayName = displayName,
                             message = host.appContext.getString(R.string.panorama_saved)
                         )
                     } else {

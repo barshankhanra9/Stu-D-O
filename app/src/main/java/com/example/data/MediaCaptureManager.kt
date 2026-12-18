@@ -46,15 +46,15 @@ import java.nio.channels.Channels
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-class MediaCaptureManager(private val context: Context) {
+class MediaCaptureManager(context: Context) {
 
-    private val ioExecutor: ExecutorService = Executors.newFixedThreadPool(2)
-    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val context: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val saveChannel = Channel<PendingImageSaveTask>(Channel.UNLIMITED)
-    val burstMetadataStore = com.example.mode.BurstMetadataStore(context)
+    val burstMetadataStore = com.example.mode.BurstMetadataStore(this.context)
 
     private data class PendingImageSaveTask(
+        val owner: MediaCaptureManager,
+        val saveToken: AppCaptureSaveCoordinator.SaveToken,
         val image: ImageProxy,
         val fileName: String,
         val captureLocation: android.location.Location?,
@@ -85,25 +85,42 @@ class MediaCaptureManager(private val context: Context) {
         val onError: (ImageCaptureException) -> Unit
     )
 
-    init {
-        repeat(2) {
-            saveScope.launch(Dispatchers.IO) {
-                for (task in saveChannel) {
-                    handleQueuedImageSave(task)
+    companion object {
+        private val sharedIoExecutor: ExecutorService = Executors.newFixedThreadPool(2)
+        private val sharedSaveChannel = Channel<PendingImageSaveTask>(Channel.UNLIMITED)
+        private val workersStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        private fun ensureSaveWorkersStarted() {
+            if (workersStarted.compareAndSet(false, true)) {
+                repeat(2) {
+                    AppCaptureSaveCoordinator.applicationScope.launch(Dispatchers.IO) {
+                        for (task in sharedSaveChannel) {
+                            try {
+                                withContext(kotlinx.coroutines.NonCancellable) {
+                                    task.owner.handleQueuedImageSave(task)
+                                }
+                            } catch (t: Throwable) {
+                                android.util.Log.e("MediaCaptureManager", "Unhandled worker error", t)
+                                try { task.image.close() } catch (_: Throwable) {}
+                            } finally {
+                                AppCaptureSaveCoordinator.completeExternalSave(task.saveToken)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
+    init {
+        AppCaptureSaveCoordinator.init(this.context)
+        ensureSaveWorkersStarted()
+    }
+
     fun shutdown() {
-        mainHandler.removeCallbacksAndMessages(null)
-        saveChannel.close()
-        while (true) {
-            val pending = saveChannel.tryReceive().getOrNull() ?: break
-            try { pending.image.close() } catch (_: Throwable) {}
-        }
-        saveScope.cancel()
-        try { ioExecutor.shutdownNow() } catch (_: Throwable) {}
+        // Deliberately do NOT cancel sharedSaveChannel or sharedIoExecutor:
+        // in-flight captures and MediaStore commits must continue inside AppCaptureSaveCoordinator
+        // when Activity/ViewModel shuts down after user minimizes immediately after capture.
     }
 
     fun hasSufficientStorage(minBytes: Long = 50L * 1024L * 1024L): Boolean {
@@ -189,71 +206,90 @@ class MediaCaptureManager(private val context: Context) {
         }
 
         val captureStartedAction = onCaptureStarted
+        val saveToken = AppCaptureSaveCoordinator.beginExternalSave()
 
-        imageCapture.takePicture(
-            ioExecutor,
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureStarted() {
-                    mainHandler.post { captureStartedAction() }
-                }
+        try {
+            imageCapture.takePicture(
+                sharedIoExecutor,
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureStarted() {
+                        mainHandler.post { captureStartedAction() }
+                    }
 
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    // Release shutter/spinner immediately once frame acquisition completes, before disk I/O
-                    mainHandler.post { onShutterReady() }
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        // Release shutter/spinner immediately once frame acquisition completes, before disk I/O
+                        mainHandler.post { onShutterReady() }
 
-                    val task = PendingImageSaveTask(
-                        image = image,
-                        fileName = fileName,
-                        captureLocation = captureLocation,
-                        aspectRatio = aspectRatio,
-                        fullScreenAspectRatio = fullScreenAspectRatio,
-                        filter = filter,
-                        isFrontCamera = isFrontCamera,
-                        mirrorSelfie = mirrorSelfie,
-                        watermarkConfig = watermarkConfig,
-                        isSaveLocation = isSaveLocation,
-                        activeFocalLengthMm = activeFocalLengthMm,
-                        privateOriginalStorage = privateOriginalStorage,
-                        retainCleanOriginal = retainCleanOriginal,
-                        watermarkCacheLimitBytes = watermarkCacheLimitBytes,
-                        onEvictionNotice = onEvictionNotice,
-                        isPortraitMode = isPortraitMode,
-                        portraitBlurIntensity = portraitBlurIntensity,
-                        portraitFocusX = portraitFocusX,
-                        portraitFocusY = portraitFocusY,
-                        portraitDepthFrameProvider = portraitDepthFrameProvider,
-                        portraitSidecarStorage = portraitSidecarStorage,
-                        portraitPipelineManager = portraitPipelineManager,
-                        isPortraitOemBokehCapture = isPortraitOemBokehCapture,
-                        applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
-                        onPortraitProcessed = onPortraitProcessed,
-                        onThumbnailPreviewReady = onThumbnailPreviewReady,
-                        onPhotoSaved = onPhotoSaved,
-                        onError = onError
-                    )
-                    val enqueued = saveChannel.trySend(task)
-                    if (!enqueued.isSuccess) {
-                        try { image.close() } catch (_: Throwable) {}
-                        mainHandler.post {
-                            onError(
-                                ImageCaptureException(
-                                    ImageCapture.ERROR_FILE_IO,
-                                    "Background save queue is closed",
-                                    enqueued.exceptionOrNull()
+                        val task = PendingImageSaveTask(
+                            owner = this@MediaCaptureManager,
+                            saveToken = saveToken,
+                            image = image,
+                            fileName = fileName,
+                            captureLocation = captureLocation,
+                            aspectRatio = aspectRatio,
+                            fullScreenAspectRatio = fullScreenAspectRatio,
+                            filter = filter,
+                            isFrontCamera = isFrontCamera,
+                            mirrorSelfie = mirrorSelfie,
+                            watermarkConfig = watermarkConfig,
+                            isSaveLocation = isSaveLocation,
+                            activeFocalLengthMm = activeFocalLengthMm,
+                            privateOriginalStorage = privateOriginalStorage,
+                            retainCleanOriginal = retainCleanOriginal,
+                            watermarkCacheLimitBytes = watermarkCacheLimitBytes,
+                            onEvictionNotice = onEvictionNotice,
+                            isPortraitMode = isPortraitMode,
+                            portraitBlurIntensity = portraitBlurIntensity,
+                            portraitFocusX = portraitFocusX,
+                            portraitFocusY = portraitFocusY,
+                            portraitDepthFrameProvider = portraitDepthFrameProvider,
+                            portraitSidecarStorage = portraitSidecarStorage,
+                            portraitPipelineManager = portraitPipelineManager,
+                            isPortraitOemBokehCapture = isPortraitOemBokehCapture,
+                            applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
+                            onPortraitProcessed = onPortraitProcessed,
+                            onThumbnailPreviewReady = onThumbnailPreviewReady,
+                            onPhotoSaved = onPhotoSaved,
+                            onError = onError
+                        )
+                        val enqueued = sharedSaveChannel.trySend(task)
+                        if (!enqueued.isSuccess) {
+                            try { image.close() } catch (_: Throwable) {}
+                            AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+                            mainHandler.post {
+                                onError(
+                                    ImageCaptureException(
+                                        ImageCapture.ERROR_FILE_IO,
+                                        "Background save queue is unavailable",
+                                        enqueued.exceptionOrNull()
+                                    )
                                 )
-                            )
+                            }
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+                        mainHandler.post {
+                            onShutterReady()
+                            onError(exception)
                         }
                     }
                 }
-
-                override fun onError(exception: ImageCaptureException) {
-                    mainHandler.post {
-                        onShutterReady()
-                        onError(exception)
-                    }
-                }
+            )
+        } catch (t: Throwable) {
+            AppCaptureSaveCoordinator.completeExternalSave(saveToken)
+            mainHandler.post {
+                onShutterReady()
+                onError(
+                    ImageCaptureException(
+                        ImageCapture.ERROR_CAPTURE_FAILED,
+                        t.message ?: "Failed to initiate photo capture",
+                        t
+                    )
+                )
             }
-        )
+        }
     }
 
     private suspend fun handleQueuedImageSave(task: PendingImageSaveTask) {
@@ -365,6 +401,14 @@ class MediaCaptureManager(private val context: Context) {
                     finalH = dims.second
                 }
                 val savedUri = targetUri
+                AppCaptureSaveCoordinator.notifyMediaCommitted(
+                    uri = savedUri,
+                    isVideo = false,
+                    displayName = task.fileName,
+                    width = finalW,
+                    height = finalH,
+                    sizeBytes = bytesWritten
+                )
                 mainHandler.post { task.onPhotoSaved(savedUri, finalW, finalH, bytesWritten) }
             } catch (t: Throwable) {
                 try { image.close() } catch (_: Throwable) {}
@@ -438,6 +482,14 @@ class MediaCaptureManager(private val context: Context) {
                     }
                 },
                 onComplete = { uri, w, h, bytes ->
+                    AppCaptureSaveCoordinator.notifyMediaCommitted(
+                        uri = uri,
+                        isVideo = false,
+                        displayName = task.fileName,
+                        width = w,
+                        height = h,
+                        sizeBytes = bytes
+                    )
                     mainHandler.post { task.onPhotoSaved(uri, w, h, bytes) }
                 },
                 onFailure = { exc ->
