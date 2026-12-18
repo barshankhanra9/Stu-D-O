@@ -12,8 +12,10 @@ import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.MatOfDMatch
 import org.opencv.core.MatOfKeyPoint
+import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
+import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.features2d.BFMatcher
@@ -21,12 +23,14 @@ import org.opencv.features2d.ORB
 import org.opencv.imgproc.Imgproc
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
@@ -69,17 +73,33 @@ object OpenCvRuntime {
 
 /**
  * OpenCV 4.10 native Panorama Engine for STU•D•O:
- * - Decodes detached YUV snapshots or fallback Bitmaps to upright ARGB_8888 keyframes (max 1600px).
- * - Projects keyframes onto a cylindrical surface along the locked sweep axis on `Dispatchers.Default`.
- * - Aligns consecutive keyframes via native OpenCV `ORB` + `BFMatcher` (Lowe ratio) + `Calib3d.estimateAffinePartial2D`
- *   RANSAC (with `Imgproc.phaseCorrelate` FFT fallback for low-texture regions).
- * - Blends registered frames seamlessly using OpenCV `Imgproc.distanceTransform` quadratic seam weights,
- *   eliminating ghosting and hard seam boundaries, while releasing every `Mat` strictly in `finally`.
+ * - Preserves full captured keyframe resolution (`2048px–3072px`, no low-res pre-downscaling).
+ * - Performs fast feature registration (`ORB` + `BFMatcher` + RANSAC affine + FFT `phaseCorrelate`
+ *   fallback) at `REGISTRATION_RESOL_MP = 0.6` MP, then composites & seam-blends at full native
+ *   resolution (`COMPOSE_RESOL_ORIG = -1.0` / `ORIG_RESOL`) using ROI-scoped distance-transform
+ *   quadratic feather blending.
+ * - Immediately runs an Interior Rectangle Crop (`gray > 2` binary contour mask + iterative
+ *   4-edge inward trimming) on `panoResult` so 100% of pixels along all four borders contain
+ *   valid image data with zero black warped border triangles remaining.
  */
 object OpenCvPanoramaStitcher {
     private const val TAG = "OpenCvPanoStitcher"
-    const val MAX_KEYFRAME_DIMENSION_PX = 1600
-    private const val MAX_OUTPUT_CANVAS_PX = 5400
+    const val MAX_KEYFRAME_DIMENSION_PX = 3072
+    const val REGISTRATION_RESOL_MP = 0.6
+    const val COMPOSE_RESOL_ORIG = -1.0 // Full native resolution compositing (Stitcher.ORIG_RESOL)
+    private const val MAX_OUTPUT_CANVAS_PIXELS = 32_000_000.0
+    private const val VALID_PIXEL_LUMA_THRESHOLD = 2.0
+    private const val MIN_CROP_DIMENSION_PX = 32
+
+    data class PixelRect(
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int
+    ) {
+        val right: Int get() = left + width
+        val bottom: Int get() = top + height
+    }
 
     sealed class StitchOutcome {
         data class Success(val bitmap: Bitmap) : StitchOutcome()
@@ -87,8 +107,8 @@ object OpenCvPanoramaStitcher {
     }
 
     /**
-     * Converts a detached [YuvFrameSnapshot] into an upright ARGB_8888 Bitmap with its longest edge
-     * capped at [maxDimensionPx] (default 1600px for ~1.5s stitching with high final resolution).
+     * Converts a detached [YuvFrameSnapshot] into an upright ARGB_8888 Bitmap preserving full
+     * native captured resolution (up to [maxDimensionPx] = 3072px).
      */
     fun decodeSnapshotToUprightKeyframe(
         snapshot: YuvFrameSnapshot,
@@ -103,8 +123,8 @@ object OpenCvPanoramaStitcher {
         val upH = if (rot == 90 || rot == 270) rawW else rawH
         val longest = max(upW, upH).toFloat().coerceAtLeast(1f)
         val scale = min(1f, maxDimensionPx.toFloat() / longest)
-        val dstW = (upW * scale).roundToInt().coerceAtLeast(16)
-        val dstH = (upH * scale).roundToInt().coerceAtLeast(16)
+        val dstW = if (scale >= 0.999f) upW else (upW * scale).roundToInt().coerceAtLeast(16)
+        val dstH = if (scale >= 0.999f) upH else (upH * scale).roundToInt().coerceAtLeast(16)
 
         val pixels = IntArray(dstW * dstH)
         sampleUprightYuvToArgb(
@@ -117,7 +137,8 @@ object OpenCvPanoramaStitcher {
     }
 
     /**
-     * Normalizes a fallback preview [Bitmap] to ARGB_8888 capped at [maxDimensionPx].
+     * Normalizes a fallback [Bitmap] to ARGB_8888 without pre-downscaling keyframes below
+     * [maxDimensionPx] (`3072px`).
      */
     fun normalizeKeyframeBitmap(
         src: Bitmap,
@@ -194,9 +215,12 @@ object OpenCvPanoramaStitcher {
     }
 
     /**
-     * Stitches ordered full-FOV keyframes on `Dispatchers.Default` using OpenCV 4.10 native `Mat`s:
-     * Cylindrical projection -> ORB + BFMatcher + RANSAC affine alignment (with FFT phase-correlation
-     * fallback) -> quadratic Distance-Transform feather blending. Releases every `Mat` in `finally`.
+     * Stitches full-resolution keyframes (`2048px–3072px`):
+     * 1. Cylindrical projection + fast `0.6 MP` (`REGISTRATION_RESOL_MP`) ORB + RANSAC alignment.
+     * 2. Full native resolution (`COMPOSE_RESOL_ORIG = -1.0`) ROI-scoped quadratic distance-transform
+     *    compositing into `panoResult`.
+     * 3. Immediate Interior Rectangle Crop on `panoResult` (`gray > 2` contour + 4-edge trim)
+     *    so zero black warped border triangles remain.
      */
     fun stitchKeyframes(
         keyframes: List<Bitmap>,
@@ -228,90 +252,103 @@ object OpenCvPanoramaStitcher {
             val focalPx = max(frameW, frameH) * 0.88f
             val useVerticalCylinder = directionHint.isVertical
 
-            val (mapX, mapY, baseMask) = buildCylindricalRemapTables(
-                width = frameW,
-                height = frameH,
-                focalPx = focalPx,
-                verticalSweep = useVerticalCylinder
+            // 1. Compute 0.6 MP registration dimensions for fast feature matching
+            val framePixels = frameW.toDouble() * frameH.toDouble()
+            val regTargetPixels = REGISTRATION_RESOL_MP * 1_000_000.0
+            val regScale = if (framePixels > regTargetPixels) {
+                sqrt(regTargetPixels / framePixels)
+            } else {
+                1.0
+            }
+            val regW = (frameW * regScale).roundToInt().coerceAtLeast(64)
+            val regH = (frameH * regScale).roundToInt().coerceAtLeast(64)
+            val regFocalPx = focalPx * regScale.toFloat()
+
+            Log.i(
+                TAG,
+                "Stitching ${validInputs.size} keyframes at full res (${frameW}x${frameH}); " +
+                    "registration=${regW}x${regH} (${REGISTRATION_RESOL_MP}MP), compose=ORIG_RESOL ($COMPOSE_RESOL_ORIG)"
             )
-            track(mapX)
-            track(mapY)
-            track(baseMask)
 
-            val cylBgrFrames = mutableListOf<Mat>()
-            val cylGrayFrames = mutableListOf<Mat>()
-
-            for (bmp in validInputs) {
-                val normalized = normalizeKeyframeBitmap(bmp, MAX_KEYFRAME_DIMENSION_PX)
-                val rgba = Mat()
-                val bgr = Mat()
-                try {
-                    Utils.bitmapToMat(normalized, rgba)
-                    val sizedRgba = if (rgba.cols() != frameW || rgba.rows() != frameH) {
-                        val resized = Mat()
-                        Imgproc.resize(rgba, resized, Size(frameW.toDouble(), frameH.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
-                        resized
-                    } else {
-                        rgba
-                    }
-                    Imgproc.cvtColor(sizedRgba, bgr, Imgproc.COLOR_RGBA2BGR)
-                    if (sizedRgba !== rgba) runCatching { sizedRgba.release() }
-
-                    val cylBgr = track(Mat())
-                    Imgproc.remap(bgr, cylBgr, mapX, mapY, Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, Scalar.all(0.0))
-                    val cylGray = track(Mat())
-                    Imgproc.cvtColor(cylBgr, cylGray, Imgproc.COLOR_BGR2GRAY)
-
-                    cylBgrFrames.add(cylBgr)
-                    cylGrayFrames.add(cylGray)
-                } finally {
-                    runCatching { rgba.release() }
-                    runCatching { bgr.release() }
-                    if (normalized !== bmp && !normalized.isRecycled) {
-                        normalized.recycle()
-                    }
-                }
+            val (regMapX, regMapY, regMask) = buildCylindricalRemapTables(
+                width = regW,
+                height = regH,
+                focalPx = regFocalPx,
+                verticalSweep = useVerticalCylinder
+            ).also { (mx, my, mask) ->
+                track(mx); track(my); track(mask)
             }
 
-            val orb = ORB.create(1200)
+            // Build 0.6 MP cylindrical grayscale proxies for registration only (keeps full-res frames untouched)
+            val orb = ORB.create(1500)
             val matcher = BFMatcher.create(Core.NORM_HAMMING, false)
-            val keypointsList = ArrayList<MatOfKeyPoint>(cylGrayFrames.size)
-            val descriptorsList = ArrayList<Mat>(cylGrayFrames.size)
+            val regGrayFrames = ArrayList<Mat>(validInputs.size)
+            val keypointsList = ArrayList<MatOfKeyPoint>(validInputs.size)
+            val descriptorsList = ArrayList<Mat>(validInputs.size)
 
-            for (gray in cylGrayFrames) {
+            for (bmp in validInputs) {
+                val rgba = Mat()
+                val grayFull = Mat()
+                val graySmall = Mat()
+                val cylGrayReg = track(Mat())
+                try {
+                    Utils.bitmapToMat(bmp, rgba)
+                    Imgproc.cvtColor(rgba, grayFull, Imgproc.COLOR_RGBA2GRAY)
+                    Imgproc.resize(grayFull, graySmall, Size(regW.toDouble(), regH.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                    Imgproc.remap(graySmall, cylGrayReg, regMapX, regMapY, Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, Scalar.all(0.0))
+                } finally {
+                    runCatching { rgba.release() }
+                    runCatching { grayFull.release() }
+                    runCatching { graySmall.release() }
+                }
+
                 val kps = track(MatOfKeyPoint())
                 val desc = track(Mat())
-                orb.detectAndCompute(gray, baseMask, kps, desc)
+                orb.detectAndCompute(cylGrayReg, regMask, kps, desc)
+                regGrayFrames.add(cylGrayReg)
                 keypointsList.add(kps)
                 descriptorsList.add(desc)
             }
 
-            // Estimate pairwise rigid/similarity transforms from frame i -> frame (i - 1)
-            val pairwiseTransforms = mutableListOf<DoubleArray>() // 2x3 row-major [a, b, tx, c, d, ty]
-            for (i in 1 until cylGrayFrames.size) {
-                val tPair = estimatePairwiseRigidTransform(
-                    prevGray = cylGrayFrames[i - 1],
-                    currGray = cylGrayFrames[i],
+            // Estimate pairwise rigid/similarity transforms at 0.6 MP, then lift translation to full resolution
+            val pairwiseTransforms = ArrayList<DoubleArray>(validInputs.size - 1)
+            for (i in 1 until regGrayFrames.size) {
+                val tReg = estimatePairwiseRigidTransform(
+                    prevGray = regGrayFrames[i - 1],
+                    currGray = regGrayFrames[i],
                     prevKps = keypointsList[i - 1],
                     currKps = keypointsList[i],
                     prevDesc = descriptorsList[i - 1],
                     currDesc = descriptorsList[i],
                     matcher = matcher,
-                    frameW = frameW,
-                    frameH = frameH,
+                    frameW = regW,
+                    frameH = regH,
                     directionHint = directionHint
                 )
-                pairwiseTransforms.add(tPair)
+                pairwiseTransforms.add(
+                    doubleArrayOf(
+                        tReg[0], tReg[1], tReg[2] / regScale,
+                        tReg[3], tReg[4], tReg[5] / regScale
+                    )
+                )
             }
 
-            // Chain global transforms T_i mapping frame i into frame 0's coordinate space
-            val globalTransforms = ArrayList<DoubleArray>(cylBgrFrames.size)
+            // Release registration mats immediately before allocating full-resolution compositing buffers
+            regGrayFrames.forEach { runCatching { it.release() } }
+            keypointsList.forEach { runCatching { it.release() } }
+            descriptorsList.forEach { runCatching { it.release() } }
+            regGrayFrames.clear()
+            keypointsList.clear()
+            descriptorsList.clear()
+
+            // Chain global transforms T_i mapping frame i into frame 0's full-resolution space
+            val globalTransforms = ArrayList<DoubleArray>(validInputs.size)
             globalTransforms.add(doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0))
-            for (i in 1 until cylBgrFrames.size) {
+            for (i in 1 until validInputs.size) {
                 globalTransforms.add(multiplyAffine2x3(globalTransforms[i - 1], pairwiseTransforms[i - 1]))
             }
 
-            // Compute global bounding canvas over all warped frame corners
+            // Compute global bounding canvas over all warped full-res corners
             var minX = Double.POSITIVE_INFINITY
             var minY = Double.POSITIVE_INFINITY
             var maxX = Double.NEGATIVE_INFINITY
@@ -336,98 +373,191 @@ object OpenCvPanoramaStitcher {
 
             val rawCanvasW = (maxX - minX).roundToInt().coerceAtLeast(frameW)
             val rawCanvasH = (maxY - minY).roundToInt().coerceAtLeast(frameH)
-            val longestCanvas = max(rawCanvasW, rawCanvasH).toDouble()
-            val canvasScale = if (longestCanvas > MAX_OUTPUT_CANVAS_PX) {
-                MAX_OUTPUT_CANVAS_PX.toDouble() / longestCanvas
+            val rawPixels = rawCanvasW.toDouble() * rawCanvasH.toDouble()
+            val canvasScale = if (COMPOSE_RESOL_ORIG < 0.0) {
+                if (rawPixels > MAX_OUTPUT_CANVAS_PIXELS) {
+                    sqrt(MAX_OUTPUT_CANVAS_PIXELS / rawPixels)
+                } else {
+                    1.0
+                }
             } else {
-                1.0
+                min(1.0, sqrt((COMPOSE_RESOL_ORIG * 1_000_000.0) / rawPixels.coerceAtLeast(1.0)))
             }
 
-            val outW = (rawCanvasW * canvasScale).roundToInt().coerceIn(32, MAX_OUTPUT_CANVAS_PX)
-            val outH = (rawCanvasH * canvasScale).roundToInt().coerceIn(32, MAX_OUTPUT_CANVAS_PX)
-            val outSize = Size(outW.toDouble(), outH.toDouble())
+            val outW = (rawCanvasW * canvasScale).roundToInt().coerceAtLeast(32)
+            val outH = (rawCanvasH * canvasScale).roundToInt().coerceAtLeast(32)
+
+            // 2. Full-resolution cylindrical projection + ROI-scoped blending
+            val (fullMapX, fullMapY, fullBaseMask) = buildCylindricalRemapTables(
+                width = frameW,
+                height = frameH,
+                focalPx = focalPx,
+                verticalSweep = useVerticalCylinder
+            )
+            track(fullMapX)
+            track(fullMapY)
+            track(fullBaseMask)
 
             val accumColor = track(Mat.zeros(outH, outW, CvType.CV_32FC3))
             val accumWeight = track(Mat.zeros(outH, outW, CvType.CV_32FC1))
 
-            val warpedBgr = track(Mat())
-            val warpedBgr32F = track(Mat())
-            val warpedMask = track(Mat())
-            val distWeight = track(Mat())
-            val distWeight3F = track(Mat())
-            val weightedColor = track(Mat())
-
-            for (i in cylBgrFrames.indices) {
+            for (i in validInputs.indices) {
+                val bmp = validInputs[i]
                 val t = globalTransforms[i]
+
+                // Compute tight bounding ROI on output canvas for frame i
+                var roiMinX = Double.POSITIVE_INFINITY
+                var roiMinY = Double.POSITIVE_INFINITY
+                var roiMaxX = Double.NEGATIVE_INFINITY
+                var roiMaxY = Double.NEGATIVE_INFINITY
+                val corners = arrayOf(
+                    0.0 to 0.0,
+                    frameW.toDouble() to 0.0,
+                    frameW.toDouble() to frameH.toDouble(),
+                    0.0 to frameH.toDouble()
+                )
+                for ((cx, cy) in corners) {
+                    val wx = (t[0] * cx + t[1] * cy + t[2] - minX) * canvasScale
+                    val wy = (t[3] * cx + t[4] * cy + t[5] - minY) * canvasScale
+                    if (wx < roiMinX) roiMinX = wx
+                    if (wy < roiMinY) roiMinY = wy
+                    if (wx > roiMaxX) roiMaxX = wx
+                    if (wy > roiMaxY) roiMaxY = wy
+                }
+
+                val rx = floor(roiMinX).toInt().coerceIn(0, outW - 1)
+                val ry = floor(roiMinY).toInt().coerceIn(0, outH - 1)
+                val rxEnd = ceil(roiMaxX).toInt().coerceIn(rx + 1, outW)
+                val ryEnd = ceil(roiMaxY).toInt().coerceIn(ry + 1, outH)
+                val roiW = rxEnd - rx
+                val roiH = ryEnd - ry
+                if (roiW < 4 || roiH < 4) continue
+                val roiSize = Size(roiW.toDouble(), roiH.toDouble())
+                val roiRect = Rect(rx, ry, roiW, roiH)
+
+                val rgba = Mat()
+                val bgr = Mat()
+                val cylBgr = Mat()
                 val warpMat = Mat(2, 3, CvType.CV_64FC1)
+                val warpedBgr = Mat()
+                val warpedMask = Mat()
+                val distWeight = Mat()
+                val warpedBgr32F = Mat()
+                val distWeight3F = Mat()
+                val weightedColor = Mat()
+                val accumColorRoi = accumColor.submat(roiRect)
+                val accumWeightRoi = accumWeight.submat(roiRect)
+
                 try {
+                    Utils.bitmapToMat(bmp, rgba)
+                    val sizedRgba = if (rgba.cols() != frameW || rgba.rows() != frameH) {
+                        val resized = Mat()
+                        Imgproc.resize(rgba, resized, Size(frameW.toDouble(), frameH.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+                        resized
+                    } else {
+                        rgba
+                    }
+                    Imgproc.cvtColor(sizedRgba, bgr, Imgproc.COLOR_RGBA2BGR)
+                    if (sizedRgba !== rgba) runCatching { sizedRgba.release() }
+
+                    Imgproc.remap(bgr, cylBgr, fullMapX, fullMapY, Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, Scalar.all(0.0))
+
                     warpMat.put(
                         0, 0,
-                        t[0] * canvasScale, t[1] * canvasScale, (t[2] - minX) * canvasScale,
-                        t[3] * canvasScale, t[4] * canvasScale, (t[5] - minY) * canvasScale
+                        t[0] * canvasScale, t[1] * canvasScale, (t[2] - minX) * canvasScale - rx,
+                        t[3] * canvasScale, t[4] * canvasScale, (t[5] - minY) * canvasScale - ry
                     )
                     Imgproc.warpAffine(
-                        cylBgrFrames[i],
+                        cylBgr,
                         warpedBgr,
                         warpMat,
-                        outSize,
+                        roiSize,
                         Imgproc.INTER_LINEAR,
                         Core.BORDER_CONSTANT,
                         Scalar.all(0.0)
                     )
                     Imgproc.warpAffine(
-                        baseMask,
+                        fullBaseMask,
                         warpedMask,
                         warpMat,
-                        outSize,
+                        roiSize,
                         Imgproc.INTER_NEAREST,
                         Core.BORDER_CONSTANT,
                         Scalar.all(0.0)
                     )
+
+                    Imgproc.distanceTransform(warpedMask, distWeight, Imgproc.DIST_L2, 3)
+                    Core.multiply(distWeight, distWeight, distWeight)
+                    Core.add(distWeight, Scalar(0.25), distWeight, warpedMask)
+
+                    warpedBgr.convertTo(warpedBgr32F, CvType.CV_32FC3)
+                    Core.merge(listOf(distWeight, distWeight, distWeight), distWeight3F)
+                    Core.multiply(warpedBgr32F, distWeight3F, weightedColor)
+                    Core.add(accumColorRoi, weightedColor, accumColorRoi)
+                    Core.add(accumWeightRoi, distWeight, accumWeightRoi)
                 } finally {
+                    runCatching { rgba.release() }
+                    runCatching { bgr.release() }
+                    runCatching { cylBgr.release() }
                     runCatching { warpMat.release() }
+                    runCatching { warpedBgr.release() }
+                    runCatching { warpedMask.release() }
+                    runCatching { distWeight.release() }
+                    runCatching { warpedBgr32F.release() }
+                    runCatching { distWeight3F.release() }
+                    runCatching { weightedColor.release() }
+                    runCatching { accumColorRoi.release() }
+                    runCatching { accumWeightRoi.release() }
                 }
-
-                // Distance-transform weight fades smoothly to 0 at each warped frame boundary
-                Imgproc.distanceTransform(warpedMask, distWeight, Imgproc.DIST_L2, 3)
-                Core.multiply(distWeight, distWeight, distWeight)
-                Core.add(distWeight, Scalar(0.25), distWeight, warpedMask)
-
-                warpedBgr.convertTo(warpedBgr32F, CvType.CV_32FC3)
-                Core.merge(listOf(distWeight, distWeight, distWeight), distWeight3F)
-                Core.multiply(warpedBgr32F, distWeight3F, weightedColor)
-                Core.add(accumColor, weightedColor, accumColor)
-                Core.add(accumWeight, distWeight, accumWeight)
             }
 
-            // Normalize accumulated color by weight and crop empty borders
-            val validCanvasMask = track(Mat())
-            Imgproc.threshold(accumWeight, validCanvasMask, 0.01, 255.0, Imgproc.THRESH_BINARY)
-            validCanvasMask.convertTo(validCanvasMask, CvType.CV_8UC1)
-            val cropRect = Imgproc.boundingRect(validCanvasMask)
+            // Release remap tables before final full-canvas normalization
+            runCatching { fullMapX.release() }
+            runCatching { fullMapY.release() }
+            runCatching { fullBaseMask.release() }
+
+            // Normalize accumulated color by weight (zeros stay 0 black for clean contour mask detection)
+            val validMask = track(Mat())
+            Imgproc.threshold(accumWeight, validMask, 0.01, 255.0, Imgproc.THRESH_BINARY)
+            validMask.convertTo(validMask, CvType.CV_8UC1)
 
             val safeWeight = track(Mat())
             Core.max(accumWeight, Scalar(1e-4), safeWeight)
+            runCatching { accumWeight.release() }
+
             val safeWeight3F = track(Mat())
             Core.merge(listOf(safeWeight, safeWeight, safeWeight), safeWeight3F)
+            runCatching { safeWeight.release() }
 
-            val normalizedFloat = track(Mat())
-            Core.divide(accumColor, safeWeight3F, normalizedFloat)
+            Core.divide(accumColor, safeWeight3F, accumColor)
+            runCatching { safeWeight3F.release() }
 
-            val finalBgr = track(Mat())
-            normalizedFloat.convertTo(finalBgr, CvType.CV_8UC3)
+            val panoResult = track(Mat())
+            accumColor.convertTo(panoResult, CvType.CV_8UC3)
+            runCatching { accumColor.release() }
 
-            val croppedBgr = if (cropRect.width > 16 && cropRect.height > 16) {
-                track(Mat(finalBgr, cropRect))
-            } else {
-                finalBgr
+            // Zero out any tiny unmapped regions explicitly using validMask
+            val invMask = track(Mat())
+            Core.bitwise_not(validMask, invMask)
+            panoResult.setTo(Scalar.all(0.0), invMask)
+            runCatching { validMask.release() }
+            runCatching { invMask.release() }
+
+            // 3. Immediately run Interior Rectangle Crop to eliminate 100% of black warped border triangles
+            val croppedBgr = track(autoCropBlackWarpedBorders(panoResult))
+            runCatching { panoResult.release() }
+
+            if (croppedBgr.empty() || croppedBgr.cols() < MIN_CROP_DIMENSION_PX || croppedBgr.rows() < MIN_CROP_DIMENSION_PX) {
+                return StitchOutcome.Error(-4, "Stitched panorama region was too small after border crop")
             }
 
             val finalRgba = track(Mat())
             Imgproc.cvtColor(croppedBgr, finalRgba, Imgproc.COLOR_BGR2RGBA)
+            runCatching { croppedBgr.release() }
 
             val outBitmap = Bitmap.createBitmap(finalRgba.cols(), finalRgba.rows(), Bitmap.Config.ARGB_8888)
             Utils.matToBitmap(finalRgba, outBitmap)
+            Log.i(TAG, "Panorama stitch + interior crop complete: ${outBitmap.width}x${outBitmap.height}")
             StitchOutcome.Success(outBitmap)
         } catch (t: Throwable) {
             Log.e(TAG, "OpenCV stitch exception: ${t.message}", t)
@@ -436,6 +566,162 @@ object OpenCvPanoramaStitcher {
             trackedMats.forEach { runCatching { it.release() } }
             trackedMats.clear()
         }
+    }
+
+    /**
+     * Interior Rectangle Crop on `panoResult`:
+     * 1. Converts `panoResult` to grayscale and builds a binary mask of valid non-black pixels (`gray > 2`).
+     * 2. Finds external contours, takes the largest bounding contour, and renders its filled interior
+     *    mask so legitimate deep shadows inside the photo stay valid while warped exterior black borders stay `0`.
+     * 3. Iteratively trims top, bottom, left, and right crop edges inward until 100% of pixels
+     *    along all four borders contain valid image data (zero black border triangles remaining).
+     */
+    internal fun autoCropBlackWarpedBorders(panoResult: Mat): Mat {
+        if (panoResult.empty() || panoResult.cols() < MIN_CROP_DIMENSION_PX || panoResult.rows() < MIN_CROP_DIMENSION_PX) {
+            return panoResult.clone()
+        }
+
+        val gray = Mat()
+        val binaryMask = Mat()
+        val contourSrc = Mat()
+        val hierarchy = Mat()
+        val filledMask = Mat.zeros(panoResult.size(), CvType.CV_8UC1)
+        val roiMask = Mat()
+        val contours = ArrayList<MatOfPoint>()
+
+        return try {
+            Imgproc.cvtColor(panoResult, gray, Imgproc.COLOR_BGR2GRAY)
+            Imgproc.threshold(gray, binaryMask, VALID_PIXEL_LUMA_THRESHOLD, 255.0, Imgproc.THRESH_BINARY)
+            binaryMask.copyTo(contourSrc)
+
+            Imgproc.findContours(
+                contourSrc,
+                contours,
+                hierarchy,
+                Imgproc.RETR_EXTERNAL,
+                Imgproc.CHAIN_APPROX_SIMPLE
+            )
+
+            val largestContour = contours.maxByOrNull { Imgproc.contourArea(it) }
+                ?: return panoResult.clone()
+
+            val bounding = Imgproc.boundingRect(largestContour)
+            if (bounding.width < MIN_CROP_DIMENSION_PX || bounding.height < MIN_CROP_DIMENSION_PX) {
+                return panoResult.clone()
+            }
+
+            Imgproc.drawContours(filledMask, listOf(largestContour), -1, Scalar(255.0), Core.FILLED)
+
+            val sub = filledMask.submat(bounding)
+            try {
+                sub.copyTo(roiMask)
+            } finally {
+                runCatching { sub.release() }
+            }
+
+            val w = roiMask.cols()
+            val h = roiMask.rows()
+            val maskBytes = ByteArray(w * h)
+            roiMask.get(0, 0, maskBytes)
+
+            val interior = computeInteriorCropRect(maskBytes, w, h)
+            val cropRect = Rect(
+                bounding.x + interior.left,
+                bounding.y + interior.top,
+                interior.width,
+                interior.height
+            )
+
+            val subResult = panoResult.submat(cropRect)
+            try {
+                subResult.clone()
+            } finally {
+                runCatching { subResult.release() }
+            }
+        } finally {
+            contours.forEach { runCatching { it.release() } }
+            runCatching { gray.release() }
+            runCatching { binaryMask.release() }
+            runCatching { contourSrc.release() }
+            runCatching { hierarchy.release() }
+            runCatching { filledMask.release() }
+            runCatching { roiMask.release() }
+        }
+    }
+
+    /**
+     * Pure-Kotlin greedy Interior Rectangle Crop solver over a binary mask (`0` = invalid black border,
+     * non-zero = valid image pixel). Iteratively trims the top, bottom, left, or right edge inward
+     * (choosing the border edge with the highest invalid-pixel fraction) until 100% of pixels along
+     * all four borders are non-zero.
+     */
+    internal fun computeInteriorCropRect(
+        maskBytes: ByteArray,
+        width: Int,
+        height: Int,
+        minDimensionPx: Int = MIN_CROP_DIMENSION_PX
+    ): PixelRect {
+        if (width <= 0 || height <= 0 || maskBytes.size < width * height) {
+            return PixelRect(0, 0, width.coerceAtLeast(0), height.coerceAtLeast(0))
+        }
+
+        var left = 0
+        var top = 0
+        var right = width
+        var bottom = height
+        val minKeep = minDimensionPx.coerceIn(1, min(width, height))
+
+        while ((right - left) > minKeep && (bottom - top) > minKeep) {
+            var topInvalid = 0
+            val topRowOffset = top * width
+            for (x in left until right) {
+                if (maskBytes[topRowOffset + x].toInt() == 0) topInvalid++
+            }
+
+            var bottomInvalid = 0
+            val bottomRowOffset = (bottom - 1) * width
+            for (x in left until right) {
+                if (maskBytes[bottomRowOffset + x].toInt() == 0) bottomInvalid++
+            }
+
+            var leftInvalid = 0
+            for (y in top until bottom) {
+                if (maskBytes[y * width + left].toInt() == 0) leftInvalid++
+            }
+
+            var rightInvalid = 0
+            val rightCol = right - 1
+            for (y in top until bottom) {
+                if (maskBytes[y * width + rightCol].toInt() == 0) rightInvalid++
+            }
+
+            if (topInvalid == 0 && bottomInvalid == 0 && leftInvalid == 0 && rightInvalid == 0) {
+                break
+            }
+
+            val curW = (right - left).toFloat()
+            val curH = (bottom - top).toFloat()
+            val topRatio = topInvalid / curW
+            val bottomRatio = bottomInvalid / curW
+            val leftRatio = leftInvalid / curH
+            val rightRatio = rightInvalid / curH
+
+            val maxRatio = maxOf(topRatio, bottomRatio, leftRatio, rightRatio)
+            when {
+                topRatio == maxRatio && topInvalid > 0 -> top++
+                bottomRatio == maxRatio && bottomInvalid > 0 -> bottom--
+                leftRatio == maxRatio && leftInvalid > 0 -> left++
+                rightInvalid > 0 -> right--
+                else -> break
+            }
+        }
+
+        return PixelRect(
+            left = left,
+            top = top,
+            width = (right - left).coerceAtLeast(1),
+            height = (bottom - top).coerceAtLeast(1)
+        )
     }
 
     private fun buildCylindricalRemapTables(
@@ -516,7 +802,7 @@ object OpenCvPanoramaStitcher {
                 val currKpArr = currKps.toArray()
                 for (m in knnMatches) {
                     val arr = m.toArray()
-                    if (arr.size >= 2 && arr[0].distance < 0.74f * arr[1].distance) {
+                    if (arr.size >= 2 && arr[0].distance < 0.75f * arr[1].distance) {
                         val cIdx = arr[0].queryIdx
                         val pIdx = arr[0].trainIdx
                         if (cIdx in currKpArr.indices && pIdx in prevKpArr.indices) {
@@ -551,7 +837,6 @@ object OpenCvPanoramaStitcher {
                         val rotDeg = Math.toDegrees(abs(atan2(c, a)))
                         val maxShift = max(frameW, frameH) * 0.80
                         if (scale in 0.90..1.10 && rotDeg <= 18.0 && hypot(tx, ty) <= maxShift) {
-                            // Remove scale drift while preserving rotation + translation
                             val invS = 1.0 / scale.coerceAtLeast(1e-4)
                             return doubleArrayOf(a * invS, b * invS, tx, c * invS, d * invS, ty)
                         }
@@ -573,18 +858,13 @@ object OpenCvPanoramaStitcher {
         val prev32 = Mat()
         val curr32 = Mat()
         try {
-            val scale = 0.5
-            val sw = (frameW * scale).roundToInt().coerceAtLeast(32)
-            val sh = (frameH * scale).roundToInt().coerceAtLeast(32)
-            Imgproc.resize(prevGray, prev32, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
-            Imgproc.resize(currGray, curr32, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
-            prev32.convertTo(prev32, CvType.CV_32FC1)
-            curr32.convertTo(curr32, CvType.CV_32FC1)
+            prevGray.convertTo(prev32, CvType.CV_32FC1)
+            currGray.convertTo(curr32, CvType.CV_32FC1)
             val response = DoubleArray(1)
             val shift = Imgproc.phaseCorrelate(curr32, prev32, Mat(), response)
             if (response[0] > 0.08 && shift.x.isFinite() && shift.y.isFinite()) {
-                val dx = (shift.x / scale).coerceIn(-frameW * 0.7, frameW * 0.7)
-                val dy = (shift.y / scale).coerceIn(-frameH * 0.7, frameH * 0.7)
+                val dx = shift.x.coerceIn(-frameW * 0.7, frameW * 0.7)
+                val dy = shift.y.coerceIn(-frameH * 0.7, frameH * 0.7)
                 return doubleArrayOf(1.0, 0.0, dx, 0.0, 1.0, dy)
             }
         } catch (_: Throwable) {

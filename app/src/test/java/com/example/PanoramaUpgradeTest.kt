@@ -57,78 +57,101 @@ class PanoramaUpgradeTest {
     }
 
     @Test
-    fun `quaternion tracker detects all 4 directions without gimbal lock even held upright at 90 deg portrait`() {
-        // Hold phone nearly vertical upright in portrait (pitched +88 deg around X axis: near Euler gimbal lock)
-        val uprightStart = axisAngleQuat(1f, 0f, 0f, 88f)
-
-        // 1. Sweep right (yaw clockwise around phone's local screen-Y axis = negative yaw in camera frame)
-        // Rotating around local screen-Y by -12 deg turns forward look-vector (0, 0, -1) toward +X (screen right)
-        val rightTracker = PanoramaSweepTracker()
-        rightTracker.onQuaternionSample(uprightStart, Surface.ROTATION_0)
-        val qRight = uprightStart * axisAngleQuat(0f, 1f, 0f, -12f)
-        val rightRes = rightTracker.onQuaternionSample(qRight, Surface.ROTATION_0)
-        assertEquals(PanoramaDirection.LEFT_TO_RIGHT, rightRes.direction)
-        assertTrue(rightRes.deltaHorizontalDegrees > 10f)
-        assertTrue(rightRes.shouldCaptureKeyframe)
-
-        // 2. Sweep left
-        val leftTracker = PanoramaSweepTracker()
-        leftTracker.onQuaternionSample(uprightStart, Surface.ROTATION_0)
-        val qLeft = uprightStart * axisAngleQuat(0f, 1f, 0f, 12f)
-        val leftRes = leftTracker.onQuaternionSample(qLeft, Surface.ROTATION_0)
-        assertEquals(PanoramaDirection.RIGHT_TO_LEFT, leftRes.direction)
-        assertTrue(leftRes.deltaHorizontalDegrees < -10f)
-
-        // 3. Sweep up (pitch nose upward: +X rotation moves forward look (0,0,-1) toward +Y screen up)
+    fun `gyroscope axis integration detects Up Down reliably even with wrist roll and screen rotation`() {
+        // 1. Portrait (ROTATION_0): Upward pitch (+wx) with simultaneous Z-axis wrist roll (wz)
         val upTracker = PanoramaSweepTracker()
-        upTracker.onQuaternionSample(uprightStart, Surface.ROTATION_0)
-        val qUp = uprightStart * axisAngleQuat(1f, 0f, 0f, 12f)
-        val upRes = upTracker.onQuaternionSample(qUp, Surface.ROTATION_0)
-        assertEquals(PanoramaDirection.BOTTOM_TO_TOP, upRes.direction)
-        assertTrue(upRes.deltaVerticalDegrees > 10f)
+        val dt = 0.05f // 20 Hz steps
+        val pitchUpRateRad = Math.toRadians(24.0).toFloat() // 1.2 deg per step
+        val rollRateRad = Math.toRadians(40.0).toFloat()    // strong wrist roll around Z must NOT trigger Left/Right
+        val tinyYawDriftRad = Math.toRadians(2.0).toFloat()
 
-        // 4. Sweep down (pitch nose downward: -X rotation moves forward look (0,0,-1) toward -Y screen down)
+        repeat(10) { // 12.0 deg vertical, ~1.0 deg horizontal
+            upTracker.onGyroSample(
+                wxRadPerSec = pitchUpRateRad,
+                wyRadPerSec = tinyYawDriftRad,
+                wzRadPerSec = rollRateRad,
+                dtSec = dt,
+                startRotation = Surface.ROTATION_0
+            )
+        }
+        assertEquals(PanoramaDirection.BOTTOM_TO_TOP, upTracker.direction)
+        assertTrue(upTracker.deltaVerticalDegrees > 10.0f)
+
+        // 2. Portrait (ROTATION_0): Downward pitch (-wx)
         val downTracker = PanoramaSweepTracker()
-        downTracker.onQuaternionSample(uprightStart, Surface.ROTATION_0)
-        val qDown = uprightStart * axisAngleQuat(1f, 0f, 0f, -12f)
-        val downRes = downTracker.onQuaternionSample(qDown, Surface.ROTATION_0)
-        assertEquals(PanoramaDirection.TOP_TO_BOTTOM, downRes.direction)
-        assertTrue(downRes.deltaVerticalDegrees < -10f)
+        repeat(10) {
+            downTracker.onGyroSample(
+                wxRadPerSec = -pitchUpRateRad,
+                wyRadPerSec = 0f,
+                wzRadPerSec = rollRateRad,
+                dtSec = dt,
+                startRotation = Surface.ROTATION_0
+            )
+        }
+        assertEquals(PanoramaDirection.TOP_TO_BOTTOM, downTracker.direction)
+        assertTrue(downTracker.deltaVerticalDegrees < -10.0f)
+
+        // 3. Landscape ROTATION_90: Upward screen pitch corresponds to -wy in device sensor frame
+        val landscapeUpTracker = PanoramaSweepTracker()
+        repeat(10) {
+            landscapeUpTracker.onGyroSample(
+                wxRadPerSec = 0f,
+                wyRadPerSec = -pitchUpRateRad,
+                wzRadPerSec = rollRateRad,
+                dtSec = dt,
+                startRotation = Surface.ROTATION_90
+            )
+        }
+        assertEquals(PanoramaDirection.BOTTOM_TO_TOP, landscapeUpTracker.direction)
+
+        // 4. Portrait (ROTATION_0): Rightward pan (-wy) locks LEFT_TO_RIGHT
+        val rightTracker = PanoramaSweepTracker()
+        repeat(10) {
+            rightTracker.onGyroSample(
+                wxRadPerSec = 0f,
+                wyRadPerSec = -pitchUpRateRad,
+                wzRadPerSec = rollRateRad,
+                dtSec = dt,
+                startRotation = Surface.ROTATION_0
+            )
+        }
+        assertEquals(PanoramaDirection.LEFT_TO_RIGHT, rightTracker.direction)
     }
 
     @Test
-    fun `sweep tracker locks 4 ways at 6 deg captures keyframes every 11 deg up to 10 max and finishes at 120 deg`() {
+    fun `sweep tracker requires 10 deg and 1_5x dominance before locking and captures every 11 deg up to 10 frames`() {
         val tracker = PanoramaSweepTracker()
         tracker.markInitialAnchorCaptured()
         assertEquals(1, tracker.capturedKeyframesCount)
         assertEquals(PanoramaDirection.AUTO_DETECTING, tracker.direction)
 
-        // Small 4 deg pan stays AUTO_DETECTING and does not trigger 11-deg keyframe yet
-        val r1 = tracker.onAngularDelta(4.0f, 0.2f)
+        // Reaching 10.2 deg vertical with 7.5 deg horizontal (ratio 1.36 < 1.5x) must NOT falsely lock yet
+        val rAmbiguous = tracker.onAngularDelta(7.5f, 10.2f)
+        assertEquals(PanoramaDirection.AUTO_DETECTING, rAmbiguous.direction)
+        assertFalse(rAmbiguous.justLockedDirection)
+
+        // Reset and test clean horizontal lock at >= 10.0 deg and >= 1.5x vertical
+        tracker.reset()
+        tracker.markInitialAnchorCaptured()
+        val r1 = tracker.onAngularDelta(6.5f, 1.0f)
         assertEquals(PanoramaDirection.AUTO_DETECTING, r1.direction)
         assertFalse(r1.shouldCaptureKeyframe)
-        assertFalse(r1.keepLevelWarning)
 
-        // Crossing 6 deg locks LEFT_TO_RIGHT (still below 11 deg keyframe interval)
-        val r2 = tracker.onAngularDelta(2.5f, 0.3f)
+        // Crossing 10.0 deg with 1.0 deg perpendicular locks LEFT_TO_RIGHT cleanly
+        val r2 = tracker.onAngularDelta(4.0f, 0f) // total 10.5 deg vs 1.0 deg
         assertEquals(PanoramaDirection.LEFT_TO_RIGHT, r2.direction)
         assertTrue(r2.justLockedDirection)
         assertFalse(r2.shouldCaptureKeyframe)
 
         // Reaching 11.2 deg captures Keyframe #2
-        val r3 = tracker.onAngularDelta(4.7f, 0f)
+        val r3 = tracker.onAngularDelta(0.7f, 0f)
         assertTrue(r3.shouldCaptureKeyframe)
         assertEquals(2, tracker.capturedKeyframesCount)
 
-        // Pause (0 deg delta) -> no keyframe trigger
-        val pause = tracker.onAngularDelta(0f, 0f)
-        assertFalse(pause.shouldCaptureKeyframe)
-
-        // Backward sweep & partial recovery -> ignored
-        val back1 = tracker.onAngularDelta(-6.0f, 0f)
-        assertFalse(back1.shouldCaptureKeyframe)
-        val back2 = tracker.onAngularDelta(4.0f, 0f)
-        assertFalse(back2.shouldCaptureKeyframe)
+        // Pause & backward sweep ignored
+        assertFalse(tracker.onAngularDelta(0f, 0f).shouldCaptureKeyframe)
+        assertFalse(tracker.onAngularDelta(-6.0f, 0f).shouldCaptureKeyframe)
+        assertFalse(tracker.onAngularDelta(4.0f, 0f).shouldCaptureKeyframe)
 
         // Tilt > 4 deg triggers KEEP LEVEL warning
         val tilted = tracker.onAngularDelta(2.0f, 4.3f)
@@ -145,28 +168,44 @@ class PanoramaUpgradeTest {
         assertTrue("Expected auto-finish when reaching 120°", finished)
         assertEquals(PanoramaModeController.MAX_PANORAMA_FRAMES, tracker.capturedKeyframesCount)
 
-        // Verify remaining 3 directions
+        // Verify remaining 3 directions with 10 deg + 1.5x dominance
         val rtl = PanoramaSweepTracker()
-        assertEquals(PanoramaDirection.RIGHT_TO_LEFT, rtl.onAngularDelta(-6.5f, 0f).direction)
+        assertEquals(PanoramaDirection.RIGHT_TO_LEFT, rtl.onAngularDelta(-10.5f, 2.0f).direction)
 
         val btt = PanoramaSweepTracker()
-        assertEquals(PanoramaDirection.BOTTOM_TO_TOP, btt.onAngularDelta(0.5f, 6.5f).direction)
+        assertEquals(PanoramaDirection.BOTTOM_TO_TOP, btt.onAngularDelta(2.0f, 10.5f).direction)
 
         val ttb = PanoramaSweepTracker()
-        assertEquals(PanoramaDirection.TOP_TO_BOTTOM, ttb.onAngularDelta(-0.4f, -6.5f).direction)
+        assertEquals(PanoramaDirection.TOP_TO_BOTTOM, ttb.onAngularDelta(-2.0f, -10.5f).direction)
     }
 
     @Test
-    fun `opencv panorama stitcher downscales keyframes to 1600px and renders directional live preview strip`() {
-        val oversized = Bitmap.createBitmap(3200, 2400, Bitmap.Config.ARGB_8888)
-        oversized.eraseColor(Color.DKGRAY)
-        val normalized = OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
-            src = oversized,
+    fun `opencv panorama stitcher preserves 2048-3072px full resolution and configures ORIG_RESOL`() {
+        assertEquals(3072, OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX)
+        assertEquals(0.6, OpenCvPanoramaStitcher.REGISTRATION_RESOL_MP, 0.001)
+        assertEquals(-1.0, OpenCvPanoramaStitcher.COMPOSE_RESOL_ORIG, 0.001)
+
+        // 2560x1920 keyframe must NOT be downscaled
+        val fullRes = Bitmap.createBitmap(2560, 1920, Bitmap.Config.ARGB_8888)
+        fullRes.eraseColor(Color.DKGRAY)
+        val preserved = OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
+            src = fullRes,
             maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
         )
-        assertEquals(1600, normalized.width)
-        assertEquals(1200, normalized.height)
-        oversized.recycle()
+        assertEquals(2560, preserved.width)
+        assertEquals(1920, preserved.height)
+        if (preserved !== fullRes && !preserved.isRecycled) preserved.recycle()
+        fullRes.recycle()
+
+        // 3072x2304 keyframe must NOT be downscaled
+        val highRes = Bitmap.createBitmap(3072, 2304, Bitmap.Config.ARGB_8888)
+        highRes.eraseColor(Color.GRAY)
+        val preservedHigh = OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
+            src = highRes,
+            maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+        )
+        assertEquals(3072, preservedHigh.width)
+        assertEquals(2304, preservedHigh.height)
 
         val f1 = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
         val f2 = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
@@ -188,14 +227,82 @@ class PanoramaUpgradeTest {
         assertTrue("Expected vertical strip taller than wide", vStrip!!.height > vStrip.width)
         vStrip.recycle()
 
-        // Single-keyframe safety
-        val singleOutcome = OpenCvPanoramaStitcher.stitchKeyframes(listOf(normalized))
+        val singleOutcome = OpenCvPanoramaStitcher.stitchKeyframes(listOf(preservedHigh))
         assertTrue(singleOutcome is OpenCvPanoramaStitcher.StitchOutcome.Success)
 
-        normalized.recycle()
+        if (preservedHigh !== highRes && !preservedHigh.isRecycled) preservedHigh.recycle()
+        highRes.recycle()
         f1.recycle()
         f2.recycle()
         f3.recycle()
+    }
+
+    @Test
+    fun `interior rectangle crop trims all black warped border triangles so 100 percent of perimeter is valid`() {
+        val w = 240
+        val h = 120
+        val mask = ByteArray(w * h) { 255.toByte() }
+
+        // Carve curved/triangular black warped borders along all 4 sides
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val topCurve = if (x < 40) (40 - x) / 2 else if (x > w - 40) (x - (w - 40)) / 2 else 2
+                val bottomCurve = if (x < 50) (50 - x) / 3 else if (x > w - 50) (x - (w - 50)) / 3 else 3
+                val leftBow = if (y in 20 until 100) 12 else 0
+                val rightBow = if (y in 15 until 105) 10 else 0
+                if (y < topCurve || y >= h - bottomCurve || x < leftBow || x >= w - rightBow) {
+                    mask[y * w + x] = 0
+                }
+            }
+        }
+
+        val rect = OpenCvPanoramaStitcher.computeInteriorCropRect(mask, w, h, minDimensionPx = 32)
+        assertTrue("Cropped width must be substantial", rect.width >= 150)
+        assertTrue("Cropped height must be substantial", rect.height >= 70)
+
+        // Verify 100% of all four borders contain valid non-zero mask pixels
+        for (x in rect.left until rect.right) {
+            assertTrue("Top border black pixel at x=$x", mask[rect.top * w + x].toInt() != 0)
+            assertTrue("Bottom border black pixel at x=$x", mask[(rect.bottom - 1) * w + x].toInt() != 0)
+        }
+        for (y in rect.top until rect.bottom) {
+            assertTrue("Left border black pixel at y=$y", mask[y * w + rect.left].toInt() != 0)
+            assertTrue("Right border black pixel at y=$y", mask[y * w + (rect.right - 1)].toInt() != 0)
+        }
+    }
+
+    @Test
+    fun `highlight protection EV bias applies -1 step or -0_3 EV before AE lock`() {
+        // 1/3 EV step -> -1 step
+        assertEquals(
+            -1,
+            PanoramaModeController.computeHighlightProtectedEvIndex(
+                currentIndex = 0,
+                stepEv = 1f / 3f,
+                minIndex = -12,
+                maxIndex = 12
+            )
+        )
+        // 1/6 EV step -> -2 steps (~ -0.33 EV)
+        assertEquals(
+            -2,
+            PanoramaModeController.computeHighlightProtectedEvIndex(
+                currentIndex = 0,
+                stepEv = 1f / 6f,
+                minIndex = -12,
+                maxIndex = 12
+            )
+        )
+        // Clamped to minIndex
+        assertEquals(
+            -6,
+            PanoramaModeController.computeHighlightProtectedEvIndex(
+                currentIndex = -6,
+                stepEv = 0.5f,
+                minIndex = -6,
+                maxIndex = 6
+            )
+        )
     }
 
     @Test

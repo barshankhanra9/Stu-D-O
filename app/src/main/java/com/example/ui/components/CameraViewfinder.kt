@@ -142,6 +142,7 @@ private data class CameraCoreBindingConfig(
     val isPortraitMode: Boolean,
     val isNightMode: Boolean = false,
     val isProMode: Boolean = false,
+    val isPanoramaMode: Boolean = false,
     val isSportsStreamPriority: Boolean = false,
     val isDualMode: Boolean = false,
     val isSpotColorMode: Boolean = false,
@@ -534,7 +535,7 @@ fun CameraViewfinder(
                     }
                 }
                 if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                    val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 2160f else 1280f
+                    val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 3072f else 1280f
                     val longest = maxOf(tv.width, tv.height).toFloat().coerceAtLeast(1f)
                     val scale = minOf(1f, maxEdge / longest)
                     val targetW = (tv.width * scale).toInt().coerceAtLeast(16)
@@ -739,9 +740,9 @@ fun CameraViewfinder(
 
     SideEffect {
         val isSportsActive = uiState.cameraMode == CameraMode.SPORTS && !shouldPausePreview
-        val isPanoCapturing = uiState.cameraMode == CameraMode.PANORAMA && uiState.isPanoramaCapturing && !shouldPausePreview
+        val isPanoActive = uiState.cameraMode == CameraMode.PANORAMA && !shouldPausePreview
         session.isSportsModeActive.set(isSportsActive)
-        session.isPanoramaCapturingActive.set(isPanoCapturing)
+        session.isPanoramaCapturingActive.set(isPanoActive)
         session.isAnalysisPaused.set(
             shouldPausePreview ||
                 (!uiState.isHistogramEnabled &&
@@ -749,7 +750,7 @@ fun CameraViewfinder(
                     !isPortraitWanted &&
                     !isProAssistWanted &&
                     !isSportsActive &&
-                    !isPanoCapturing) ||
+                    !isPanoActive) ||
                 isVideoMode
         )
         session.isHistogramActive.set(!shouldPausePreview && uiState.isHistogramEnabled && !isVideoMode)
@@ -1720,6 +1721,7 @@ fun CameraViewfinder(
                 isPortraitMode = uiState.cameraMode == CameraMode.PORTRAIT,
                 isNightMode = uiState.cameraMode == CameraMode.NIGHT,
                 isProMode = isProMode,
+                isPanoramaMode = uiState.cameraMode == CameraMode.PANORAMA,
                 isSportsStreamPriority = isSportsStreamPriority,
                 isDualMode = isDualMode,
                 isSpotColorMode = isSpotColorMode,
@@ -2584,6 +2586,77 @@ fun CameraViewfinder(
 
                             if (hdrExtBoundCamera != null) {
                                 hdrExtBoundCamera
+                            } else if (targetBindingRequest.core.isPanoramaMode) {
+                                // Panorama Mode captures directly from full-sensor ImageAnalysis (no ImageCapture needed).
+                                // Binding Preview + ImageAnalysis with HIGHEST_AVAILABLE_STRATEGY ensures 1920px+ / full sensor stream (never 640x480).
+                                val (panoAnalysis, panoExec) = buildCombinedImageAnalysis(
+                                    mainExecutor = mainExecutor,
+                                    session = session,
+                                    aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                    targetRotation = displayRotation,
+                                    preferHighResolution = true,
+                                    customResolutionSelector = com.example.mode.PanoramaModeController.buildPanoramaResolutionSelector(),
+                                    sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
+                                    onHistogramData = { bins -> latestOnHistogramData(bins) },
+                                    onHistogramSampled = { data -> latestOnHistogramSampled(data) },
+                                    onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
+                                    onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
+                                )
+                                session.analysisExecutor = panoExec
+                                session.boundImageAnalysis = panoAnalysis
+                                try {
+                                    val panoPreview = buildPreviewUseCase()
+                                    val bound = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        selector,
+                                        panoPreview,
+                                        panoAnalysis
+                                    )
+                                    attachBoundPreview(panoPreview)
+                                    session.boundImageCapture = null
+                                    isBoundWithoutImageCapture = true
+                                    val boundAnalysisRes = panoAnalysis.resolutionInfo?.resolution
+                                    android.util.Log.i(
+                                        "CameraViewfinder",
+                                        "Panorama ImageAnalysis bound at ${boundAnalysisRes?.width}x${boundAnalysisRes?.height}"
+                                    )
+                                    bound
+                                } catch (panoErr: Throwable) {
+                                    android.util.Log.w(
+                                        "CameraViewfinder",
+                                        "Panorama 2-use-case high-res bind failed (${panoErr.message}); retrying with ImageCapture",
+                                        panoErr
+                                    )
+                                    session.clearAnalysis()
+                                    try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                    val (fallbackAnalysis, fallbackExec) = buildCombinedImageAnalysis(
+                                        mainExecutor = mainExecutor,
+                                        session = session,
+                                        aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
+                                        targetRotation = displayRotation,
+                                        preferHighResolution = true,
+                                        customResolutionSelector = com.example.mode.PanoramaModeController.buildPanoramaResolutionSelector(),
+                                        sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
+                                        onHistogramData = { bins -> latestOnHistogramData(bins) },
+                                        onHistogramSampled = { data -> latestOnHistogramSampled(data) },
+                                        onBackdropBitmap = { bmp -> blurredBackdropBitmap = bmp },
+                                        onProAssistFrame = { frame -> latestOnProAssistFrame(frame) }
+                                    )
+                                    session.analysisExecutor = fallbackExec
+                                    session.boundImageAnalysis = fallbackAnalysis
+                                    val panoPreview = buildPreviewUseCase()
+                                    val bound = cameraProvider.bindToLifecycle(
+                                        lifecycleOwner,
+                                        selector,
+                                        panoPreview,
+                                        imageCapture,
+                                        fallbackAnalysis
+                                    )
+                                    attachBoundPreview(panoPreview)
+                                    session.boundImageCapture = imageCapture
+                                    isBoundWithoutImageCapture = false
+                                    bound
+                                }
                             } else if (targetBindingRequest.isAnalysisNeeded) {
                                 val (highResAnalysis, highResExec) = buildCombinedImageAnalysis(
                                     mainExecutor = mainExecutor,
@@ -2622,6 +2695,7 @@ fun CameraViewfinder(
                                     } catch (_: Throwable) {}
 
                                     val preferSportsHighResStream = snapshotState.cameraMode == CameraMode.SPORTS ||
+                                        snapshotState.cameraMode == CameraMode.PANORAMA ||
                                         targetBindingRequest.core.isSportsStreamPriority
                                     var sportsTwoUseCaseBound: androidx.camera.core.Camera? = null
                                     if (preferSportsHighResStream) {
@@ -3923,6 +3997,7 @@ private fun buildCombinedImageAnalysis(
     aspectRatio: CaptureAspectRatio,
     targetRotation: Int = Surface.ROTATION_0,
     preferHighResolution: Boolean = true,
+    customResolutionSelector: androidx.camera.core.resolutionselector.ResolutionSelector? = null,
     sportsFrameRingBufferProvider: () -> com.example.mode.SportsFrameRingBuffer? = { null },
     onHistogramData: (List<Float>) -> Unit,
     onHistogramSampled: (com.example.model.HistogramData) -> Unit,
@@ -3935,7 +4010,7 @@ private fun buildCombinedImageAnalysis(
     } else {
         androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
     }
-    val analysisRes = if (preferHighResolution) {
+    val analysisRes = customResolutionSelector ?: if (preferHighResolution) {
         androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
             .setAllowedResolutionMode(
                 androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
