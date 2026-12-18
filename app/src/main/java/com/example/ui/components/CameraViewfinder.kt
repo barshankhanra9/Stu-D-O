@@ -1694,7 +1694,7 @@ fun CameraViewfinder(
         var isThreeStreamHighResCapable by remember { mutableStateOf<Boolean?>(null) }
         var isBoundWithoutImageCapture by remember { mutableStateOf(false) }
         val isSportsStreamPriority = (isSportsMode && isThreeStreamHighResCapable == false) ||
-            (!isSportsMode && isBoundWithoutImageCapture)
+            (!isSportsMode && uiState.cameraMode != CameraMode.PANORAMA && isBoundWithoutImageCapture)
         val effectiveHdrEnabled = uiState.cameraMode == CameraMode.PHOTO && uiState.isHdrEnabled
         val isRawOffForHdr = uiState.rawCaptureMode == com.example.model.RawCaptureMode.OFF
         val isFlashOffForZsl = if (uiState.lensFacing == CameraSelector.LENS_FACING_FRONT) {
@@ -1775,12 +1775,14 @@ fun CameraViewfinder(
                         in 225 until 315 -> Surface.ROTATION_90
                         else -> Surface.ROTATION_0
                     }
-                    latestOnTargetRotationChanged(rotation)
-                    try {
-                        session.boundImageCapture?.targetRotation = rotation
-                        session.boundVideoCapture?.targetRotation = rotation
-                        session.boundImageAnalysis?.targetRotation = rotation
-                    } catch (_: Throwable) {}
+                    if (!latestUiState.isPanoramaCapturing && !latestUiState.isPanoramaStitching) {
+                        latestOnTargetRotationChanged(rotation)
+                        try {
+                            session.boundImageCapture?.targetRotation = rotation
+                            session.boundVideoCapture?.targetRotation = rotation
+                            session.boundImageAnalysis?.targetRotation = rotation
+                        } catch (_: Throwable) {}
+                    }
                 }
             }
             session.orientationEventListener = orientationEventListener
@@ -2624,18 +2626,26 @@ fun CameraViewfinder(
                                 } catch (panoErr: Throwable) {
                                     android.util.Log.w(
                                         "CameraViewfinder",
-                                        "Panorama 2-use-case high-res bind failed (${panoErr.message}); retrying with ImageCapture",
+                                        "Panorama 2-use-case max-res bind failed (${panoErr.message}); retrying 1920px+ 2-use-case fallback",
                                         panoErr
                                     )
                                     session.clearAnalysis()
                                     try { cameraProvider.unbindAll() } catch (_: Throwable) {}
+                                    val fallbackSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                        .setResolutionStrategy(
+                                            androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                                android.util.Size(1920, 1440),
+                                                androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                            )
+                                        )
+                                        .build()
                                     val (fallbackAnalysis, fallbackExec) = buildCombinedImageAnalysis(
                                         mainExecutor = mainExecutor,
                                         session = session,
                                         aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
                                         targetRotation = displayRotation,
                                         preferHighResolution = true,
-                                        customResolutionSelector = com.example.mode.PanoramaModeController.buildPanoramaResolutionSelector(),
+                                        customResolutionSelector = fallbackSelector,
                                         sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
                                         onHistogramData = { bins -> latestOnHistogramData(bins) },
                                         onHistogramSampled = { data -> latestOnHistogramSampled(data) },
@@ -2649,12 +2659,11 @@ fun CameraViewfinder(
                                         lifecycleOwner,
                                         selector,
                                         panoPreview,
-                                        imageCapture,
                                         fallbackAnalysis
                                     )
                                     attachBoundPreview(panoPreview)
-                                    session.boundImageCapture = imageCapture
-                                    isBoundWithoutImageCapture = false
+                                    session.boundImageCapture = null
+                                    isBoundWithoutImageCapture = true
                                     bound
                                 }
                             } else if (targetBindingRequest.isAnalysisNeeded) {

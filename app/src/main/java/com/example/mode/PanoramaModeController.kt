@@ -368,7 +368,7 @@ internal class PanoramaSweepTracker(
     }
 
     companion object {
-        private const val GYRO_NOISE_FLOOR_RAD_S = 0.002f
+        private const val GYRO_NOISE_FLOOR_RAD_S = 0.006f
     }
 }
 
@@ -499,6 +499,7 @@ class PanoramaModeController(
             if (!isCapturingSweep || isFinishingSweep) return@launch
 
             lockAeAwbAndFocus(control)
+            if (!isCapturingSweep || isFinishingSweep) return@launch
 
             // Capture anchor keyframe 0 after EV settle & AE/AWB lock for consistent exposure across frames
             dispatchKeyframeCapture(
@@ -862,7 +863,7 @@ class PanoramaModeController(
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-    private fun lockAeAwbAndFocus(control: CameraControl?) {
+    private suspend fun lockAeAwbAndFocus(control: CameraControl?) {
         control ?: return
         try {
             val c2Control = Camera2CameraControl.from(control)
@@ -874,7 +875,11 @@ class PanoramaModeController(
                     CaptureRequest.CONTROL_AF_MODE_AUTO
                 )
                 .build()
-            c2Control.setCaptureRequestOptions(options)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    c2Control.setCaptureRequestOptions(options).get(120L, TimeUnit.MILLISECONDS)
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "AE/AWB/AF lock failed: ${t.message}")
         }
@@ -896,6 +901,7 @@ class PanoramaModeController(
                 )
                 .build()
             c2Control.setCaptureRequestOptions(options)
+            c2Control.clearCaptureRequestOptions()
         } catch (_: Throwable) {}
         if (originalEv != null) {
             try {
@@ -913,7 +919,7 @@ class PanoramaModeController(
         const val KEEP_LEVEL_THRESHOLD_DEGREES = 4.0f
         const val MAX_PANORAMA_FRAMES = 10
         const val HIGHLIGHT_PROTECT_EV_OFFSET = -0.3f
-        private const val EV_SETTLE_DELAY_MS = 120L
+        private const val EV_SETTLE_DELAY_MS = 180L
 
         /**
          * High-resolution `ResolutionSelector` for Panorama Mode `ImageAnalysis`:

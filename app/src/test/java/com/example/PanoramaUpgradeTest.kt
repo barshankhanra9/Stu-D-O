@@ -116,6 +116,21 @@ class PanoramaUpgradeTest {
             )
         }
         assertEquals(PanoramaDirection.LEFT_TO_RIGHT, rightTracker.direction)
+
+        // 5. Stationary gyro bias (< 0.006 rad/s) must NOT accumulate horizontal drift before vertical sweep
+        val steadyTracker = PanoramaSweepTracker()
+        repeat(60) {
+            steadyTracker.onGyroSample(
+                wxRadPerSec = 0.001f,
+                wyRadPerSec = 0.005f,
+                wzRadPerSec = 0.01f,
+                dtSec = 0.05f,
+                startRotation = Surface.ROTATION_0
+            )
+        }
+        assertEquals(PanoramaDirection.AUTO_DETECTING, steadyTracker.direction)
+        assertEquals(0f, steadyTracker.deltaHorizontalDegrees, 0.001f)
+        assertEquals(0f, steadyTracker.deltaVerticalDegrees, 0.001f)
     }
 
     @Test
@@ -269,6 +284,19 @@ class PanoramaUpgradeTest {
             assertTrue("Left border black pixel at y=$y", mask[y * w + rect.left].toInt() != 0)
             assertTrue("Right border black pixel at y=$y", mask[y * w + (rect.right - 1)].toInt() != 0)
         }
+
+        // Independent axis trimming: height already equals minDimensionPx (32) while left/right still have black borders
+        val slimW = 100
+        val slimH = 32
+        val slimMask = ByteArray(slimW * slimH) { 255.toByte() }
+        for (y in 0 until slimH) {
+            for (x in 0 until 8) slimMask[y * slimW + x] = 0
+            for (x in (slimW - 6) until slimW) slimMask[y * slimW + x] = 0
+        }
+        val slimRect = OpenCvPanoramaStitcher.computeInteriorCropRect(slimMask, slimW, slimH, minDimensionPx = 32)
+        assertEquals(8, slimRect.left)
+        assertEquals(slimW - 6, slimRect.right)
+        assertEquals(32, slimRect.height)
     }
 
     @Test

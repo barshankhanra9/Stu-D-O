@@ -485,6 +485,14 @@ object OpenCvPanoramaStitcher {
                         Core.BORDER_CONSTANT,
                         Scalar.all(0.0)
                     )
+                    // Erode 1px from the warped validity mask so INTER_LINEAR black-border blending
+                    // along curved frame edges cannot leak dark anti-aliased fringe pixels into panoResult.
+                    val erodeKernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+                    try {
+                        Imgproc.erode(warpedMask, warpedMask, erodeKernel)
+                    } finally {
+                        runCatching { erodeKernel.release() }
+                    }
 
                     Imgproc.distanceTransform(warpedMask, distWeight, Imgproc.DIST_L2, 3)
                     Core.multiply(distWeight, distWeight, distWeight)
@@ -603,11 +611,11 @@ object OpenCvPanoramaStitcher {
             )
 
             val largestContour = contours.maxByOrNull { Imgproc.contourArea(it) }
-                ?: return panoResult.clone()
+                ?: return Mat()
 
             val bounding = Imgproc.boundingRect(largestContour)
             if (bounding.width < MIN_CROP_DIMENSION_PX || bounding.height < MIN_CROP_DIMENSION_PX) {
-                return panoResult.clone()
+                return Mat()
             }
 
             Imgproc.drawContours(filledMask, listOf(largestContour), -1, Scalar(255.0), Core.FILLED)
@@ -671,7 +679,7 @@ object OpenCvPanoramaStitcher {
         var bottom = height
         val minKeep = minDimensionPx.coerceIn(1, min(width, height))
 
-        while ((right - left) > minKeep && (bottom - top) > minKeep) {
+        while ((right - left) > 1 && (bottom - top) > 1) {
             var topInvalid = 0
             val topRowOffset = top * width
             for (x in left until right) {
@@ -701,12 +709,17 @@ object OpenCvPanoramaStitcher {
 
             val curW = (right - left).toFloat()
             val curH = (bottom - top).toFloat()
-            val topRatio = topInvalid / curW
-            val bottomRatio = bottomInvalid / curW
-            val leftRatio = leftInvalid / curH
-            val rightRatio = rightInvalid / curH
+            val canTrimVert = (bottom - top) > minKeep
+            val canTrimHoriz = (right - left) > minKeep
+
+            val topRatio = if (canTrimVert && topInvalid > 0) topInvalid / curW else -1f
+            val bottomRatio = if (canTrimVert && bottomInvalid > 0) bottomInvalid / curW else -1f
+            val leftRatio = if (canTrimHoriz && leftInvalid > 0) leftInvalid / curH else -1f
+            val rightRatio = if (canTrimHoriz && rightInvalid > 0) rightInvalid / curH else -1f
 
             val maxRatio = maxOf(topRatio, bottomRatio, leftRatio, rightRatio)
+            if (maxRatio < 0f) break
+
             when {
                 topRatio == maxRatio && topInvalid > 0 -> top++
                 bottomRatio == maxRatio && bottomInvalid > 0 -> bottom--
@@ -741,7 +754,7 @@ object OpenCvPanoramaStitcher {
         val cx = width * 0.5f
         val cy = height * 0.5f
         val invF = 1.0f / focalPx.coerceAtLeast(1f)
-        val margin = 2f
+        val margin = 3f
 
         var idx = 0
         for (v in 0 until height) {
@@ -825,6 +838,7 @@ object OpenCvPanoramaStitcher {
                         3.5
                     )
                     if (affine != null && !affine.empty() && affine.rows() >= 2 && affine.cols() >= 3) {
+                        val inlierCount = if (!inliers.empty()) Core.countNonZero(inliers) else 0
                         val data = DoubleArray(6)
                         affine.get(0, 0, data)
                         val a = data[0]
@@ -836,7 +850,19 @@ object OpenCvPanoramaStitcher {
                         val scale = hypot(a, c)
                         val rotDeg = Math.toDegrees(abs(atan2(c, a)))
                         val maxShift = max(frameW, frameH) * 0.80
-                        if (scale in 0.90..1.10 && rotDeg <= 18.0 && hypot(tx, ty) <= maxShift) {
+                        val directionConsistent = when (directionHint) {
+                            PanoramaDirection.LEFT_TO_RIGHT -> tx >= -frameW * 0.08
+                            PanoramaDirection.RIGHT_TO_LEFT -> tx <= frameW * 0.08
+                            PanoramaDirection.BOTTOM_TO_TOP -> ty <= frameH * 0.08
+                            PanoramaDirection.TOP_TO_BOTTOM -> ty >= -frameH * 0.08
+                            PanoramaDirection.AUTO_DETECTING -> true
+                        }
+                        if (inlierCount >= 6 &&
+                            scale in 0.90..1.10 &&
+                            rotDeg <= 18.0 &&
+                            hypot(tx, ty) <= maxShift &&
+                            directionConsistent
+                        ) {
                             val invS = 1.0 / scale.coerceAtLeast(1e-4)
                             return doubleArrayOf(a * invS, b * invS, tx, c * invS, d * invS, ty)
                         }
@@ -854,15 +880,24 @@ object OpenCvPanoramaStitcher {
             runCatching { affine?.release() }
         }
 
-        // Fallback 1: OpenCV FFT phase correlation
+        // Fallback 1: OpenCV FFT phase correlation with Hann window
         val prev32 = Mat()
         val curr32 = Mat()
+        val hann = Mat()
         try {
             prevGray.convertTo(prev32, CvType.CV_32FC1)
             currGray.convertTo(curr32, CvType.CV_32FC1)
+            Imgproc.createHanningWindow(hann, prev32.size(), CvType.CV_32FC1)
             val response = DoubleArray(1)
-            val shift = Imgproc.phaseCorrelate(curr32, prev32, Mat(), response)
-            if (response[0] > 0.08 && shift.x.isFinite() && shift.y.isFinite()) {
+            val shift = Imgproc.phaseCorrelate(curr32, prev32, hann, response)
+            val directionConsistent = when (directionHint) {
+                PanoramaDirection.LEFT_TO_RIGHT -> shift.x >= -frameW * 0.08
+                PanoramaDirection.RIGHT_TO_LEFT -> shift.x <= frameW * 0.08
+                PanoramaDirection.BOTTOM_TO_TOP -> shift.y <= frameH * 0.08
+                PanoramaDirection.TOP_TO_BOTTOM -> shift.y >= -frameH * 0.08
+                PanoramaDirection.AUTO_DETECTING -> true
+            }
+            if (response[0] > 0.08 && shift.x.isFinite() && shift.y.isFinite() && directionConsistent) {
                 val dx = shift.x.coerceIn(-frameW * 0.7, frameW * 0.7)
                 val dy = shift.y.coerceIn(-frameH * 0.7, frameH * 0.7)
                 return doubleArrayOf(1.0, 0.0, dx, 0.0, 1.0, dy)
@@ -871,6 +906,7 @@ object OpenCvPanoramaStitcher {
         } finally {
             runCatching { prev32.release() }
             runCatching { curr32.release() }
+            runCatching { hann.release() }
         }
 
         // Fallback 2: Nominal angular displacement (11 deg step)
