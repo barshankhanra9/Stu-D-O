@@ -87,9 +87,14 @@ object OpenCvPanoramaStitcher {
     const val MAX_KEYFRAME_DIMENSION_PX = 3072
     const val REGISTRATION_RESOL_MP = 0.6
     const val COMPOSE_RESOL_ORIG = -1.0 // Full native resolution compositing (Stitcher.ORIG_RESOL)
-    private const val MAX_OUTPUT_CANVAS_PIXELS = 32_000_000.0
+    private const val MAX_OUTPUT_CANVAS_PIXELS = 48_000_000.0
     private const val VALID_PIXEL_LUMA_THRESHOLD = 2.0
     private const val MIN_CROP_DIMENSION_PX = 32
+
+    data class StitcherConfig(
+        val registrationResol: Double = REGISTRATION_RESOL_MP,
+        val composeResol: Double = COMPOSE_RESOL_ORIG
+    )
 
     data class PixelRect(
         val left: Int,
@@ -107,8 +112,81 @@ object OpenCvPanoramaStitcher {
     }
 
     /**
+     * Rotates an OpenCV [Mat] upright according to [rotationDegrees] (`0`, `90`, `180`, `270`)
+     * and optionally mirrors horizontally BEFORE passing the Mat into OpenCV stitching.
+     * Always returns a newly allocated [Mat].
+     */
+    fun rotateMatUpright(
+        srcMat: Mat,
+        rotationDegrees: Int,
+        mirrorHorizontal: Boolean = false
+    ): Mat {
+        val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+        val rotated = Mat()
+        when (normalizedRot) {
+            90 -> Core.rotate(srcMat, rotated, Core.ROTATE_90_CLOCKWISE)
+            180 -> Core.rotate(srcMat, rotated, Core.ROTATE_180)
+            270 -> Core.rotate(srcMat, rotated, Core.ROTATE_90_COUNTERCLOCKWISE)
+            else -> srcMat.copyTo(rotated)
+        }
+        if (!mirrorHorizontal) {
+            return rotated
+        }
+        val flipped = Mat()
+        Core.flip(rotated, flipped, 1)
+        runCatching { rotated.release() }
+        return flipped
+    }
+
+    /**
+     * Converts a detached NV21/YUV_420_888 [YuvFrameSnapshot] into an upright RGBA OpenCV [Mat]
+     * using `Core.rotate` with `rotationDegrees` BEFORE any registration or stitching happens.
+     */
+    fun decodeSnapshotToUprightMat(snapshot: YuvFrameSnapshot): Mat? {
+        val rawW = snapshot.width
+        val rawH = snapshot.height
+        if (rawW <= 1 || rawH <= 1 || (rawW and 1) != 0 || (rawH and 1) != 0) return null
+        if (snapshot.ySize < rawW * rawH || !OpenCvRuntime.ensureInitialized()) return null
+
+        val ySize = rawW * rawH
+        val uvBytes = (rawW * rawH) / 2
+        val nv21 = ByteArray(ySize + uvBytes)
+        System.arraycopy(snapshot.yPlane, 0, nv21, 0, ySize)
+        if (snapshot.hasPackedNv21Uv && snapshot.packedNv21Uv.size >= uvBytes) {
+            System.arraycopy(snapshot.packedNv21Uv, 0, nv21, ySize, uvBytes)
+        } else if (snapshot.uvSize >= uvBytes / 2 && snapshot.vPlane.size >= uvBytes / 2 && snapshot.uPlane.size >= uvBytes / 2) {
+            var outIdx = ySize
+            val pairCount = uvBytes / 2
+            for (i in 0 until pairCount) {
+                nv21[outIdx++] = snapshot.vPlane[i]
+                nv21[outIdx++] = snapshot.uPlane[i]
+            }
+        } else {
+            return null
+        }
+
+        val yuvMat = Mat(rawH + rawH / 2, rawW, CvType.CV_8UC1)
+        val rawRgba = Mat()
+        return try {
+            yuvMat.put(0, 0, nv21)
+            Imgproc.cvtColor(yuvMat, rawRgba, Imgproc.COLOR_YUV2RGBA_NV21)
+            rotateMatUpright(
+                srcMat = rawRgba,
+                rotationDegrees = snapshot.rotationDegrees,
+                mirrorHorizontal = snapshot.isFrontCamera
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Native NV21->upright Mat conversion fallback: ${t.message}")
+            null
+        } finally {
+            runCatching { yuvMat.release() }
+            runCatching { rawRgba.release() }
+        }
+    }
+
+    /**
      * Converts a detached [YuvFrameSnapshot] into an upright ARGB_8888 Bitmap preserving full
-     * native captured resolution (up to [maxDimensionPx] = 3072px).
+     * native captured resolution (rotating via [rotateMatUpright] first when OpenCV native is active).
      */
     fun decodeSnapshotToUprightKeyframe(
         snapshot: YuvFrameSnapshot,
@@ -118,11 +196,38 @@ object OpenCvPanoramaStitcher {
         val rawH = snapshot.height
         if (rawW <= 1 || rawH <= 1 || snapshot.ySize < rawW * rawH) return null
 
+        val uprightMat = decodeSnapshotToUprightMat(snapshot)
+        if (uprightMat != null) {
+            var scaledMat: Mat? = null
+            return try {
+                val upW = uprightMat.cols()
+                val upH = uprightMat.rows()
+                val longest = max(upW, upH).toFloat().coerceAtLeast(1f)
+                val matForBitmap = if (maxDimensionPx < Int.MAX_VALUE && longest > maxDimensionPx) {
+                    val scale = maxDimensionPx.toFloat() / longest
+                    val dstW = (upW * scale).roundToInt().coerceAtLeast(16)
+                    val dstH = (upH * scale).roundToInt().coerceAtLeast(16)
+                    Mat().also { dst ->
+                        scaledMat = dst
+                        Imgproc.resize(uprightMat, dst, Size(dstW.toDouble(), dstH.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                    }
+                } else {
+                    uprightMat
+                }
+                Bitmap.createBitmap(matForBitmap.cols(), matForBitmap.rows(), Bitmap.Config.ARGB_8888).also { bmp ->
+                    Utils.matToBitmap(matForBitmap, bmp)
+                }
+            } finally {
+                runCatching { scaledMat?.release() }
+                runCatching { uprightMat.release() }
+            }
+        }
+
         val rot = ((snapshot.rotationDegrees % 360) + 360) % 360
         val upW = if (rot == 90 || rot == 270) rawH else rawW
         val upH = if (rot == 90 || rot == 270) rawW else rawH
         val longest = max(upW, upH).toFloat().coerceAtLeast(1f)
-        val scale = min(1f, maxDimensionPx.toFloat() / longest)
+        val scale = if (maxDimensionPx == Int.MAX_VALUE) 1f else min(1f, maxDimensionPx.toFloat() / longest)
         val dstW = if (scale >= 0.999f) upW else (upW * scale).roundToInt().coerceAtLeast(16)
         val dstH = if (scale >= 0.999f) upH else (upH * scale).roundToInt().coerceAtLeast(16)
 
@@ -137,15 +242,15 @@ object OpenCvPanoramaStitcher {
     }
 
     /**
-     * Normalizes a fallback [Bitmap] to ARGB_8888 without pre-downscaling keyframes below
-     * [maxDimensionPx] (`3072px`).
+     * Normalizes a fallback [Bitmap] to ARGB_8888 without pre-downscaling keyframes unless an explicit
+     * [maxDimensionPx] cap is exceeded (`Int.MAX_VALUE` preserves 100% original resolution).
      */
     fun normalizeKeyframeBitmap(
         src: Bitmap,
         maxDimensionPx: Int = MAX_KEYFRAME_DIMENSION_PX
     ): Bitmap {
         val longest = max(src.width, src.height).toFloat().coerceAtLeast(1f)
-        val scale = min(1f, maxDimensionPx.toFloat() / longest)
+        val scale = if (maxDimensionPx == Int.MAX_VALUE) 1f else min(1f, maxDimensionPx.toFloat() / longest)
         val needsResize = scale < 0.999f
         return if (!needsResize && src.config == Bitmap.Config.ARGB_8888) {
             src
@@ -224,7 +329,8 @@ object OpenCvPanoramaStitcher {
      */
     fun stitchKeyframes(
         keyframes: List<Bitmap>,
-        directionHint: PanoramaDirection = PanoramaDirection.AUTO_DETECTING
+        directionHint: PanoramaDirection = PanoramaDirection.AUTO_DETECTING,
+        config: StitcherConfig = StitcherConfig()
     ): StitchOutcome {
         val validInputs = keyframes.filter { !it.isRecycled && it.width > 16 && it.height > 16 }
         if (validInputs.isEmpty()) {
@@ -251,10 +357,12 @@ object OpenCvPanoramaStitcher {
             val frameH = validInputs.first().height
             val focalPx = max(frameW, frameH) * 0.88f
             val useVerticalCylinder = directionHint.isVertical
+            val registrationResolMp = config.registrationResol.coerceAtLeast(0.1)
+            val composeResolMp = config.composeResol
 
-            // 1. Compute 0.6 MP registration dimensions for fast feature matching
+            // 1. Compute registration dimensions (0.6 MP) for fast feature matching
             val framePixels = frameW.toDouble() * frameH.toDouble()
-            val regTargetPixels = REGISTRATION_RESOL_MP * 1_000_000.0
+            val regTargetPixels = registrationResolMp * 1_000_000.0
             val regScale = if (framePixels > regTargetPixels) {
                 sqrt(regTargetPixels / framePixels)
             } else {
@@ -266,8 +374,8 @@ object OpenCvPanoramaStitcher {
 
             Log.i(
                 TAG,
-                "Stitching ${validInputs.size} keyframes at full res (${frameW}x${frameH}); " +
-                    "registration=${regW}x${regH} (${REGISTRATION_RESOL_MP}MP), compose=ORIG_RESOL ($COMPOSE_RESOL_ORIG)"
+                "Stitching ${validInputs.size} upright keyframes at full res (${frameW}x${frameH}); " +
+                    "registration=${regW}x${regH} (${registrationResolMp}MP), compose=${if (composeResolMp < 0.0) "ORIG_RESOL ($composeResolMp)" else "${composeResolMp}MP"}"
             )
 
             val (regMapX, regMapY, regMask) = buildCylindricalRemapTables(
@@ -374,14 +482,14 @@ object OpenCvPanoramaStitcher {
             val rawCanvasW = (maxX - minX).roundToInt().coerceAtLeast(frameW)
             val rawCanvasH = (maxY - minY).roundToInt().coerceAtLeast(frameH)
             val rawPixels = rawCanvasW.toDouble() * rawCanvasH.toDouble()
-            val canvasScale = if (COMPOSE_RESOL_ORIG < 0.0) {
+            val canvasScale = if (composeResolMp < 0.0) {
                 if (rawPixels > MAX_OUTPUT_CANVAS_PIXELS) {
                     sqrt(MAX_OUTPUT_CANVAS_PIXELS / rawPixels)
                 } else {
                     1.0
                 }
             } else {
-                min(1.0, sqrt((COMPOSE_RESOL_ORIG * 1_000_000.0) / rawPixels.coerceAtLeast(1.0)))
+                min(1.0, sqrt((composeResolMp * 1_000_000.0) / rawPixels.coerceAtLeast(1.0)))
             }
 
             val outW = (rawCanvasW * canvasScale).roundToInt().coerceAtLeast(32)

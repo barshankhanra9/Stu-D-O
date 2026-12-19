@@ -107,40 +107,11 @@ class CaptureSaveForegroundService : Service() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "STU•D•O Photo & Video Saving",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Keeps background photo processing and gallery writes safe when minimizing the camera."
-                    setShowBadge(false)
-                    enableVibration(false)
-                    setSound(null, null)
-                }
-                nm.createNotificationChannel(channel)
-            }
-        }
+        ensureNotificationChannel(this)
     }
 
     private fun buildNotification(pendingCount: Int): Notification {
-        val text = if (pendingCount > 1) {
-            "Saving $pendingCount captures to gallery…"
-        } else {
-            "Saving capture to gallery…"
-        }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_studo_monoline_mark)
-            .setContentTitle("STU•D•O Camera")
-            .setContentText(text)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+        return buildCaptureSaveNotification(this, pendingCount)
     }
 
     companion object {
@@ -148,6 +119,44 @@ class CaptureSaveForegroundService : Service() {
         const val NOTIFICATION_ID = 4107
         const val ACTION_START = "com.example.action.START_CAPTURE_SAVE_SERVICE"
         const val ACTION_STOP = "com.example.action.STOP_CAPTURE_SAVE_SERVICE"
+
+        fun ensureNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "STU•D•O Photo & Video Saving",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Keeps background photo processing and gallery writes safe when minimizing the camera."
+                        setShowBadge(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        fun buildCaptureSaveNotification(context: Context, pendingCount: Int): Notification {
+            ensureNotificationChannel(context)
+            val text = if (pendingCount > 1) {
+                "Saving $pendingCount captures to gallery…"
+            } else {
+                "Saving capture to gallery…"
+            }
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_studo_monoline_mark)
+                .setContentTitle("STU•D•O Camera")
+                .setContentText(text)
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .build()
+        }
 
         fun startIfSavesPending(context: Context): Boolean {
             if (!AppCaptureSaveCoordinator.hasPendingSaves()) return false

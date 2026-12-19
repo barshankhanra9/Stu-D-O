@@ -60,6 +60,15 @@ class TimelapseModeController(
         cancelWithoutSaving()
     }
 
+    fun hasActiveRecording(): Boolean =
+        host.currentUiState.isTimelapseRecording || encoderSession != null
+
+    fun gracefulStopAndSave(): Boolean {
+        if (!hasActiveRecording() || host.currentUiState.isTimelapseEncoding) return false
+        stopAndFinalizeTimelapse()
+        return true
+    }
+
     private fun startTimelapse(mediaCaptureManager: MediaCaptureManager) {
         if (!mediaCaptureManager.hasSufficientStorage()) {
             host.showUserMessage("Insufficient storage space for timelapse")

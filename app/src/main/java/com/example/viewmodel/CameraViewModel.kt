@@ -134,6 +134,8 @@ class CameraViewModel(
     private var activeImageCapture: ImageCapture? = null
     private var activeVideoCapture: VideoCapture<*>? = null
     private var activeRecording: Recording? = null
+    @Volatile
+    private var pendingVideoFinalizeToken: com.example.data.AppCaptureSaveCoordinator.SaveToken? = null
     private var isRecordingStarted: Boolean = false
     private var currentTargetRotation: Int = android.view.Surface.ROTATION_0
     @Volatile
@@ -3344,6 +3346,8 @@ class CameraViewModel(
                         is VideoRecordEvent.Finalize -> {
                             isRecordingStarted = false
                             recordingTimerJob?.cancel()
+                            val finalizeToken = pendingVideoFinalizeToken
+                            pendingVideoFinalizeToken = null
                             _uiState.update {
                                 it.copy(
                                     isRecordingVideo = false,
@@ -3359,7 +3363,20 @@ class CameraViewModel(
                                     "Video saved to gallery"
                                 }
                                 val displayName = "${filenamePrefix}${System.currentTimeMillis()}.mp4"
-                                com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("video_finalize") {
+                                com.example.data.SaveMediaWorker.enqueueVideoFinalize(
+                                    context = appContext,
+                                    videoUri = uri,
+                                    displayName = displayName,
+                                    message = savedMsg,
+                                    hasError = false,
+                                    errorCode = event.error
+                                )
+                                com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave(
+                                    label = "video_finalize",
+                                    onFinished = {
+                                        com.example.data.AppCaptureSaveCoordinator.completeExternalSave(finalizeToken)
+                                    }
+                                ) {
                                     // 1. Immediately decode and pre-warm thumbnail cache from the saved video URI
                                     try {
                                         VideoThumbnailUtil.loadThumbnail(appContext, uri)
@@ -3417,6 +3434,7 @@ class CameraViewModel(
                                     }
                                 }
                             } else {
+                                com.example.data.AppCaptureSaveCoordinator.completeExternalSave(finalizeToken)
                                 val errorDetail = when (event.error) {
                                     VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> "Storage limit reached"
                                     VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "Insufficient device storage"
@@ -3492,17 +3510,61 @@ class CameraViewModel(
     }
 
     fun stopVideoRecording() {
+        stopVideoRecordingInternal(triggerHaptics = true)
+    }
+
+    /**
+     * Gracefully stops and finalizes any active Video, Slow-Mo, Timelapse, Dual Video, or Spot Color
+     * Video recording when interrupted by `ON_STOP`, `ACTION_SCREEN_OFF`, `ACTION_SHUTDOWN`,
+     * or `ACTION_BATTERY_LOW`. Returns `true` if a recording was actively stopped.
+     */
+    fun stopActiveRecordingForInterruption(reason: String): Boolean {
+        val state = _uiState.value
+        val hasCameraXRecording = activeRecording != null || state.isRecordingVideo
+        val isTimelapseActive = modeRegistry.timelapseController.hasActiveRecording()
+        val isDualVideoActive = modeRegistry.dualVideoController.hasActiveRecording()
+        val isSpotVideoActive = modeRegistry.spotColorVideoController.hasActiveRecording()
+
+        if (!hasCameraXRecording && !isTimelapseActive && !isDualVideoActive && !isSpotVideoActive) {
+            return false
+        }
+
+        android.util.Log.i("CameraViewModel", "Gracefully stopping active recording due to: $reason")
+        if (isTimelapseActive) {
+            modeRegistry.timelapseController.gracefulStopAndSave()
+        }
+        if (isDualVideoActive) {
+            modeRegistry.dualVideoController.gracefulStopAndSave(mediaCaptureManager)
+        }
+        if (isSpotVideoActive) {
+            modeRegistry.spotColorVideoController.gracefulStopAndSave(mediaCaptureManager)
+        }
+        if (activeRecording != null) {
+            stopVideoRecordingInternal(triggerHaptics = false)
+        } else if (state.isRecordingVideo && !isDualVideoActive && !isSpotVideoActive) {
+            stopVideoRecordingInternal(triggerHaptics = false)
+        }
+        return true
+    }
+
+    private fun stopVideoRecordingInternal(triggerHaptics: Boolean) {
         val recording = activeRecording
         recordingTimerJob?.cancel()
-        triggerHapticFeedback()
+        if (triggerHaptics) {
+            triggerHapticFeedback()
+        }
         if (recording != null) {
+            // Hold a SaveToken synchronously across recording.stop() -> VideoRecordEvent.Finalize
+            // so minimizing immediately keeps CaptureSaveForegroundService alive until moov finishes.
+            if (pendingVideoFinalizeToken == null) {
+                pendingVideoFinalizeToken = com.example.data.AppCaptureSaveCoordinator.beginExternalSave()
+            }
             try {
-                if (isRecordingStarted) {
-                    recording.stop()
-                } else {
-                    recording.close()
-                }
+                recording.stop()
             } catch (_: Throwable) {
+                val tokenToRelease = pendingVideoFinalizeToken
+                pendingVideoFinalizeToken = null
+                com.example.data.AppCaptureSaveCoordinator.completeExternalSave(tokenToRelease)
                 try { recording.close() } catch (_: Throwable) {}
             }
         }
@@ -6021,6 +6083,9 @@ class CameraViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        // Gracefully stop & finalize any active recording BEFORE releasing mode controllers
+        // so MP4 moov headers are flushed cleanly instead of leaving corrupted 0 KB files.
+        stopActiveRecordingForInterruption("viewmodel_cleared")
         frameSnapshotProvider = null
         quickThumbnailProvider = null
         sportsFrameRingBuffer.clear()
@@ -6044,19 +6109,6 @@ class CameraViewModel(
         deleteExternalEditorTempFile(_uiState.value.externalEditorTempFilePath)
         // Deliberately do NOT cancel nightCaptureJob or active MediaStore writes:
         // AppCaptureSaveCoordinator keeps in-flight photo/video/night/portrait saves running un-cancellably.
-        if (_uiState.value.isRecordingVideo || activeRecording != null) {
-            try {
-                if (isRecordingStarted) {
-                    activeRecording?.stop()
-                } else {
-                    activeRecording?.close()
-                }
-            } catch (_: Throwable) {
-                try { activeRecording?.close() } catch (_: Throwable) {}
-            }
-            activeRecording = null
-            isRecordingStarted = false
-        }
         try { mediaSound?.release() } catch (_: Throwable) {}
         mediaSound = null
         cleanupEditorWatermarkTempFiles()

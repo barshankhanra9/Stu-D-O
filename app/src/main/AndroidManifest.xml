@@ -66,6 +66,10 @@
             android:exported="false"
             android:foregroundServiceType="shortService"
             android:stopWithTask="false" />
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="shortService"
+            tools:node="merge" />
     </application>
 
 </manifest>

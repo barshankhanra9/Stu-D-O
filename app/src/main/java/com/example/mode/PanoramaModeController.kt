@@ -14,6 +14,7 @@ import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraInfo
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import com.example.R
@@ -406,6 +407,7 @@ class PanoramaModeController(
     override fun bindUseCases(context: CameraBindContext) {
         host.clearProSettingsFromCamera()
         OpenCvRuntime.ensureInitialized()
+        lockContinuousAutofocus(context.cameraControl)
     }
 
     override fun onShutterClick(context: CameraCaptureContext) {
@@ -487,6 +489,9 @@ class PanoramaModeController(
                 panoramaStatusText = host.appContext.getString(R.string.panorama_auto_hint)
             )
         }
+
+        // Lock continuous autofocus (CONTROL_AF_MODE_CONTINUOUS_PICTURE) right before starting panorama capture
+        lockContinuousAutofocus(host.getActiveCameraControl())
 
         // Apply slight highlight-protection bias (-1 EV step / -0.3 EV) BEFORE locking AE/AWB
         // so bright skies do not blow out during vertical or wide panoramas.
@@ -622,13 +627,13 @@ class PanoramaModeController(
                 val decoded = if (yuvSnapshot != null) {
                     OpenCvPanoramaStitcher.decodeSnapshotToUprightKeyframe(
                         snapshot = yuvSnapshot,
-                        maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                        maxDimensionPx = Int.MAX_VALUE
                     )
                 } else {
                     fallbackBitmap?.let { src ->
                         OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
                             src = src,
-                            maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                            maxDimensionPx = Int.MAX_VALUE
                         ).also { normalized ->
                             if (normalized !== src && !src.isRecycled) src.recycle()
                         }
@@ -733,13 +738,13 @@ class PanoramaModeController(
                         val closingFrame = if (endYuvSnapshot != null) {
                             OpenCvPanoramaStitcher.decodeSnapshotToUprightKeyframe(
                                 snapshot = endYuvSnapshot,
-                                maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                                maxDimensionPx = Int.MAX_VALUE
                             )
                         } else {
                             endFallbackBitmap?.let { src ->
                                 OpenCvPanoramaStitcher.normalizeKeyframeBitmap(
                                     src = src,
-                                    maxDimensionPx = OpenCvPanoramaStitcher.MAX_KEYFRAME_DIMENSION_PX
+                                    maxDimensionPx = Int.MAX_VALUE
                                 ).also { norm ->
                                     if (norm !== src && !src.isRecycled) src.recycle()
                                 }
@@ -756,7 +761,14 @@ class PanoramaModeController(
 
                 val outcome = try {
                     withContext(Dispatchers.Default) {
-                        OpenCvPanoramaStitcher.stitchKeyframes(framesToStitch, sweepTracker.direction)
+                        OpenCvPanoramaStitcher.stitchKeyframes(
+                            keyframes = framesToStitch,
+                            directionHint = sweepTracker.direction,
+                            config = OpenCvPanoramaStitcher.StitcherConfig(
+                                registrationResol = OpenCvPanoramaStitcher.REGISTRATION_RESOL_MP,
+                                composeResol = OpenCvPanoramaStitcher.COMPOSE_RESOL_ORIG
+                            )
+                        )
                     }
                 } finally {
                     framesToStitch.forEach { bmp ->
@@ -775,7 +787,7 @@ class PanoramaModeController(
                                 manager.saveBitmapToGallery(
                                     bitmap = stitchedBitmap,
                                     filenamePrefix = "StuDO_PANO_",
-                                    quality = 97
+                                    quality = OUTPUT_JPEG_QUALITY
                                 )
                             }?.also { committedUri ->
                                 com.example.data.AppCaptureSaveCoordinator.notifyMediaCommitted(
@@ -879,18 +891,22 @@ class PanoramaModeController(
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun lockContinuousAutofocus(control: CameraControl?) {
+        control ?: return
+        try {
+            val c2Control = Camera2CameraControl.from(control)
+            c2Control.setCaptureRequestOptions(buildPanoramaCaptureRequestOptions(lockAeAwb = false))
+        } catch (t: Throwable) {
+            Log.w(TAG, "Continuous AF setup skipped: ${t.message}")
+        }
+    }
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private suspend fun lockAeAwbAndFocus(control: CameraControl?) {
         control ?: return
         try {
             val c2Control = Camera2CameraControl.from(control)
-            val options = CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
-                .setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_AUTO
-                )
-                .build()
+            val options = buildPanoramaCaptureRequestOptions(lockAeAwb = true)
             withContext(Dispatchers.IO) {
                 runCatching {
                     c2Control.setCaptureRequestOptions(options).get(120L, TimeUnit.MILLISECONDS)
@@ -908,14 +924,7 @@ class PanoramaModeController(
         control ?: return
         try {
             val c2Control = Camera2CameraControl.from(control)
-            val options = CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, false)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, false)
-                .setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
-                .build()
+            val options = buildPanoramaCaptureRequestOptions(lockAeAwb = false)
             c2Control.setCaptureRequestOptions(options)
             c2Control.clearCaptureRequestOptions()
         } catch (_: Throwable) {}
@@ -935,17 +944,53 @@ class PanoramaModeController(
         const val KEEP_LEVEL_THRESHOLD_DEGREES = 4.0f
         const val MAX_PANORAMA_FRAMES = 10
         const val HIGHLIGHT_PROTECT_EV_OFFSET = -0.3f
+        const val OUTPUT_JPEG_QUALITY = 95
+        const val TARGET_ANALYSIS_WIDTH = 2560
+        const val TARGET_ANALYSIS_HEIGHT = 1920
         private const val EV_SETTLE_DELAY_MS = 180L
 
         /**
          * High-resolution `ResolutionSelector` for Panorama Mode `ImageAnalysis`:
-         * selects the highest available sensor resolution (`1920px+`, typically `2048px–3072px+`,
-         * never `640×480`).
+         * targets `2560×1920` with `FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER` so CameraX
+         * never silently falls back to `720p`/`480p` when bound alongside `Preview`.
          */
         fun buildPanoramaResolutionSelector(): ResolutionSelector {
             return ResolutionSelector.Builder()
                 .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
-                .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        android.util.Size(TARGET_ANALYSIS_WIDTH, TARGET_ANALYSIS_HEIGHT),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+        }
+
+        /**
+         * Dedicated `ImageAnalysis.Builder` for Panorama Mode configured with full-resolution
+         * YUV_420_888 frames, latest backpressure strategy, and high-res [ResolutionSelector].
+         */
+        fun buildPanoramaImageAnalysisBuilder(targetRotation: Int = Surface.ROTATION_0): ImageAnalysis.Builder {
+            return ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .setTargetRotation(targetRotation)
+                .setResolutionSelector(buildPanoramaResolutionSelector())
+        }
+
+        /**
+         * Camera2 CaptureRequest options for Panorama capture: always keeps continuous picture
+         * autofocus (`CONTROL_AF_MODE_CONTINUOUS_PICTURE`) active while optionally locking AE/AWB.
+         */
+        @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+        fun buildPanoramaCaptureRequestOptions(lockAeAwb: Boolean = true): CaptureRequestOptions {
+            return CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, lockAeAwb)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, lockAeAwb)
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
                 .build()
         }
 

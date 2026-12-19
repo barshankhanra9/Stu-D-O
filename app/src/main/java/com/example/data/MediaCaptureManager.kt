@@ -220,10 +220,23 @@ class MediaCaptureManager(context: Context) {
                         // Release shutter/spinner immediately once frame acquisition completes, before disk I/O
                         mainHandler.post { onShutterReady() }
 
-                        val task = PendingImageSaveTask(
-                            owner = this@MediaCaptureManager,
+                        val captureId = java.util.UUID.randomUUID().toString()
+                        val liveContext = PendingSaveCallbackRegistry.LiveCaptureContext(
                             saveToken = saveToken,
+                            privateOriginalStorage = privateOriginalStorage,
+                            portraitDepthFrameProvider = portraitDepthFrameProvider,
+                            portraitSidecarStorage = portraitSidecarStorage,
+                            portraitPipelineManager = portraitPipelineManager,
+                            onEvictionNotice = onEvictionNotice,
+                            onPortraitProcessed = onPortraitProcessed,
+                            onThumbnailPreviewReady = onThumbnailPreviewReady,
+                            onPhotoSaved = onPhotoSaved,
+                            onError = onError
+                        )
+
+                        persistImageProxyAndEnqueueSave(
                             image = image,
+                            captureId = captureId,
                             fileName = fileName,
                             captureLocation = captureLocation,
                             aspectRatio = aspectRatio,
@@ -234,38 +247,16 @@ class MediaCaptureManager(context: Context) {
                             watermarkConfig = watermarkConfig,
                             isSaveLocation = isSaveLocation,
                             activeFocalLengthMm = activeFocalLengthMm,
-                            privateOriginalStorage = privateOriginalStorage,
                             retainCleanOriginal = retainCleanOriginal,
                             watermarkCacheLimitBytes = watermarkCacheLimitBytes,
-                            onEvictionNotice = onEvictionNotice,
                             isPortraitMode = isPortraitMode,
                             portraitBlurIntensity = portraitBlurIntensity,
                             portraitFocusX = portraitFocusX,
                             portraitFocusY = portraitFocusY,
-                            portraitDepthFrameProvider = portraitDepthFrameProvider,
-                            portraitSidecarStorage = portraitSidecarStorage,
-                            portraitPipelineManager = portraitPipelineManager,
                             isPortraitOemBokehCapture = isPortraitOemBokehCapture,
                             applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
-                            onPortraitProcessed = onPortraitProcessed,
-                            onThumbnailPreviewReady = onThumbnailPreviewReady,
-                            onPhotoSaved = onPhotoSaved,
-                            onError = onError
+                            liveContext = liveContext
                         )
-                        val enqueued = sharedSaveChannel.trySend(task)
-                        if (!enqueued.isSuccess) {
-                            try { image.close() } catch (_: Throwable) {}
-                            AppCaptureSaveCoordinator.completeExternalSave(saveToken)
-                            mainHandler.post {
-                                onError(
-                                    ImageCaptureException(
-                                        ImageCapture.ERROR_FILE_IO,
-                                        "Background save queue is unavailable",
-                                        enqueued.exceptionOrNull()
-                                    )
-                                )
-                            }
-                        }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
@@ -290,6 +281,185 @@ class MediaCaptureManager(context: Context) {
                 )
             }
         }
+    }
+
+    internal fun persistImageProxyAndEnqueueSave(
+        image: ImageProxy,
+        captureId: String,
+        fileName: String,
+        captureLocation: android.location.Location?,
+        aspectRatio: CaptureAspectRatio,
+        fullScreenAspectRatio: Float,
+        filter: CameraFilter,
+        isFrontCamera: Boolean,
+        mirrorSelfie: Boolean,
+        watermarkConfig: com.example.model.WatermarkConfig?,
+        isSaveLocation: Boolean,
+        activeFocalLengthMm: Float?,
+        retainCleanOriginal: Boolean,
+        watermarkCacheLimitBytes: Long,
+        isPortraitMode: Boolean,
+        portraitBlurIntensity: Float,
+        portraitFocusX: Float?,
+        portraitFocusY: Float?,
+        isPortraitOemBokehCapture: Boolean,
+        applySoftwareHdrToneMapping: Boolean,
+        liveContext: PendingSaveCallbackRegistry.LiveCaptureContext
+    ): java.io.File? {
+        val pendingDir = SaveMediaWorker.getPendingSavesDir(context)
+        val jpegFile = java.io.File(pendingDir, "$captureId.jpg")
+        val metaFile = java.io.File(pendingDir, "$captureId.meta.json")
+        val rotationDegrees: Int
+        try {
+            rotationDegrees = image.imageInfo.rotationDegrees
+            val buffer = image.planes[0].buffer
+            buffer.rewind()
+            if (buffer.remaining() <= 0) {
+                throw IllegalStateException("Empty hardware JPEG buffer")
+            }
+            java.io.FileOutputStream(jpegFile).use { out ->
+                val destChannel = out.channel
+                while (buffer.hasRemaining()) {
+                    destChannel.write(buffer)
+                }
+                out.flush()
+            }
+        } catch (t: Throwable) {
+            try { if (jpegFile.exists()) jpegFile.delete() } catch (_: Throwable) {}
+            AppCaptureSaveCoordinator.completeExternalSave(liveContext.saveToken)
+            mainHandler.post {
+                liveContext.onError?.invoke(
+                    ImageCaptureException(
+                        ImageCapture.ERROR_FILE_IO,
+                        "Failed writing pending capture recovery file: ${t.message}",
+                        t
+                    )
+                )
+            }
+            return null
+        } finally {
+            // Release camera buffer immediately after copying to pending_saves/ (< 15ms)
+            try { image.close() } catch (_: Throwable) {}
+        }
+
+        val metadata = PendingPhotoMetadata(
+            captureId = captureId,
+            fileName = fileName,
+            rotationDegrees = rotationDegrees,
+            aspectRatioName = aspectRatio.name,
+            fullScreenAspectRatio = fullScreenAspectRatio,
+            filterName = filter.name,
+            isFrontCamera = isFrontCamera,
+            mirrorSelfie = mirrorSelfie,
+            isSaveLocation = isSaveLocation,
+            latitude = captureLocation?.latitude,
+            longitude = captureLocation?.longitude,
+            altitude = if (captureLocation?.hasAltitude() == true) captureLocation.altitude else null,
+            hasAltitude = captureLocation?.hasAltitude() == true,
+            locationTime = captureLocation?.time ?: 0L,
+            locationProvider = captureLocation?.provider,
+            activeFocalLengthMm = activeFocalLengthMm,
+            retainCleanOriginal = retainCleanOriginal,
+            watermarkCacheLimitBytes = watermarkCacheLimitBytes,
+            isPortraitMode = isPortraitMode,
+            portraitBlurIntensity = portraitBlurIntensity,
+            portraitFocusX = portraitFocusX,
+            portraitFocusY = portraitFocusY,
+            isPortraitOemBokehCapture = isPortraitOemBokehCapture,
+            applySoftwareHdrToneMapping = applySoftwareHdrToneMapping,
+            watermarkConfig = watermarkConfig
+        )
+        try {
+            metaFile.writeText(metadata.toJsonString(), Charsets.UTF_8)
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaCaptureManager", "Could not persist pending metadata JSON: ${t.message}")
+        }
+
+        PendingSaveCallbackRegistry.put(captureId, liveContext)
+        val enqueued = SaveMediaWorker.enqueuePhotoSave(
+            context = context,
+            captureId = captureId,
+            jpegFile = jpegFile,
+            metaFile = metaFile
+        )
+        if (!enqueued) {
+            // Safety fallback for environments where WorkManager isn't initialized (e.g., isolated JVM tests)
+            AppCaptureSaveCoordinator.applicationScope.launch(Dispatchers.IO) {
+                val removedLive = PendingSaveCallbackRegistry.remove(captureId)
+                try {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val bytes = jpegFile.readBytes()
+                        commitPendingPhotoFromWorker(bytes, metadata, removedLive)
+                    }
+                } finally {
+                    try { if (jpegFile.exists()) jpegFile.delete() } catch (_: Throwable) {}
+                    try { if (metaFile.exists()) metaFile.delete() } catch (_: Throwable) {}
+                    AppCaptureSaveCoordinator.completeExternalSave(removedLive?.saveToken ?: liveContext.saveToken)
+                }
+            }
+        }
+        return jpegFile
+    }
+
+    internal suspend fun commitPendingPhotoFromWorker(
+        jpegBytes: ByteArray,
+        metadata: PendingPhotoMetadata,
+        liveContext: PendingSaveCallbackRegistry.LiveCaptureContext?
+    ): Boolean {
+        var succeeded = false
+        processAndSaveCapturedJpeg(
+            jpegBytes = jpegBytes,
+            rotationDegrees = metadata.rotationDegrees,
+            fileName = metadata.fileName,
+            captureLocation = metadata.toLocationOrNull(),
+            aspectRatio = metadata.toAspectRatio(),
+            fullScreenAspectRatio = metadata.fullScreenAspectRatio,
+            filter = metadata.toFilter(),
+            isFrontCamera = metadata.isFrontCamera,
+            mirrorSelfie = metadata.mirrorSelfie,
+            watermarkConfig = metadata.watermarkConfig,
+            isSaveLocation = metadata.isSaveLocation,
+            activeFocalLengthMm = metadata.activeFocalLengthMm,
+            privateOriginalStorage = liveContext?.privateOriginalStorage,
+            retainCleanOriginal = metadata.retainCleanOriginal,
+            watermarkCacheLimitBytes = metadata.watermarkCacheLimitBytes,
+            onEvictionNotice = liveContext?.onEvictionNotice,
+            isPortraitMode = metadata.isPortraitMode,
+            portraitBlurIntensity = metadata.portraitBlurIntensity,
+            portraitFocusX = metadata.portraitFocusX,
+            portraitFocusY = metadata.portraitFocusY,
+            portraitDepthFrameProvider = liveContext?.portraitDepthFrameProvider,
+            portraitSidecarStorage = liveContext?.portraitSidecarStorage,
+            portraitPipelineManager = liveContext?.portraitPipelineManager,
+            isPortraitOemBokehCapture = metadata.isPortraitOemBokehCapture,
+            applySoftwareHdrToneMapping = metadata.applySoftwareHdrToneMapping,
+            onPortraitProcessed = liveContext?.onPortraitProcessed,
+            onThumbnailPreviewReady = { previewBmp ->
+                liveContext?.onThumbnailPreviewReady?.let { cb ->
+                    mainHandler.post { cb(previewBmp) }
+                }
+            },
+            onComplete = { uri, w, h, bytes ->
+                succeeded = true
+                AppCaptureSaveCoordinator.notifyMediaCommitted(
+                    uri = uri,
+                    isVideo = false,
+                    displayName = metadata.fileName,
+                    width = w,
+                    height = h,
+                    sizeBytes = bytes
+                )
+                liveContext?.onPhotoSaved?.let { cb ->
+                    mainHandler.post { cb(uri, w, h, bytes) }
+                }
+            },
+            onFailure = { exc ->
+                liveContext?.onError?.let { cb ->
+                    mainHandler.post { cb(exc) }
+                }
+            }
+        )
+        return succeeded
     }
 
     private suspend fun handleQueuedImageSave(task: PendingImageSaveTask) {
@@ -1175,25 +1345,38 @@ class MediaCaptureManager(context: Context) {
         return recording.start(ContextCompat.getMainExecutor(context)) { event ->
             if (event is VideoRecordEvent.Finalize) {
                 val outUri = event.outputResults.outputUri
-                val fileSize = try {
-                    context.contentResolver.openFileDescriptor(outUri, "r")?.use { it.statSize } ?: 0L
-                } catch (_: Exception) {
-                    0L
-                }
-                val isEmptyOrCorrupt = fileSize <= 0L ||
-                    (event.hasError() && (
-                        event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA ||
-                            event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
-                        ))
-                if (isEmptyOrCorrupt && outUri != Uri.EMPTY) {
-                    deleteMedia(outUri)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && outUri != Uri.EMPTY) {
-                    val updateValues = ContentValues().apply {
-                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                val hasError = event.hasError()
+                val errorCode = event.error
+                AppCaptureSaveCoordinator.launchNonCancellableSave("video_mediastore_finalize") {
+                    val fileSize = try {
+                        context.contentResolver.openFileDescriptor(outUri, "r")?.use { it.statSize } ?: 0L
+                    } catch (_: Exception) {
+                        0L
                     }
-                    try {
-                        context.contentResolver.update(outUri, updateValues, null, null)
-                    } catch (_: Exception) {}
+                    val isEmptyOrCorrupt = fileSize <= 0L ||
+                        (hasError && (
+                            errorCode == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA ||
+                                errorCode == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
+                            ))
+                    if (isEmptyOrCorrupt && outUri != Uri.EMPTY) {
+                        deleteMedia(outUri)
+                    } else if (outUri != Uri.EMPTY) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val updateValues = ContentValues().apply {
+                                put(MediaStore.Video.Media.IS_PENDING, 0)
+                            }
+                            try {
+                                context.contentResolver.update(outUri, updateValues, null, null)
+                            } catch (_: Exception) {}
+                        }
+                        SaveMediaWorker.enqueueVideoFinalize(
+                            context = context,
+                            videoUri = outUri,
+                            displayName = fileName,
+                            hasError = hasError,
+                            errorCode = errorCode
+                        )
+                    }
                 }
             }
             onEvent(event)

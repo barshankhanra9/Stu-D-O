@@ -583,7 +583,7 @@ fun CameraViewfinder(
         }
         val frameCaptureProvider: () -> Bitmap? = {
             try {
-                val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) 3072f else 1280f
+                val maxEdge = if (latestUiState.cameraMode == CameraMode.PANORAMA) Float.MAX_VALUE else 1280f
                 capturePreviewSnapshotBitmap(
                     previewView = previewViewInstance,
                     maxEdgePx = maxEdge,
@@ -2478,14 +2478,15 @@ fun CameraViewfinder(
                             if (hdrExtBoundCamera != null) {
                                 hdrExtBoundCamera
                             } else if (targetBindingRequest.core.isPanoramaMode) {
-                                // Panorama Mode captures directly from full-sensor ImageAnalysis (no ImageCapture needed).
-                                // Binding Preview + ImageAnalysis with HIGHEST_AVAILABLE_STRATEGY ensures 1920px+ / full sensor stream (never 640x480).
+                                // Panorama Mode uses PanoramaModeController's explicit 2560x1920 ImageAnalysis.Builder()
+                                // paired alongside Preview so CameraX does not fall back to 720p/480p.
                                 val (panoAnalysis, panoExec) = buildCombinedImageAnalysis(
                                     mainExecutor = mainExecutor,
                                     session = session,
                                     aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
                                     targetRotation = displayRotation,
                                     preferHighResolution = true,
+                                    isPanoramaMode = true,
                                     customResolutionSelector = com.example.mode.PanoramaModeController.buildPanoramaResolutionSelector(),
                                     sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
                                     onHistogramData = { bins -> latestOnHistogramData(bins) },
@@ -2515,25 +2516,19 @@ fun CameraViewfinder(
                                 } catch (panoErr: Throwable) {
                                     android.util.Log.w(
                                         "CameraViewfinder",
-                                        "Panorama 2-use-case max-res bind failed (${panoErr.message}); retrying 1920px+ 2-use-case fallback",
+                                        "Panorama 2-use-case 2560x1920 bind failed (${panoErr.message}); retrying closest-higher/lower fallback",
                                         panoErr
                                     )
                                     session.clearAnalysis()
                                     try { cameraProvider.unbindAll() } catch (_: Throwable) {}
-                                    val fallbackSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-                                        .setResolutionStrategy(
-                                            androidx.camera.core.resolutionselector.ResolutionStrategy(
-                                                android.util.Size(1920, 1440),
-                                                androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                                            )
-                                        )
-                                        .build()
+                                    val fallbackSelector = com.example.mode.PanoramaModeController.buildPanoramaResolutionSelector()
                                     val (fallbackAnalysis, fallbackExec) = buildCombinedImageAnalysis(
                                         mainExecutor = mainExecutor,
                                         session = session,
                                         aspectRatio = targetBindingRequest.core.hardwareBindAspectRatio,
                                         targetRotation = displayRotation,
                                         preferHighResolution = true,
+                                        isPanoramaMode = true,
                                         customResolutionSelector = fallbackSelector,
                                         sportsFrameRingBufferProvider = { latestSportsFrameRingBuffer },
                                         onHistogramData = { bins -> latestOnHistogramData(bins) },
@@ -3895,6 +3890,7 @@ private fun buildCombinedImageAnalysis(
     aspectRatio: CaptureAspectRatio,
     targetRotation: Int = Surface.ROTATION_0,
     preferHighResolution: Boolean = true,
+    isPanoramaMode: Boolean = false,
     customResolutionSelector: androidx.camera.core.resolutionselector.ResolutionSelector? = null,
     sportsFrameRingBufferProvider: () -> com.example.mode.SportsFrameRingBuffer? = { null },
     onHistogramData: (List<Float>) -> Unit,
@@ -3929,12 +3925,22 @@ private fun buildCombinedImageAnalysis(
             )
             .build()
     }
-    val analysis = ImageAnalysis.Builder()
-        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-        .setTargetRotation(targetRotation)
-        .setResolutionSelector(analysisRes)
-        .build()
+    val analysis = if (isPanoramaMode) {
+        com.example.mode.PanoramaModeController.buildPanoramaImageAnalysisBuilder(targetRotation)
+            .also { builder ->
+                if (customResolutionSelector != null) {
+                    builder.setResolutionSelector(customResolutionSelector)
+                }
+            }
+            .build()
+    } else {
+        ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+            .setTargetRotation(targetRotation)
+            .setResolutionSelector(analysisRes)
+            .build()
+    }
     var lastHistogramNs = 0L
     var lastBackdropNs = 0L
     var lastProAssistNs = 0L

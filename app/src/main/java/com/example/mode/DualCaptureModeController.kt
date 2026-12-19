@@ -1217,6 +1217,16 @@ class DualCaptureModeController(
         cancelRecordingWithoutSaving()
     }
 
+    fun hasActiveRecording(): Boolean =
+        mode == CameraMode.DUAL_VIDEO && (host.currentUiState.isRecordingVideo || activeRecorder != null)
+
+    fun gracefulStopAndSave(mediaCaptureManager: MediaCaptureManager): Boolean {
+        if (!hasActiveRecording() || host.currentUiState.isDualCaptureEncoding) return false
+        val glView = sessionCoordinator.glSurfaceView ?: return false
+        stopAndFinalizeDualVideo(mediaCaptureManager, glView)
+        return true
+    }
+
     private fun captureDualPhoto(
         mediaCaptureManager: MediaCaptureManager,
         glView: DualCaptureGLSurfaceView

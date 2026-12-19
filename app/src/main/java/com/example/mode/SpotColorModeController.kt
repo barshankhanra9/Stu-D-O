@@ -94,6 +94,16 @@ class SpotColorModeController(
         imageCaptureRef = null
     }
 
+    fun hasActiveRecording(): Boolean =
+        mode == CameraMode.SPOT_COLOR_VIDEO && (host.currentUiState.isRecordingVideo || activeRecorder != null)
+
+    fun gracefulStopAndSave(mediaCaptureManager: MediaCaptureManager): Boolean {
+        if (!hasActiveRecording() || host.currentUiState.isSpotColorEncoding) return false
+        val glView = glSurfaceView ?: return false
+        stopAndFinalizeSpotVideo(mediaCaptureManager, glView)
+        return true
+    }
+
     private fun captureSpotColorPhoto(mediaCaptureManager: MediaCaptureManager) {
         val state = host.currentUiState
         if (state.isCapturing) return
