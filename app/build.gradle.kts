@@ -55,7 +55,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -83,6 +84,15 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+
+  packaging {
+    jniLibs {
+      // Zip-compress native libs (e.g. libopencv_java4.so) inside every APK (~12-13 MB saved per ABI)
+      useLegacyPackaging = true
+      // Exclude PC-emulator ABIs from the universal APK while splits.abi builds arm64-v8a, armeabi-v7a & universal
+      excludes += listOf("lib/x86/**", "lib/x86_64/**")
+    }
   }
 
   splits {

@@ -2774,6 +2774,137 @@ class CameraViewModel(
             applyProSettingsToPreview(immediate = true)
         }
 
+        // Software HDR fallback: prefer OpenCV 3-frame bracketed exposure fusion (AlignMTB + MergeMertens)
+        // whenever hardware ExtensionMode.HDR is unavailable and the active lens supports EV bracketing.
+        val bracketIndices = if (applySoftwareHdrToneMap && !isPortraitMode && !isProMode && hwDepthProvider == null) {
+            val ctrl = activeCameraControl
+            val info = activeCameraInfo
+            if (ctrl != null && info != null && com.example.mode.OpenCvRuntime.ensureInitialized()) {
+                com.example.util.OpenCvHdrFusionPipeline.resolveBracketIndices(info)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        if (bracketIndices != null && activeCameraControl != null && activeCameraInfo != null) {
+            val hdrControl = activeCameraControl!!
+            val hdrInfo = activeCameraInfo!!
+            com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("hdr_bracket_fusion") {
+                try {
+                    val hdrResult = com.example.util.OpenCvHdrFusionPipeline.captureAndSaveBracketedHdr(
+                        appContext = appContext,
+                        imageCapture = imageCapture,
+                        cameraControl = hdrControl,
+                        cameraInfo = hdrInfo,
+                        bracket = bracketIndices,
+                        aspectRatio = targetAspectRatio,
+                        fullScreenAspectRatio = fullScreenAspectRatio,
+                        filter = currentFilter,
+                        isFrontCamera = isFront,
+                        mirrorSelfie = mirrorSelfie,
+                        watermarkConfig = watermarkConfig,
+                        isSaveLocation = isSaveLocation,
+                        activeFocalLengthMm = snapshot.activeFocalLengthMm,
+                        privateOriginalStorage = privateOriginalStorage,
+                        retainCleanOriginal = snapshot.isPostCaptureWatermarkEditingEnabled,
+                        watermarkCacheLimitBytes = snapshot.watermarkCacheLimit.limitBytes,
+                        onEvictionNotice = { eviction -> handlePrivateStorageEvictionNotice(eviction) },
+                        onCaptureStarted = {
+                            triggerHeavyClickHaptic()
+                            if (_uiState.value.isShutterSoundEnabled) {
+                                try {
+                                    if (mediaSound == null) mediaSound = MediaActionSound()
+                                    mediaSound?.play(MediaActionSound.SHUTTER_CLICK)
+                                } catch (_: Exception) {}
+                            }
+                            _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
+                        },
+                        onShutterReady = {
+                            _uiState.update { cur ->
+                                if (captureTokenCounter.get() == token) {
+                                    cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
+                                } else {
+                                    cur
+                                }
+                            }
+                        }
+                    )
+
+                    dismissScreenFlash()
+                    val cap = getActiveLensCapability(isFront)
+                    val targetSize = _uiState.value.targetCaptureSize?.takeIf { it.width > 0 && it.height > 0 }
+                    val actualSize = android.util.Size(hdrResult.width, hdrResult.height)
+                    val actualMp = (actualSize.width.toDouble() * actualSize.height.toDouble()) / 1_000_000.0
+                    if (cap != null) {
+                        val engineLabel = if (hdrResult.usedMultiFrameFusion) {
+                            "OpenCV HDR Fusion (${hdrResult.bracketFrameCount}F AlignMTB+Mertens)"
+                        } else {
+                            "Software HDR Fallback (Single Frame)"
+                        }
+                        capabilityDetector.recordResolutionCapture(
+                            cameraId = cap.cameraId,
+                            lensFacing = if (isFront) "FRONT" else "BACK",
+                            requestedResolution = _uiState.value.photoResolution,
+                            targetDimensions = targetSize,
+                            actualDimensions = actualSize,
+                            fileSizeBytes = hdrResult.sizeBytes,
+                            captureEngine = engineLabel,
+                            isFallback = !hdrResult.usedMultiFrameFusion
+                        )
+                    }
+
+                    val quickItem = MediaItem(
+                        id = hdrResult.uri.lastPathSegment?.toLongOrNull() ?: System.currentTimeMillis(),
+                        uri = hdrResult.uri,
+                        isVideo = false,
+                        displayName = hdrResult.displayName,
+                        dateAdded = System.currentTimeMillis() / 1000L,
+                        mimeType = "image/jpeg",
+                        sizeBytes = hdrResult.sizeBytes,
+                        width = actualSize.width,
+                        height = actualSize.height
+                    )
+
+                    withContext(Dispatchers.Main) {
+                        lastConfirmedThumbUri = hdrResult.uri
+                        _instantThumbnailBitmap.value = null
+                        _uiState.update { cur ->
+                            val canClearLock = captureTokenCounter.get() == token
+                            val updatedGallery = if (cur.galleryItems.any { it.uri == hdrResult.uri }) {
+                                cur.galleryItems
+                            } else {
+                                listOf(quickItem) + cur.galleryItems
+                            }
+                            cur.copy(
+                                isCapturing = if (canClearLock) false else cur.isCapturing,
+                                isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
+                                lastCapturedUri = hdrResult.uri,
+                                latestMediaItem = quickItem,
+                                galleryItems = updatedGallery,
+                                thumbnailSaveConfirmTrigger = System.currentTimeMillis()
+                            )
+                        }
+                        refreshPrivateStorageStats()
+                        scheduleGalleryRefresh(mediaCaptureManager, actualSize, actualMp)
+                    }
+                } catch (t: Throwable) {
+                    dismissScreenFlash()
+                    withContext(Dispatchers.Main) {
+                        _uiState.update { cur ->
+                            val canClearLock = captureTokenCounter.get() == token
+                            cur.copy(
+                                isCapturing = if (canClearLock) false else cur.isCapturing,
+                                isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
+                                userMessage = "HDR capture failed: ${t.localizedMessage ?: "Unknown error"}"
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         var captureStartedCounted = false
 
         mediaCaptureManager.capturePhoto(

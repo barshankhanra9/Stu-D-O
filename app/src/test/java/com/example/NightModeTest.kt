@@ -371,7 +371,7 @@ class NightModeTest {
         composeTestRule.waitForIdle()
         assertEquals(NightExposureMode.MAX, state.nightExposureMode)
         composeTestRule.onNodeWithText("~3.5s").assertIsDisplayed()
-        composeTestRule.onNodeWithText("6F").assertIsDisplayed()
+        composeTestRule.onNodeWithText("8F").assertIsDisplayed()
 
         // Active capture reveals Hold steady pill + glowing shutter progress ring
         state = state.copy(

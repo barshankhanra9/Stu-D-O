@@ -65,6 +65,14 @@ object NightFrameStacker {
     ): StackedNightResult {
         require(jpegFrames.isNotEmpty()) { "Burst frame list must not be empty" }
 
+        // Primary OpenCV C++ Night pipeline (AlignMTB + YCrCb chroma denoising)
+        OpenCvNightProcessor.stackJpegBurstWithOpenCv(
+            jpegFrames = jpegFrames,
+            config = config,
+            mirrorHorizontal = mirrorHorizontal,
+            onProgress = onProgress
+        )?.let { return it }
+
         if (jpegFrames.size == 1) {
             val single = decodeUprightCappedBitmap(
                 jpegBytes = jpegFrames[0],
@@ -195,6 +203,14 @@ object NightFrameStacker {
         onProgress: (Float) -> Unit = {}
     ): StackedNightResult {
         require(frames.isNotEmpty()) { "Bitmap frame list must not be empty" }
+
+        // Primary OpenCV C++ Night pipeline (AlignMTB + YCrCb chroma denoising)
+        OpenCvNightProcessor.stackBitmapsWithOpenCv(
+            frames = frames,
+            config = config,
+            onProgress = onProgress
+        )?.let { return it }
+
         val ref = frames[0]
         val width = ref.width
         val height = ref.height

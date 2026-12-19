@@ -40,4 +40,13 @@
 -keep class com.example.editor.** { *; }
 -keep class com.example.viewmodel.** { *; }
 
-
+# OpenCV: retain camera & editor modules; allow R8 to strip unused dnn/ml/flann/videoio/highgui wrappers
+-keep class org.opencv.core.** { *; }
+-keep class org.opencv.imgproc.** { *; }
+-keep class org.opencv.photo.** { *; }
+-keep class org.opencv.features2d.** { *; }
+-keep class org.opencv.calib3d.** { *; }
+-keep class org.opencv.stitching.** { *; }
+-keep class org.opencv.objdetect.** { *; }
+-keep class org.opencv.android.** { *; }
+-dontwarn org.opencv.**

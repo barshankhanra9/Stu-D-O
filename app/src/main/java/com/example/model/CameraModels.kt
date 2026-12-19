@@ -107,7 +107,7 @@ enum class NightExposureMode(
     val baseDurationSeconds: Float
 ) {
     AUTO("Auto", 4, 2.0f),
-    MAX("Max", 6, 3.5f)
+    MAX("Max", 8, 3.5f)
 }
 
 enum class NightCaptureEngine(val displayName: String, val shortBadge: String) {
