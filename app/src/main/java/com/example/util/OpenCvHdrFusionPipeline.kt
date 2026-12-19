@@ -309,7 +309,8 @@ object OpenCvHdrFusionPipeline {
         watermarkCacheLimitBytes: Long,
         onEvictionNotice: ((CacheEvictionResult) -> Unit)? = null,
         onCaptureStarted: () -> Unit = {},
-        onShutterReady: () -> Unit = {}
+        onShutterReady: () -> Unit = {},
+        onBracketProgress: (capturedCount: Int, totalCount: Int, isProcessingStage: Boolean) -> Unit = { _, _, _ -> }
     ): HdrFusionSaveResult {
         val originalExposureIndex = bracket.normalEvIndex
         val c2Control = try {
@@ -318,13 +319,15 @@ object OpenCvHdrFusionPipeline {
             null
         }
 
-        val bracketJpegs = ArrayList<ByteArray>(3)
+        val totalBracketFrames = bracket.orderedIndices.size
+        val bracketJpegs = ArrayList<ByteArray>(totalBracketFrames)
         var refExifTags: Map<String, String> = emptyMap()
         var refMetadata: RealCameraMetadata? = null
         val saveToken = AppCaptureSaveCoordinator.beginExternalSave()
 
         try {
             try {
+                onBracketProgress(0, totalBracketFrames, false)
                 // Lock AWB so all 3 exposures share identical white balance without color shifts
                 try {
                     c2Control?.setCaptureRequestOptions(
@@ -365,6 +368,7 @@ object OpenCvHdrFusionPipeline {
                         refExifTags = extractExifTags(frameBytes, isSaveLocation)
                         refMetadata = CameraMetadataUtil.fromByteArray(frameBytes)
                     }
+                    onBracketProgress(bracketJpegs.size, totalBracketFrames, false)
                 }
             } finally {
                 try {
@@ -373,6 +377,7 @@ object OpenCvHdrFusionPipeline {
                 try {
                     cameraControl.setExposureCompensationIndex(originalExposureIndex)
                 } catch (_: Throwable) {}
+                onBracketProgress(bracketJpegs.size, totalBracketFrames, true)
                 onShutterReady()
             }
 
@@ -382,7 +387,7 @@ object OpenCvHdrFusionPipeline {
 
             val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val isLowRam = try { am?.isLowRamDevice == true } catch (_: Throwable) { false }
-            val maxEdgePx = min(NightFrameStacker.recommendedMaxEdgePx(isLowRam), 3264)
+            val maxEdgePx = NightFrameStacker.recommendedMaxEdgePx(isLowRam)
 
             val shouldMirror = isFrontCamera && mirrorSelfie
             var workingBitmap: Bitmap? = null

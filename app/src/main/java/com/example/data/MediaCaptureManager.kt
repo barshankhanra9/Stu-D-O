@@ -177,6 +177,7 @@ class MediaCaptureManager(context: Context) {
         onThumbnailPreviewReady: ((Bitmap) -> Unit)? = null,
         onCaptureStarted: () -> Unit = {},
         onShutterReady: () -> Unit = {},
+        onCaptureProcessProgressed: ((Int) -> Unit)? = null,
         onPhotoSaved: (Uri, Int, Int, Long) -> Unit,
         onError: (ImageCaptureException) -> Unit
     ) {
@@ -214,6 +215,12 @@ class MediaCaptureManager(context: Context) {
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureStarted() {
                         mainHandler.post { captureStartedAction() }
+                    }
+
+                    override fun onCaptureProcessProgressed(progress: Int) {
+                        onCaptureProcessProgressed?.let { cb ->
+                            mainHandler.post { cb(progress) }
+                        }
                     }
 
                     override fun onCaptureSuccess(image: ImageProxy) {

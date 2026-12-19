@@ -266,6 +266,9 @@ internal object OpenCvNightProcessor {
                 Core.max(accumWeight, Scalar.all(1.0), safeWeight)
                 Core.merge(listOf(safeWeight, safeWeight, safeWeight), safeWeight3F)
                 Core.divide(accumSum, safeWeight3F, accumSum)
+                Core.patchNaNs(accumSum, 0.0)
+                Core.max(accumSum, Scalar.all(0.0), accumSum)
+                Core.min(accumSum, Scalar.all(255.0), accumSum)
                 accumSum.convertTo(mergedBgr, CvType.CV_8UC3)
             } finally {
                 runCatching { safeWeight.release() }
@@ -333,21 +336,74 @@ internal object OpenCvNightProcessor {
 
             // Denoise Cr and Cb at half resolution (fast, clean chroma noise removal, zero luma loss)
             val fullSize = Size(crChannel.cols().toDouble(), crChannel.rows().toDouble())
-            val halfW = max(16, crChannel.cols() / 2)
-            val halfH = max(16, crChannel.rows() / 2)
+            val halfW = (crChannel.cols() / 2).coerceIn(1, crChannel.cols()).coerceAtLeast(if (crChannel.cols() >= 16) 16 else 1)
+            val halfH = (crChannel.rows() / 2).coerceIn(1, crChannel.rows()).coerceAtLeast(if (crChannel.rows() >= 16) 16 else 1)
             val halfSize = Size(halfW.toDouble(), halfH.toDouble())
 
             denoiseChromaChannel(crChannel, halfSize, fullSize, chromaH, templateWin, searchWin)
             denoiseChromaChannel(cbChannel, halfSize, fullSize, chromaH, templateWin, searchWin)
 
-            // Keep Y luminance crisp; in MAX mode add subtle micro-contrast sharpening only
+            // Suppress pitch-dark magenta/purple dot-grid chroma noise smoothly toward neutral 128 where Y < 18
+            val darkChromaMask = Mat()
+            val crF = Mat()
+            val cbF = Mat()
+            val yF = Mat()
+            val alpha = Mat()
+            val invAlpha = Mat()
+            val onesMat = Mat()
+            val neutralOffset = Mat()
+            try {
+                Imgproc.threshold(yChannel, darkChromaMask, 18.0, 255.0, Imgproc.THRESH_BINARY_INV)
+                if (Core.countNonZero(darkChromaMask) > 0) {
+                    yChannel.convertTo(yF, CvType.CV_32FC1, 1.0 / 18.0)
+                    Core.max(yF, Scalar.all(0.0), alpha)
+                    Core.min(alpha, Scalar.all(1.0), alpha)
+                    onesMat.create(alpha.size(), CvType.CV_32FC1)
+                    onesMat.setTo(Scalar.all(1.0))
+                    Core.subtract(onesMat, alpha, invAlpha)
+                    Core.multiply(invAlpha, Scalar.all(128.0), neutralOffset)
+
+                    crChannel.convertTo(crF, CvType.CV_32FC1)
+                    Core.multiply(crF, alpha, crF)
+                    Core.add(crF, neutralOffset, crF)
+                    Core.max(crF, Scalar.all(0.0), crF)
+                    Core.min(crF, Scalar.all(255.0), crF)
+                    crF.convertTo(crChannel, CvType.CV_8UC1)
+
+                    cbChannel.convertTo(cbF, CvType.CV_32FC1)
+                    Core.multiply(cbF, alpha, cbF)
+                    Core.add(cbF, neutralOffset, cbF)
+                    Core.max(cbF, Scalar.all(0.0), cbF)
+                    Core.min(cbF, Scalar.all(255.0), cbF)
+                    cbF.convertTo(cbChannel, CvType.CV_8UC1)
+                }
+            } finally {
+                runCatching { darkChromaMask.release() }
+                runCatching { crF.release() }
+                runCatching { cbF.release() }
+                runCatching { yF.release() }
+                runCatching { alpha.release() }
+                runCatching { invAlpha.release() }
+                runCatching { onesMat.release() }
+                runCatching { neutralOffset.release() }
+            }
+
+            // Keep Y luminance crisp; in MAX mode add subtle micro-contrast sharpening only outside pitch-dark areas
             if (isMaxExposure) {
                 val blurredY = Mat()
+                val sharpenedY = Mat()
+                val sharpMask = Mat()
                 try {
                     Imgproc.GaussianBlur(yChannel, blurredY, Size(0.0, 0.0), 1.1)
-                    Core.addWeighted(yChannel, 1.16, blurredY, -0.16, 0.0, yChannel)
+                    Core.addWeighted(yChannel, 1.16, blurredY, -0.16, 0.0, sharpenedY)
+                    Core.max(sharpenedY, Scalar.all(0.0), sharpenedY)
+                    Core.min(sharpenedY, Scalar.all(255.0), sharpenedY)
+                    Imgproc.threshold(yChannel, sharpMask, 18.0, 255.0, Imgproc.THRESH_BINARY)
+                    sharpenedY.copyTo(yChannel, sharpMask)
                 } finally {
                     runCatching { blurredY.release() }
+                    runCatching { sharpenedY.release() }
+                    runCatching { sharpMask.release() }
                 }
             }
 
@@ -371,8 +427,13 @@ internal object OpenCvNightProcessor {
         val denoisedSmall = Mat()
         try {
             Imgproc.resize(channel, small, halfSize, 0.0, 0.0, Imgproc.INTER_AREA)
-            Photo.fastNlMeansDenoising(small, denoisedSmall, h, templateWindowSize, searchWindowSize)
-            Imgproc.resize(denoisedSmall, channel, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
+            val minDim = kotlin.math.min(small.cols(), small.rows())
+            if (minDim >= 8) {
+                val safeSearch = searchWindowSize.coerceAtMost(if (minDim % 2 == 0) minDim - 1 else minDim).coerceAtLeast(3)
+                val safeTemplate = templateWindowSize.coerceAtMost(safeSearch).coerceAtLeast(3)
+                Photo.fastNlMeansDenoising(small, denoisedSmall, h, safeTemplate, safeSearch)
+                Imgproc.resize(denoisedSmall, channel, fullSize, 0.0, 0.0, Imgproc.INTER_LINEAR)
+            }
         } finally {
             runCatching { small.release() }
             runCatching { denoisedSmall.release() }
@@ -396,13 +457,13 @@ internal object OpenCvNightProcessor {
             val meanScalar = Core.mean(yChannel)
             val meanLuma = (meanScalar.`val`[0] / 255.0).toFloat().coerceIn(0f, 1f)
 
-            val darknessScore = ((0.44f - meanLuma) / 0.36f).coerceIn(0.15f, 1.0f)
+            val darknessScore = ((0.36f - meanLuma) / 0.28f).coerceIn(0f, 1.0f)
             val gamma = if (isMaxExposure) {
-                1.0f - (0.38f * darknessScore) // stronger clean shadow lift in MAX
+                1.0f - (0.32f * darknessScore) // clean shadow lift in dark scenes, neutral when well-lit
             } else {
-                1.0f - (0.28f * darknessScore) // natural lift in AUTO
+                1.0f - (0.22f * darknessScore) // natural lift in AUTO
             }
-            val shadowToeLift = if (isMaxExposure) 0.032f * darknessScore else 0.018f * darknessScore
+            val shadowToeLift = if (isMaxExposure) 0.022f * darknessScore else 0.012f * darknessScore
 
             val lutBytes = ByteArray(256)
             for (v in 0..255) {
@@ -421,6 +482,25 @@ internal object OpenCvNightProcessor {
             lutMat.put(0, 0, lutBytes)
             Core.LUT(yChannel, lutMat, yChannel)
 
+            // Highlight-safe subtle CLAHE blended proportionally to scene darkness
+            if (darknessScore > 0.08f && yChannel.cols() >= 16 && yChannel.rows() >= 16) {
+                val claheY = Mat()
+                val blendedY = Mat()
+                try {
+                    val clipLimit = if (isMaxExposure) 1.6 else 1.2
+                    val clahe = Imgproc.createCLAHE(clipLimit, Size(8.0, 8.0))
+                    clahe.apply(yChannel, claheY)
+                    val blendAlpha = (darknessScore * 0.28f).toDouble().coerceIn(0.0, 0.28)
+                    Core.addWeighted(yChannel, 1.0 - blendAlpha, claheY, blendAlpha, 0.0, blendedY)
+                    Core.max(blendedY, Scalar.all(0.0), blendedY)
+                    Core.min(blendedY, Scalar.all(255.0), blendedY)
+                    blendedY.copyTo(yChannel)
+                } finally {
+                    runCatching { claheY.release() }
+                    runCatching { blendedY.release() }
+                }
+            }
+
             Core.merge(channels, yCrCb)
             Imgproc.cvtColor(yCrCb, bgrMat, Imgproc.COLOR_YCrCb2BGR)
             meanLuma
@@ -434,8 +514,13 @@ internal object OpenCvNightProcessor {
     private fun bitmapToBgrMat(bitmap: Bitmap): Mat {
         val rgba = Mat()
         val bgr = Mat()
+        val safeBmp = if (bitmap.config == Bitmap.Config.ARGB_8888) {
+            bitmap
+        } else {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+        }
         return try {
-            Utils.bitmapToMat(bitmap, rgba)
+            Utils.bitmapToMat(safeBmp, rgba)
             Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
             bgr
         } catch (t: Throwable) {
@@ -443,6 +528,7 @@ internal object OpenCvNightProcessor {
             throw t
         } finally {
             runCatching { rgba.release() }
+            if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
         }
     }
 }

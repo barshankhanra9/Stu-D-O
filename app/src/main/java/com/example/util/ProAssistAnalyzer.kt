@@ -46,10 +46,11 @@ class ProAssistAnalyzer(
     private var lumaGrid = IntArray(0)
     private var lumaBytes = ByteArray(0)
     private var sobelMagBytes = ByteArray(0)
+    private var lapMagBytes = ByteArray(0)
     private var peakingPixels = IntArray(0)
     private var zebraPixels = IntArray(0)
 
-    // Reusable OpenCV C++ buffers for <4ms zero-allocation Focus Peaking (3x3 GaussianBlur + Sobel)
+    // Reusable OpenCV C++ buffers for <4ms zero-allocation Focus Peaking (3x3 GaussianBlur + Sobel + Laplacian)
     private var cvGrayMat: Mat? = null
     private var cvBlurMat: Mat? = null
     private var cvGradXMat: Mat? = null
@@ -57,6 +58,8 @@ class ProAssistAnalyzer(
     private var cvAbsGradXMat: Mat? = null
     private var cvAbsGradYMat: Mat? = null
     private var cvSobelMagMat: Mat? = null
+    private var cvLapMat: Mat? = null
+    private var cvAbsLapMat: Mat? = null
     private var cvMatW = 0
     private var cvMatH = 0
 
@@ -320,12 +323,17 @@ class ProAssistAnalyzer(
                     val bc = grid[rowNext + x]
                     val br = grid[rowNext + x + 1]
 
-                    // 2D Laplacian isolates sharp high-frequency in-focus ridges while rejecting gradual blur ramps
+                    // Combined 2D Laplacian + Sobel sharpness gate rejects soft, out-of-focus blur ramps
                     val laplacianMag = abs((centerLuma shl 2) - tc - bc - ml - mr)
                     val gx = -tl + tr - (ml shl 1) + (mr shl 1) - bl + br
                     val gy = -tl - (tc shl 1) - tr + bl + (bc shl 1) + br
                     val sobelMag = abs(gx) + abs(gy)
-                    val focusScore = if (laplacianMag < 8) 0 else (sobelMag shr 1) + laplacianMag
+                    val minLap = (peakingThreshold / 5).coerceAtLeast(18)
+                    val focusScore = if (laplacianMag < minLap || laplacianMag * 4 < sobelMag) {
+                        0
+                    } else {
+                        (sobelMag shr 1) + laplacianMag
+                    }
 
                     // Adaptive dark-shadow noise floor suppresses false noise dots in deep shadows
                     val shadowNoiseFloorBoost = if (centerLuma < 64) ((64 - centerLuma) * 3) shr 1 else 0
@@ -392,6 +400,7 @@ class ProAssistAnalyzer(
             if (lumaBytes.size != totalPixels) {
                 lumaBytes = ByteArray(totalPixels)
                 sobelMagBytes = ByteArray(totalPixels)
+                lapMagBytes = ByteArray(totalPixels)
             }
             if (cvMatW != outW || cvMatH != outH || cvGrayMat == null) {
                 releaseOpenCvMats()
@@ -402,6 +411,8 @@ class ProAssistAnalyzer(
                 cvAbsGradXMat = Mat(outH, outW, CvType.CV_8UC1)
                 cvAbsGradYMat = Mat(outH, outW, CvType.CV_8UC1)
                 cvSobelMagMat = Mat(outH, outW, CvType.CV_8UC1)
+                cvLapMat = Mat(outH, outW, CvType.CV_16S)
+                cvAbsLapMat = Mat(outH, outW, CvType.CV_8UC1)
                 cvMatW = outW
                 cvMatH = outH
             }
@@ -418,23 +429,36 @@ class ProAssistAnalyzer(
             val absX = cvAbsGradXMat!!
             val absY = cvAbsGradYMat!!
             val mag = cvSobelMagMat!!
+            val lap = cvLapMat!!
+            val absLap = cvAbsLapMat!!
 
             gray.put(0, 0, grayArr)
-            // 3x3 Gaussian blur removes high-ISO sensor grain so peaking never flickers in dim scenes
-            Imgproc.GaussianBlur(gray, blur, Size(3.0, 3.0), 0.0)
+            // Gentle 3x3 Gaussian blur (sigma 0.7) removes ISO grain while preserving razor-sharp micro-contrast
+            Imgproc.GaussianBlur(gray, blur, Size(3.0, 3.0), 0.7)
             Imgproc.Sobel(blur, gx, CvType.CV_16S, 1, 0, 3)
             Imgproc.Sobel(blur, gy, CvType.CV_16S, 0, 1, 3)
             Core.convertScaleAbs(gx, absX)
             Core.convertScaleAbs(gy, absY)
-            // Calibrated to match existing FocusPeakingSensitivity thresholds (85 / 135 / 200)
             Core.addWeighted(absX, 0.85, absY, 0.85, 0.0, mag)
+            Imgproc.Laplacian(blur, lap, CvType.CV_16S, 1)
+            Core.convertScaleAbs(lap, absLap)
             mag.get(0, 0, sobelMagBytes)
+            absLap.get(0, 0, lapMagBytes)
 
             val magArr = sobelMagBytes
+            val lapArr = lapMagBytes
+            val minLap = (peakingThreshold / 5).coerceAtLeast(18)
             var hasPeaking = false
             for (i in 0 until totalPixels) {
                 val centerLuma = grid[i]
-                val focusScore = magArr[i].toInt() and 0xFF
+                val sobel = magArr[i].toInt() and 0xFF
+                val lapVal = lapArr[i].toInt() and 0xFF
+                // Strict high-frequency gate rejects out-of-focus soft edges even on high-contrast subjects
+                val focusScore = if (lapVal < minLap || lapVal * 4 < sobel) {
+                    0
+                } else {
+                    ((sobel * 3) shr 2) + lapVal
+                }
                 val shadowNoiseFloorBoost = if (centerLuma < 64) ((64 - centerLuma) * 3) shr 1 else 0
                 val effectiveThreshold = peakingThreshold + shadowNoiseFloorBoost
                 if (focusScore >= effectiveThreshold) {
@@ -459,6 +483,8 @@ class ProAssistAnalyzer(
         runCatching { cvAbsGradXMat?.release() }
         runCatching { cvAbsGradYMat?.release() }
         runCatching { cvSobelMagMat?.release() }
+        runCatching { cvLapMat?.release() }
+        runCatching { cvAbsLapMat?.release() }
         cvGrayMat = null
         cvBlurMat = null
         cvGradXMat = null
@@ -466,6 +492,8 @@ class ProAssistAnalyzer(
         cvAbsGradXMat = null
         cvAbsGradYMat = null
         cvSobelMagMat = null
+        cvLapMat = null
+        cvAbsLapMat = null
         cvMatW = 0
         cvMatH = 0
     }

@@ -492,13 +492,14 @@ fun CameraBottomBar(
                 val isVideoRecordingUnavailable = isVideoBasedMode && !uiState.isVideoRecordingSupported
                 val isNightMode = uiState.cameraMode == CameraMode.NIGHT
                 val isNightCapturing = uiState.isNightCapturing
+                val isHdrCapturing = uiState.isHdrCapturing
                 val isProcessingBusy = uiState.isTimelapseEncoding ||
                     uiState.isPanoramaStitching ||
                     uiState.isDualCaptureEncoding ||
                     uiState.isSpotColorEncoding
                 val isActiveCaptureStoppable = isRecording || uiState.isTimelapseRecording || uiState.isPanoramaCapturing
-                val isCaptureLocked = uiState.isCapturing || isNightCapturing || isProcessingBusy
-                val showShutterSpinner = (uiState.isCapturing && uiState.isShutterSpinnerVisible) || isProcessingBusy
+                val isCaptureLocked = uiState.isCapturing || isNightCapturing || isHdrCapturing || isProcessingBusy
+                val showShutterSpinner = (uiState.isCapturing && uiState.isShutterSpinnerVisible && !isHdrCapturing) || isProcessingBusy
                 val isShutterDisabled = (isVideoBasedMode && (!uiState.isVideoRecordingSupported || !uiState.isCameraReady)) ||
                     (uiState.isDualCaptureMode && (!uiState.isDualCameraSupported || uiState.isDualCaptureEncoding)) ||
                     (uiState.isSpotColorMode && (uiState.isSpotColorEncoding || !uiState.isCameraReady))
@@ -622,7 +623,7 @@ fun CameraBottomBar(
                         targetValue = when {
                             isRecording || uiState.isTimelapseRecording -> StuDORed
                             uiState.isPanoramaCapturing || uiState.isPanoramaStitching || uiState.isTimelapseEncoding -> ChampagneGold
-                            isNightCapturing || isNightMode || isSportsBurstActive -> ChampagneGold
+                            isNightCapturing || isNightMode || isHdrCapturing || isSportsBurstActive -> ChampagneGold
                             uiState.cameraMode == CameraMode.PORTRAIT ||
                                 uiState.cameraMode == CameraMode.PRO ||
                                 uiState.cameraMode.isMoreDrawerMode -> ChampagneGold
@@ -636,6 +637,11 @@ fun CameraBottomBar(
                         targetValue = if (isNightCapturing) uiState.nightCaptureProgress.coerceIn(0f, 1f) else 0f,
                         animationSpec = tween(durationMillis = 160),
                         label = "night_shutter_progress"
+                    )
+                    val animatedHdrProgress by animateFloatAsState(
+                        targetValue = if (isHdrCapturing) uiState.hdrCaptureProgress.coerceIn(0f, 1f) else 0f,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "hdr_shutter_progress"
                     )
                     val animatedSportsBurstProgress by animateFloatAsState(
                         targetValue = if (isSportsBurstActive) {
@@ -780,11 +786,15 @@ fun CameraBottomBar(
                             style = Stroke(width = 0.7.dp.toPx())
                         )
 
-                        // Glowing Liquid Glass Champagne Gold progress arc during Night Mode or Sports Burst capture
-                        if (isNightCapturing || isSportsBurstActive) {
+                        // Glowing Liquid Glass Champagne Gold progress arc during Night Mode, Standard HDR, or Sports Burst capture
+                        if (isNightCapturing || isHdrCapturing || isSportsBurstActive) {
                             val arcTopLeft = Offset(ringStroke / 2f, ringStroke / 2f)
                             val arcSize = Size(size.width - ringStroke, size.height - ringStroke)
-                            val activeFraction = if (isSportsBurstActive) animatedSportsBurstProgress else animatedNightProgress
+                            val activeFraction = when {
+                                isSportsBurstActive -> animatedSportsBurstProgress
+                                isHdrCapturing -> animatedHdrProgress
+                                else -> animatedNightProgress
+                            }
                             val sweep = (360f * activeFraction.coerceAtLeast(0.05f)).coerceIn(18f, 360f)
 
                             // Soft outer Champagne Gold bloom
@@ -829,6 +839,12 @@ fun CameraBottomBar(
                             modifier = Modifier
                                 .size(86.dp)
                                 .testTag("night_shutter_progress_ring")
+                        )
+                    } else if (isHdrCapturing) {
+                        Box(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .testTag("hdr_shutter_progress_ring")
                         )
                     } else if (isSportsBurstActive) {
                         Box(

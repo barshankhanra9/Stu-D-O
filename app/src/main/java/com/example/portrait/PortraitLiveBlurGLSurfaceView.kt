@@ -242,7 +242,10 @@ private class PortraitGlBokehRenderer : GLSurfaceView.Renderer {
             }
             frameW = width
             frameH = height
-            rotationDeg = rotationDegrees
+            rotationDeg = when {
+                rotationDegrees == 90 || rotationDegrees == 270 -> if (isFrontCamera) 270 else 90
+                else -> rotationDegrees
+            }
             isFront = isFrontCamera
             hasNewCameraFrame = true
         }

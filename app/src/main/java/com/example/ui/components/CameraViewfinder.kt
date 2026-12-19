@@ -1665,7 +1665,9 @@ fun CameraViewfinder(
                         try {
                             session.boundImageCapture?.targetRotation = rotation
                             session.boundVideoCapture?.targetRotation = rotation
-                            session.boundImageAnalysis?.targetRotation = rotation
+                            if (latestUiState.cameraMode != CameraMode.PORTRAIT) {
+                                session.boundImageAnalysis?.targetRotation = rotation
+                            }
                         } catch (_: Throwable) {}
                     }
                 }
@@ -2446,7 +2448,7 @@ fun CameraViewfinder(
                                         val boundRes = imageCapture.resolutionInfo?.resolution
                                         val isSevereDowngrade = targetSize != null &&
                                             boundRes != null &&
-                                            (boundRes.width.toLong() * boundRes.height.toLong()) < (targetSize.width.toLong() * targetSize.height.toLong()) * 72L / 100L
+                                            (boundRes.width.toLong() * boundRes.height.toLong()) < (targetSize.width.toLong() * targetSize.height.toLong()) * 90L / 100L
                                         if (isSevereDowngrade) {
                                             android.util.Log.w(
                                                 "CameraViewfinder",
@@ -3842,6 +3844,7 @@ private fun buildPortraitImageAnalysis(
         .build()
     val analysis = ImageAnalysis.Builder()
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+        .setTargetRotation(Surface.ROTATION_0)
         .setResolutionSelector(analysisRes)
         .build()
     var lastHistogramNs = 0L

@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -16,10 +17,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -801,45 +804,104 @@ private fun PhotoPreviewTopToolbar(
                         currentItem.displayName.contains("_BURST", ignoreCase = true) ||
                         !currentItem.burstGroupId.isNullOrBlank()
                     )
+                val isProPhoto = !currentItem.isVideo && currentItem.displayName.contains("_PRO", ignoreCase = true)
+                val isPanoramaPhoto = !currentItem.isVideo && currentItem.displayName.contains("_PANO", ignoreCase = true)
+
+                val primaryModeLabel: String?
+                val primaryModeColor: Color
+                val primaryModeTag: String?
+                when {
+                    currentItem.isVideo -> {
+                        primaryModeLabel = null; primaryModeColor = StuDOSilver; primaryModeTag = null
+                    }
+                    isPortraitPhoto -> {
+                        primaryModeLabel = "PORTRAIT"; primaryModeColor = GlassCoolBlueSpecular; primaryModeTag = "preview_portrait_badge"
+                    }
+                    isNightPhoto -> {
+                        primaryModeLabel = "NIGHT"; primaryModeColor = GlassCoolBlueSpecular; primaryModeTag = "preview_night_badge"
+                    }
+                    isSportsPhoto -> {
+                        primaryModeLabel = "SPORTS"; primaryModeColor = StuDOAmber; primaryModeTag = "preview_sports_badge"
+                    }
+                    isProPhoto -> {
+                        primaryModeLabel = "PRO"; primaryModeColor = ChampagneGold; primaryModeTag = "preview_pro_badge"
+                    }
+                    isPanoramaPhoto -> {
+                        primaryModeLabel = "PANORAMA"; primaryModeColor = GlassCoolBlueSpecular; primaryModeTag = "preview_panorama_badge"
+                    }
+                    else -> {
+                        primaryModeLabel = null; primaryModeColor = StuDOSilver; primaryModeTag = null
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (primaryModeLabel != null) 4.dp else 5.dp),
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
                         .padding(end = if (isCompact) 3.dp else 6.dp)
                 ) {
-                    Text(
-                        text = "${currentIndex + 1} / $totalCount",
-                        color = StuDOWhite,
-                        fontSize = if (isCompact) 11.sp else 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.3.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (primaryModeLabel != null) {
+                        Text(
+                            text = "${currentIndex + 1}/$totalCount",
+                            color = StuDOWhite,
+                            fontSize = if (isCompact) 11.sp else 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "•",
+                            color = StuDOSilverMuted,
+                            fontSize = if (isCompact) 10.sp else 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = primaryModeLabel,
+                            color = primaryModeColor,
+                            fontSize = if (isCompact) 10.sp else 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = if (primaryModeTag != null) Modifier.testTag(primaryModeTag) else Modifier
+                        )
+                    } else {
+                        Text(
+                            text = "${currentIndex + 1} / $totalCount",
+                            color = StuDOWhite,
+                            fontSize = if (isCompact) 11.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.3.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
 
-                    if (showMediaTypeBadge) {
-                        Box(
-                            modifier = Modifier
-                                .liquidGlassChipSurface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    cornerRadius = 8.dp,
-                                    isActive = currentItem.isVideo,
-                                    accentColor = StuDORed,
-                                    activeFillAlpha = 0.24f
+                        if (showMediaTypeBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .liquidGlassChipSurface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        cornerRadius = 8.dp,
+                                        isActive = currentItem.isVideo,
+                                        accentColor = StuDORed,
+                                        activeFillAlpha = 0.24f
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (currentItem.isVideo) "VIDEO" else "PHOTO",
+                                    color = if (currentItem.isVideo) StuDOWhite else StuDOSilver,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.7.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (currentItem.isVideo) "VIDEO" else "PHOTO",
-                                color = if (currentItem.isVideo) StuDOWhite else StuDOSilver,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.7.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            }
                         }
                     }
 
@@ -858,30 +920,6 @@ private fun PhotoPreviewTopToolbar(
                             accentColor = ChampagneGold,
                             contentDescription = "Captured in RAW",
                             testTag = "preview_raw_badge"
-                        )
-                    }
-                    if (isNightPhoto) {
-                        PreviewModeBadgeChip(
-                            label = "NIGHT",
-                            accentColor = GlassCoolBlueSpecular,
-                            contentDescription = "Captured in Night mode",
-                            testTag = "preview_night_badge"
-                        )
-                    }
-                    if (isPortraitPhoto) {
-                        PreviewModeBadgeChip(
-                            label = "PORTRAIT",
-                            accentColor = GlassCoolBlueSpecular,
-                            contentDescription = "Captured in Portrait mode",
-                            testTag = "preview_portrait_badge"
-                        )
-                    }
-                    if (isSportsPhoto) {
-                        PreviewModeBadgeChip(
-                            label = "SPORTS",
-                            accentColor = StuDOAmber,
-                            contentDescription = "Captured in Sports mode",
-                            testTag = "preview_sports_badge"
                         )
                     }
                 }
@@ -1028,76 +1066,66 @@ private fun PhotoPreviewTopToolbar(
 
                 ToolbarVerticalDivider()
 
-                Box(
-                    modifier = Modifier
-                        .size(buttonSize)
-                        .clickable(onClick = onOpenRecycleBin)
-                        .testTag("gallery_bin_button"),
-                    contentAlignment = Alignment.Center
-                ) {
+                @OptIn(ExperimentalFoundationApi::class)
+                run {
+                    val hostView = androidx.compose.ui.platform.LocalView.current
                     Box(
                         modifier = Modifier
-                            .matchParentSize()
-                            .liquidGlassChipSurface(
-                                shape = CircleShape,
-                                cornerRadius = 18.dp,
-                                isActive = binCount > 0,
-                                accentColor = StuDOAmber,
-                                activeFillAlpha = 0.16f
-                            ),
+                            .size(buttonSize)
+                            .combinedClickable(
+                                onClick = onRequestDelete,
+                                onLongClick = {
+                                    hostView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                    onOpenRecycleBin()
+                                }
+                            )
+                            .testTag("preview_delete_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestoreFromTrash,
-                            contentDescription = if (binCount > 0) "Open StuDO Bin ($binCount)" else "Open StuDO Bin",
-                            tint = if (binCount > 0) StuDOAmber else StuDOSilver.copy(alpha = 0.88f),
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                    if (binCount > 0) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .background(color = ChampagneGold, shape = RoundedCornerShape(5.dp))
-                                .padding(horizontal = 3.dp, vertical = 1.dp)
-                                .testTag("gallery_bin_badge"),
+                                .matchParentSize()
+                                .liquidGlassChipSurface(
+                                    shape = CircleShape,
+                                    cornerRadius = 18.dp,
+                                    isActive = binCount > 0,
+                                    accentColor = StuDOAmber,
+                                    activeFillAlpha = 0.14f
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = if (binCount > 99) "99+" else "$binCount",
-                                color = StuDOBlack,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 7.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 8.sp,
-                                maxLines = 1
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = if (isStuDOBinEnabled) {
+                                    "Move media to StuDO Bin (long-press to open StuDO Bin)"
+                                } else {
+                                    "Permanently delete media (long-press to open StuDO Bin)"
+                                },
+                                tint = if (binCount > 0) StuDOAmber else StuDOSilver.copy(alpha = 0.90f),
+                                modifier = Modifier.size(iconSize)
                             )
                         }
+                        if (binCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .background(color = ChampagneGold, shape = RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                                    .testTag("gallery_bin_badge"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (binCount > 99) "99+" else "$binCount",
+                                    color = StuDOBlack,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 8.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(buttonSize)
-                        .liquidGlassChipSurface(
-                            shape = CircleShape,
-                            cornerRadius = 18.dp,
-                            isActive = false
-                        )
-                        .clickable(onClick = onRequestDelete)
-                        .testTag("preview_delete_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = if (isStuDOBinEnabled) {
-                            "Move media to StuDO Bin"
-                        } else {
-                            "Permanently delete media"
-                        },
-                        tint = StuDOSilver.copy(alpha = 0.90f),
-                        modifier = Modifier.size(iconSize)
-                    )
                 }
             }
         }

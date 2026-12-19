@@ -2290,28 +2290,12 @@ class CameraViewModel(
                     isCapturing = true,
                     isNightCapturing = true,
                     isShutterSpinnerVisible = false,
-                    nightCaptureProgress = 0.08f,
+                    nightCaptureProgress = 0.04f,
                     nightCaptureStatusText = holdSteadyText
                 )
             }
 
-            val totalAnimMs = (snapshot.nightEstimatedDurationSeconds * 1000f).toLong().coerceIn(1200L, 6000L)
             nightCaptureJob?.cancel()
-            nightCaptureJob = viewModelScope.launch {
-                val steps = 20
-                val stepMs = (totalAnimMs / steps).coerceAtLeast(45L)
-                for (i in 1..steps) {
-                    delay(stepMs)
-                    if (!_uiState.value.isNightCapturing) break
-                    val frac = 0.08f + (i.toFloat() / steps.toFloat()) * 0.84f
-                    _uiState.update {
-                        it.copy(
-                            nightCaptureProgress = frac,
-                            nightCaptureStatusText = if (frac >= 0.65f) processingText else holdSteadyText
-                        )
-                    }
-                }
-            }
 
             mediaCaptureManager.capturePhoto(
                 imageCapture = imageCapture,
@@ -2338,6 +2322,15 @@ class CameraViewModel(
                     _uiState.update {
                         it.copy(
                             shutterFlashTrigger = System.currentTimeMillis()
+                        )
+                    }
+                },
+                onCaptureProcessProgressed = { pct ->
+                    val frac = (pct / 100f).coerceIn(0.04f, 1f)
+                    _uiState.update { cur ->
+                        if (!cur.isNightCapturing) cur else cur.copy(
+                            nightCaptureProgress = frac,
+                            nightCaptureStatusText = if (frac >= 0.85f) processingText else holdSteadyText
                         )
                     }
                 },
@@ -2450,13 +2443,9 @@ class CameraViewModel(
                         _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
                     },
                     onFrameAcquisitionComplete = {
-                        _uiState.update {
-                            it.copy(
-                                isCapturing = false,
-                                isNightCapturing = false,
-                                isShutterSpinnerVisible = false,
-                                nightCaptureProgress = 0f,
-                                nightCaptureStatusText = ""
+                        _uiState.update { cur ->
+                            if (!cur.isNightCapturing) cur else cur.copy(
+                                nightCaptureStatusText = processingText
                             )
                         }
                     },
@@ -2790,6 +2779,17 @@ class CameraViewModel(
         if (bracketIndices != null && activeCameraControl != null && activeCameraInfo != null) {
             val hdrControl = activeCameraControl!!
             val hdrInfo = activeCameraInfo!!
+            _uiState.update { cur ->
+                if (captureTokenCounter.get() == token) {
+                    cur.copy(
+                        isHdrCapturing = true,
+                        hdrCaptureProgress = 0.06f,
+                        isShutterSpinnerVisible = false
+                    )
+                } else {
+                    cur
+                }
+            }
             com.example.data.AppCaptureSaveCoordinator.launchNonCancellableSave("hdr_bracket_fusion") {
                 try {
                     val hdrResult = com.example.util.OpenCvHdrFusionPipeline.captureAndSaveBracketedHdr(
@@ -2820,10 +2820,32 @@ class CameraViewModel(
                             }
                             _uiState.update { it.copy(shutterFlashTrigger = System.currentTimeMillis()) }
                         },
+                        onBracketProgress = { captured, total, isProcessingStage ->
+                            _uiState.update { cur ->
+                                if (captureTokenCounter.get() != token) {
+                                    cur
+                                } else if (isProcessingStage) {
+                                    cur.copy(hdrCaptureProgress = 1f)
+                                } else {
+                                    val denom = total.coerceAtLeast(1).toFloat()
+                                    val frac = (0.06f + (captured.toFloat() / denom) * 0.94f).coerceIn(0.06f, 1f)
+                                    cur.copy(
+                                        isHdrCapturing = true,
+                                        hdrCaptureProgress = frac,
+                                        isShutterSpinnerVisible = false
+                                    )
+                                }
+                            }
+                        },
                         onShutterReady = {
                             _uiState.update { cur ->
                                 if (captureTokenCounter.get() == token) {
-                                    cur.copy(isCapturing = false, isShutterSpinnerVisible = false)
+                                    cur.copy(
+                                        isCapturing = false,
+                                        isHdrCapturing = false,
+                                        hdrCaptureProgress = 0f,
+                                        isShutterSpinnerVisible = false
+                                    )
                                 } else {
                                     cur
                                 }
@@ -2878,6 +2900,8 @@ class CameraViewModel(
                             }
                             cur.copy(
                                 isCapturing = if (canClearLock) false else cur.isCapturing,
+                                isHdrCapturing = if (canClearLock) false else cur.isHdrCapturing,
+                                hdrCaptureProgress = if (canClearLock) 0f else cur.hdrCaptureProgress,
                                 isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
                                 lastCapturedUri = hdrResult.uri,
                                 latestMediaItem = quickItem,
@@ -2895,6 +2919,8 @@ class CameraViewModel(
                             val canClearLock = captureTokenCounter.get() == token
                             cur.copy(
                                 isCapturing = if (canClearLock) false else cur.isCapturing,
+                                isHdrCapturing = if (canClearLock) false else cur.isHdrCapturing,
+                                hdrCaptureProgress = if (canClearLock) 0f else cur.hdrCaptureProgress,
                                 isShutterSpinnerVisible = if (canClearLock) false else cur.isShutterSpinnerVisible,
                                 userMessage = "HDR capture failed: ${t.localizedMessage ?: "Unknown error"}"
                             )

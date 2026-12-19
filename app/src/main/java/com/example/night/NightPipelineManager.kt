@@ -225,7 +225,7 @@ class NightPipelineManager(context: Context) {
         }
         val boostedExposureIndex = if (expRange != null && expRange.upper > originalExposureIndex) {
             val positiveSpan = expRange.upper - originalExposureIndex
-            val fraction = if (exposureMode == NightExposureMode.MAX) 0.72f else 0.42f
+            val fraction = if (exposureMode == NightExposureMode.MAX) 0.48f else 0.30f
             (originalExposureIndex + (positiveSpan * fraction).roundToInt())
                 .coerceIn(expRange.lower, expRange.upper)
         } else {
@@ -247,7 +247,7 @@ class NightPipelineManager(context: Context) {
 
         try {
             try {
-            onProgress(0.05f, false)
+            onProgress(0.02f, false)
 
             // Apply AE lock + moderate/high EV boost during burst acquisition
             if (cameraControl != null) {
@@ -281,7 +281,7 @@ class NightPipelineManager(context: Context) {
                     firstFrameExifTags = extractExifTags(frameBytes, isSaveLocation)
                     firstFrameMetadata = CameraMetadataUtil.fromByteArray(frameBytes)
                 }
-                val progress = 0.08f + ((idx + 1).toFloat() / frameCount.toFloat()) * 0.54f
+                val progress = 0.02f + ((idx + 1).toFloat() / frameCount.toFloat()) * 0.78f
                 onProgress(progress, false)
             }
         } finally {
@@ -297,7 +297,7 @@ class NightPipelineManager(context: Context) {
         }
 
         onFrameAcquisitionComplete()
-        onProgress(0.64f, true)
+        onProgress(0.80f, true)
 
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = try {
@@ -321,7 +321,7 @@ class NightPipelineManager(context: Context) {
                         config = stackConfig,
                         mirrorHorizontal = isFrontCamera && mirrorSelfie,
                         onProgress = { stackFrac ->
-                            onProgress(0.64f + stackFrac * 0.26f, true)
+                            onProgress(0.80f + stackFrac * 0.20f, true)
                         }
                     )
                 }
@@ -478,10 +478,12 @@ class NightPipelineManager(context: Context) {
                 ByteArray(buf.remaining()).also { buf.get(it) }
             }
             ImageFormat.YUV_420_888 -> {
-                val nv21 = yuv420ToNv21(image)
-                val yuv = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+                val evenW = image.width and 1.inv()
+                val evenH = image.height and 1.inv()
+                val nv21 = yuv420ToNv21(image, evenW, evenH)
+                val yuv = YuvImage(nv21, ImageFormat.NV21, evenW, evenH, null)
                 ByteArrayOutputStream().use { out ->
-                    yuv.compressToJpeg(Rect(0, 0, image.width, image.height), 96, out)
+                    yuv.compressToJpeg(Rect(0, 0, evenW, evenH), 96, out)
                     out.toByteArray()
                 }
             }
@@ -499,11 +501,11 @@ class NightPipelineManager(context: Context) {
         }
     }
 
-    private fun yuv420ToNv21(image: ImageProxy): ByteArray {
-        val width = image.width
-        val height = image.height
-        val ySize = width * height
-        val uvSize = (width / 2) * (height / 2)
+    private fun yuv420ToNv21(image: ImageProxy, evenW: Int, evenH: Int): ByteArray {
+        val ySize = evenW * evenH
+        val uvWidth = evenW / 2
+        val uvHeight = evenH / 2
+        val uvSize = uvWidth * uvHeight
         val nv21 = ByteArray(ySize + uvSize * 2)
 
         val yPlane = image.planes[0]
@@ -513,14 +515,14 @@ class NightPipelineManager(context: Context) {
         val yLimit = yBuf.limit()
 
         var pos = 0
-        if (yPixelStride == 1 && yRowStride == width && yLimit >= ySize) {
-            yBuf.rewind()
+        if (yPixelStride == 1 && yRowStride == evenW && evenW == image.width && yLimit >= ySize) {
+            yBuf.position(0)
             yBuf.get(nv21, 0, ySize)
             pos = ySize
         } else {
-            for (r in 0 until height) {
+            for (r in 0 until evenH) {
                 val rowOff = r * yRowStride
-                for (c in 0 until width) {
+                for (c in 0 until evenW) {
                     val idx = rowOff + c * yPixelStride
                     nv21[pos++] = if (idx in 0 until yLimit) yBuf.get(idx) else 0
                 }
@@ -538,10 +540,10 @@ class NightPipelineManager(context: Context) {
         val uLimit = uBuf.limit()
         val vLimit = vBuf.limit()
 
-        for (r in 0 until height / 2) {
+        for (r in 0 until uvHeight) {
             val uOff = r * uRowStride
             val vOff = r * vRowStride
-            for (c in 0 until width / 2) {
+            for (c in 0 until uvWidth) {
                 val vIdx = vOff + c * vPixelStride
                 val uIdx = uOff + c * uPixelStride
                 nv21[pos++] = if (vIdx in 0 until vLimit) vBuf.get(vIdx) else 128.toByte()

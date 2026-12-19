@@ -960,9 +960,9 @@ enum class FocusPeakingSensitivity(
     val shortLabel: String,
     val gradientThreshold: Int
 ) {
-    LOW("Low", "Low", 200),
-    MEDIUM("Medium", "Med", 135),
-    HIGH("High", "High", 85)
+    LOW("Low", "Low", 215),
+    MEDIUM("Medium", "Med", 145),
+    HIGH("High", "High", 88)
 }
 
 enum class ZebraThreshold(
@@ -1397,6 +1397,8 @@ data class CameraUiState(
     val activeResolutionOption: DynamicResolutionOption? = null,
     val rawCaptureMode: RawCaptureMode = RawCaptureMode.OFF,
     val isHdrEnabled: Boolean = false,
+    val isHdrCapturing: Boolean = false,
+    val hdrCaptureProgress: Float = 0f,
     val watermarkConfig: WatermarkConfig = WatermarkConfig(),
     val isPostCaptureWatermarkEditingEnabled: Boolean = false,
     val isWatermarkCacheLimitConfigured: Boolean = false,

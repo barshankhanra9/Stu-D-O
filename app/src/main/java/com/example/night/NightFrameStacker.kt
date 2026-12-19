@@ -47,7 +47,7 @@ object NightFrameStacker {
         return when {
             maxHeapMb <= 256L -> 2560
             maxHeapMb <= 384L -> 3264
-            else -> 3840
+            else -> 4080
         }
     }
 
@@ -458,14 +458,14 @@ object NightFrameStacker {
         }
         val meanLuma = if (sampleCount > 0) (lumaSum / sampleCount).toFloat() else 0.25f
 
-        // Adapt shadow gain: stronger when scene is truly dark, subtle when already well-exposed
-        val darknessScore = ((0.42f - meanLuma) / 0.34f).coerceIn(0.15f, 1.0f)
+        // Adapt shadow gain: stronger when scene is truly dark, neutral in medium/well-lit scenes
+        val darknessScore = ((0.36f - meanLuma) / 0.28f).coerceIn(0f, 1.0f)
         val gamma = if (isMaxExposure) {
-            1.0f - (0.36f * darknessScore) // ~0.64 in dark scenes
+            1.0f - (0.32f * darknessScore) // ~0.68 in very dark scenes, ~1.0 when well-lit
         } else {
-            1.0f - (0.28f * darknessScore) // ~0.72 in dark scenes
+            1.0f - (0.22f * darknessScore) // ~0.78 in very dark scenes, ~1.0 when well-lit
         }
-        val shadowToeLift = if (isMaxExposure) 0.03f * darknessScore else 0.02f * darknessScore
+        val shadowToeLift = if (isMaxExposure) 0.022f * darknessScore else 0.012f * darknessScore
 
         // Build 256-entry highlight-preserving luminance ratio LUT
         val gainLut = FloatArray(256)

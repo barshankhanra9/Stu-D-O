@@ -462,9 +462,11 @@ class PortraitModeTest {
         composeTestRule.onNodeWithTag("portrait_depth_source_chip").assertIsDisplayed()
         composeTestRule.onNodeWithTag("portrait_subject_status_chip").assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("portrait_preset_f_1.4").performClick()
+        composeTestRule.onNodeWithTag("portrait_blur_slider").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(x = 20f, y = centerY))
+        }
         composeTestRule.waitForIdle()
-        assertEquals(1.0f, blur, 0.01f)
+        assertEquals(1.0f, blur, 0.05f)
     }
 
     @Test

@@ -66,20 +66,6 @@ import com.example.ui.theme.StuDOWhite
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private data class PortraitPresetOption(
-    val label: String,
-    val intensity: Float
-)
-
-private val PORTRAIT_PRESET_OPTIONS = listOf(
-    PortraitPresetOption("f/1.4", 1.0f),
-    PortraitPresetOption("f/2.0", 0.854f),
-    PortraitPresetOption("f/2.8", 0.715f),
-    PortraitPresetOption("f/4.0", 0.570f),
-    PortraitPresetOption("f/5.6", 0.432f),
-    PortraitPresetOption("f/8.0", 0.284f)
-)
-
 private const val APERTURE_SCALE_MIN_INTENSITY = 0.284f // f/8.0
 private const val APERTURE_SCALE_MAX_INTENSITY = 1.0f   // f/1.4
 private const val APERTURE_SCALE_TICK_COUNT = 21
@@ -120,160 +106,160 @@ fun PortraitControlsBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 3.dp)
             .liquidGlassSurface(
-                shape = RoundedCornerShape(22.dp),
-                cornerRadius = 22.dp,
+                shape = RoundedCornerShape(18.dp),
+                cornerRadius = 18.dp,
                 topColor = LiquidGlassSurfaceFill,
-                bottomColor = GlassObsidianBottom.copy(alpha = 0.54f),
+                bottomColor = GlassObsidianBottom.copy(alpha = 0.56f),
                 borderWidth = 1.dp,
                 coolHighlightAlpha = 0.28f,
                 warmHighlightAlpha = 0.05f,
                 specularSheenAlpha = 0.14f
             )
             .pointerInput(Unit) { detectTapGestures { /* absorb taps inside portrait panel */ } }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
             .testTag("portrait_controls_bar")
     ) {
-        // Header row: Aperture readout on left + scale range on right
+        // Row 1 (Slim Header): Aperture + % gold pill | SUBJECT AI & ● Subject Locked | f/1.4 – f/8.0
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.BlurOn,
                     contentDescription = stringResource(R.string.portrait_blur_label),
                     tint = ChampagneGold,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = fStopText,
                     color = StuDOWhite,
                     fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.testTag("portrait_aperture_readout")
                 )
-                Text(
-                    text = "$blurPct%",
-                    color = ChampagneGold,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Box(
+                    modifier = Modifier
+                        .background(
+                            color = ChampagneGold.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(7.dp)
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$blurPct%",
+                        color = ChampagneGold,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(10.dp),
+                            cornerRadius = 10.dp,
+                            isActive = isDepthActive,
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.18f
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.5.dp)
+                        .testTag("portrait_depth_source_chip"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = depthBadgeText.uppercase(),
+                        color = if (isDepthActive) ChampagneGold else StuDOSilver,
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .liquidGlassChipSurface(
+                            shape = RoundedCornerShape(10.dp),
+                            cornerRadius = 10.dp,
+                            isActive = uiState.isPortraitSubjectDetected,
+                            accentColor = ChampagneGold,
+                            activeFillAlpha = 0.18f
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.5.dp)
+                        .testTag("portrait_subject_status_chip"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                    ) {
+                        if (uiState.isPortraitSubjectDetected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(StuDOGreen)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PersonSearch,
+                                contentDescription = subjectText,
+                                tint = StuDOSilverMuted,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = subjectText,
+                            color = if (uiState.isPortraitSubjectDetected) ChampagneGold else StuDOSilverMuted,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
+                    }
+                }
             }
 
             Text(
-                text = "f/1.4 – f/8.0",
+                text = "f/1.4–f/8.0",
                 color = StuDOSilverMuted,
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.sp,
+                fontSize = 9.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false
             )
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Cleanly spaced, equal matching glass pills: SUBJECT AI & Frame Subject
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 30.dp)
-                    .liquidGlassChipSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        cornerRadius = 14.dp,
-                        isActive = isDepthActive,
-                        accentColor = ChampagneGold,
-                        activeFillAlpha = 0.20f
-                    )
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .testTag("portrait_depth_source_chip"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = depthBadgeText.uppercase(),
-                    color = if (isDepthActive) ChampagneGold else StuDOSilver,
-                    fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    softWrap = false
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 30.dp)
-                    .liquidGlassChipSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        cornerRadius = 14.dp,
-                        isActive = uiState.isPortraitSubjectDetected,
-                        accentColor = ChampagneGold,
-                        activeFillAlpha = 0.20f
-                    )
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .testTag("portrait_subject_status_chip"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (uiState.isPortraitSubjectDetected) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(StuDOGreen)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.PersonSearch,
-                            contentDescription = subjectText,
-                            tint = StuDOSilverMuted,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                    if (uiState.isPortraitSubjectDetected) {
-                        Icon(
-                            imageVector = Icons.Default.CenterFocusStrong,
-                            contentDescription = subjectText,
-                            tint = ChampagneGold,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                    Text(
-                        text = subjectText,
-                        color = if (uiState.isPortraitSubjectDetected) ChampagneGold else StuDOSilverMuted,
-                        fontFamily = PlusJakartaSansFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Tick-marked glass aperture scale (f/1.4 to f/8.0) with CLOCK_TICK haptics
+        // Row 2 (Low-Profile Tactile Ruler): Tick-marked aperture scale (f/1.4 to f/8.0) with CLOCK_TICK haptics
         val sliderCd = stringResource(R.string.portrait_aperture_cd, fStopText)
         GlassApertureScale(
             intensity = uiState.portraitBlurIntensity,
@@ -287,53 +273,11 @@ fun PortraitControlsBar(
                 .testTag("portrait_blur_slider")
         )
 
-        Spacer(modifier = Modifier.height(7.dp))
-
-        // Quick optical aperture stop pills
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PORTRAIT_PRESET_OPTIONS.forEach { preset ->
-                val isSelected = abs(uiState.portraitBlurIntensity - preset.intensity) < 0.06f
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .liquidGlassChipSurface(
-                            shape = RoundedCornerShape(11.dp),
-                            cornerRadius = 11.dp,
-                            isActive = isSelected,
-                            accentColor = ChampagneGold,
-                            activeFillAlpha = 0.20f
-                        )
-                        .liquidTactileClickable(role = Role.RadioButton) {
-                            haptic.tick()
-                            onBlurIntensityChanged(preset.intensity)
-                        }
-                        .padding(vertical = 5.dp)
-                        .testTag("portrait_preset_${preset.label.replace("/", "_")}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = preset.label,
-                        color = if (isSelected) ChampagneGold else StuDOSilverMuted,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
-        // Subtle watchdog / model download badge when live shader pauses on low-end devices
-        // or while Subject Segmentation GMS module finishes downloading asynchronously
+        // Conditional watchdog / model download badge when active
         if (uiState.isPortraitLiveBlurPausedByWatchdog ||
             uiState.portraitSubjectModelStatus == PortraitSubjectModelStatus.DOWNLOADING
         ) {
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -349,14 +293,14 @@ fun PortraitControlsBar(
                                 accentColor = StuDOAmber,
                                 activeFillAlpha = 0.16f
                             )
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                             .testTag("portrait_watchdog_badge")
                     ) {
                         Text(
                             text = stringResource(R.string.portrait_watchdog_badge),
                             color = StuDOAmber,
                             fontFamily = PlusJakartaSansFontFamily,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false
@@ -373,7 +317,7 @@ fun PortraitControlsBar(
                                 accentColor = ChampagneGold,
                                 activeFillAlpha = 0.16f
                             )
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                             .testTag("portrait_subject_download_badge")
                     ) {
                         Text(
@@ -383,7 +327,7 @@ fun PortraitControlsBar(
                             ),
                             color = ChampagneGold,
                             fontFamily = PlusJakartaSansFontFamily,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false
@@ -425,10 +369,10 @@ private fun GlassApertureScale(
 
     Box(
         modifier = modifier
-            .height(38.dp)
+            .height(36.dp)
             .liquidGlassRecessedTrack(
-                shape = RoundedCornerShape(14.dp),
-                cornerRadius = 14.dp,
+                shape = RoundedCornerShape(12.dp),
+                cornerRadius = 12.dp,
                 coolHighlightAlpha = 0.28f,
                 warmHighlightAlpha = 0.05f,
                 enableLiveBackdropBlur = false
