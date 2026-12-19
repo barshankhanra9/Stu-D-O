@@ -351,24 +351,29 @@ class CameraReliabilityUpgradesTest {
     fun `MainActivity registers interruption receiver and starts foreground service on stop with pending save`() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()
-        val shadowApp = Shadows.shadowOf(app)
+        var token: com.example.data.AppCaptureSaveCoordinator.SaveToken? = null
+        try {
+            val shadowApp = Shadows.shadowOf(app)
 
-        val hasRegisteredReceiver = shadowApp.registeredReceivers.any { wrapper ->
-            val filter = wrapper.intentFilter
-            filter.hasAction(Intent.ACTION_SCREEN_OFF) &&
-                filter.hasAction(Intent.ACTION_SHUTDOWN) &&
-                filter.hasAction(Intent.ACTION_BATTERY_LOW)
+            val hasRegisteredReceiver = shadowApp.registeredReceivers.any { wrapper ->
+                val filter = wrapper.intentFilter
+                filter.hasAction(Intent.ACTION_SCREEN_OFF) &&
+                    filter.hasAction(Intent.ACTION_SHUTDOWN) &&
+                    filter.hasAction(Intent.ACTION_BATTERY_LOW)
+            }
+            assertTrue("MainActivity must register screen-off/shutdown/low-battery receiver", hasRegisteredReceiver)
+
+            token = AppCaptureSaveCoordinator.beginExternalSave()
+            controller.pause().stop()
+            val startedService = shadowApp.nextStartedService
+            assertNotNull(startedService)
+            assertEquals(CaptureSaveForegroundService::class.java.name, startedService!!.component?.className)
+        } finally {
+            token?.let { AppCaptureSaveCoordinator.completeExternalSave(it) }
+            (activity.window?.decorView as? android.view.ViewGroup)?.removeAllViews()
+            controller.destroy()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
-        assertTrue("MainActivity must register screen-off/shutdown/low-battery receiver", hasRegisteredReceiver)
-
-        val token = AppCaptureSaveCoordinator.beginExternalSave()
-        controller.pause().stop()
-        val startedService = shadowApp.nextStartedService
-        assertNotNull(startedService)
-        assertEquals(CaptureSaveForegroundService::class.java.name, startedService!!.component?.className)
-
-        AppCaptureSaveCoordinator.completeExternalSave(token)
-        controller.destroy()
         assertFalse(activity.isDestroyed.not())
     }
 

@@ -401,10 +401,13 @@ fun WatermarkStudioScreen(
         }
         ensureActive()
 
+        val baseSnapshot = loadedPhotoBitmap
+        val metaSnapshot = loadedPhotoMetadata
         val imageBitmap = withContext(Dispatchers.Default) {
             ensureActive()
-            val base = loadedPhotoBitmap ?: WatermarkPainter.getReadOnlySamplePhoto(STUDIO_PREVIEW_MAX_DIM, 540)
-            val meta = loadedPhotoMetadata
+            val base = baseSnapshot ?: WatermarkPainter.getReadOnlySamplePhoto(STUDIO_PREVIEW_MAX_DIM, 540)
+            if (base.isRecycled) return@withContext null
+            val meta = metaSnapshot
                 ?: com.example.util.CameraMetadataUtil.samplePreviewMetadata(
                     width = base.width,
                     height = base.height,
@@ -418,7 +421,7 @@ fun WatermarkStudioScreen(
             )
             ensureActive()
             rendered.asImageBitmap()
-        }
+        } ?: return@LaunchedEffect
         ensureActive()
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
             previewCache.put(previewKey, imageBitmap)
@@ -430,7 +433,6 @@ fun WatermarkStudioScreen(
         onDispose {
             previewImageBitmap = null
             previewCache.evictAll()
-            loadedPhotoBitmap?.recycle()
             loadedPhotoBitmap = null
         }
     }

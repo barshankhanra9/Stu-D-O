@@ -76,48 +76,56 @@ class CameraReliabilityAndViewfinderTest {
 
     @Test
     fun `thumbnail save confirmation remains untriggered while save is in flight and fires only after MediaStore commit`() = runBlocking {
-        val viewModel = CameraViewModel(app)
-        assertEquals(0L, viewModel.uiState.value.shutterFlashTrigger)
-        assertEquals(0L, viewModel.uiState.value.thumbnailSaveConfirmTrigger)
-        assertNull(viewModel.instantThumbnailBitmap.value)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val viewModel = androidx.lifecycle.ViewModelProvider(
+            vmStore,
+            androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+        )[CameraViewModel::class.java]
+        try {
+            assertEquals(0L, viewModel.uiState.value.shutterFlashTrigger)
+            assertEquals(0L, viewModel.uiState.value.thumbnailSaveConfirmTrigger)
+            assertNull(viewModel.instantThumbnailBitmap.value)
 
-        // Simulate shutter start / background save in-flight: thumbnail must NOT confirm yet
-        val token = AppCaptureSaveCoordinator.beginExternalSave()
-        var waitElapsed = 0L
-        while (viewModel.uiState.value.inFlightCapturesCount != 1 && waitElapsed < 2_000L) {
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            delay(20L)
-            waitElapsed += 20L
+            // Simulate shutter start / background save in-flight: thumbnail must NOT confirm yet
+            val token = AppCaptureSaveCoordinator.beginExternalSave()
+            var waitElapsed = 0L
+            while (viewModel.uiState.value.inFlightCapturesCount != 1 && waitElapsed < 2_000L) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(20L)
+                waitElapsed += 20L
+            }
+            assertEquals(1, viewModel.uiState.value.inFlightCapturesCount)
+            assertTrue(viewModel.uiState.value.isSavingMedia)
+            assertEquals(0L, viewModel.uiState.value.thumbnailSaveConfirmTrigger)
+            assertNull(viewModel.instantThumbnailBitmap.value)
+
+            // Commit photo via coordinator -> updates lastCapturedUri and triggers thumbnailSaveConfirmTrigger
+            val committedUri = Uri.parse("content://media/external/images/media/90421")
+            AppCaptureSaveCoordinator.notifyMediaCommitted(
+                uri = committedUri,
+                isVideo = false,
+                displayName = "STUDO_IMG_90421.jpg",
+                width = 4032,
+                height = 3024,
+                sizeBytes = 2_450_000L
+            )
+            AppCaptureSaveCoordinator.completeExternalSave(token)
+
+            // Drain main-thread flow collection
+            var elapsed = 0L
+            while (viewModel.uiState.value.lastCapturedUri != committedUri && elapsed < 2_000L) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(20L)
+                elapsed += 20L
+            }
+
+            assertEquals(committedUri, viewModel.uiState.value.lastCapturedUri)
+            assertTrue(viewModel.uiState.value.thumbnailSaveConfirmTrigger > 0L)
+            assertFalse(viewModel.uiState.value.isSavingMedia)
+            assertNull(viewModel.instantThumbnailBitmap.value)
+        } finally {
+            vmStore.clear()
         }
-        assertEquals(1, viewModel.uiState.value.inFlightCapturesCount)
-        assertTrue(viewModel.uiState.value.isSavingMedia)
-        assertEquals(0L, viewModel.uiState.value.thumbnailSaveConfirmTrigger)
-        assertNull(viewModel.instantThumbnailBitmap.value)
-
-        // Commit photo via coordinator -> updates lastCapturedUri and triggers thumbnailSaveConfirmTrigger
-        val committedUri = Uri.parse("content://media/external/images/media/90421")
-        AppCaptureSaveCoordinator.notifyMediaCommitted(
-            uri = committedUri,
-            isVideo = false,
-            displayName = "STUDO_IMG_90421.jpg",
-            width = 4032,
-            height = 3024,
-            sizeBytes = 2_450_000L
-        )
-        AppCaptureSaveCoordinator.completeExternalSave(token)
-
-        // Drain main-thread flow collection
-        var elapsed = 0L
-        while (viewModel.uiState.value.lastCapturedUri != committedUri && elapsed < 2_000L) {
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            delay(20L)
-            elapsed += 20L
-        }
-
-        assertEquals(committedUri, viewModel.uiState.value.lastCapturedUri)
-        assertTrue(viewModel.uiState.value.thumbnailSaveConfirmTrigger > 0L)
-        assertFalse(viewModel.uiState.value.isSavingMedia)
-        assertNull(viewModel.instantThumbnailBitmap.value)
     }
 
     @Test
@@ -210,28 +218,35 @@ class CameraReliabilityAndViewfinderTest {
             .start()
             .resume()
 
-        // Clear any prior started services before simulating Home / minimize -> onStop
-        val shadowApp = Shadows.shadowOf(app)
-        shadowApp.clearStartedServices()
+        var serviceController: org.robolectric.android.controller.ServiceController<CaptureSaveForegroundService>? = null
+        try {
+            // Clear any prior started services before simulating Home / minimize -> onStop
+            val shadowApp = Shadows.shadowOf(app)
+            shadowApp.clearStartedServices()
 
-        controller.pause().stop()
+            controller.pause().stop()
 
-        val startedServiceIntent: Intent? = shadowApp.nextStartedService
-        assertNotNull("Expected CaptureSaveForegroundService to start when minimizing with pending save", startedServiceIntent)
-        assertEquals(
-            CaptureSaveForegroundService::class.java.name,
-            startedServiceIntent?.component?.className
-        )
+            val startedServiceIntent: Intent? = shadowApp.nextStartedService
+            assertNotNull("Expected CaptureSaveForegroundService to start when minimizing with pending save", startedServiceIntent)
+            assertEquals(
+                CaptureSaveForegroundService::class.java.name,
+                startedServiceIntent?.component?.className
+            )
 
-        // Verify service drains and completes when queue finishes
-        val serviceController = Robolectric.buildService(CaptureSaveForegroundService::class.java, startedServiceIntent)
-            .create()
-            .startCommand(0, 1)
-        AppCaptureSaveCoordinator.completeExternalSave(token)
-        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        assertFalse(AppCaptureSaveCoordinator.hasPendingSaves())
-        serviceController.destroy()
-        controller.destroy()
+            // Verify service drains and completes when queue finishes
+            serviceController = Robolectric.buildService(CaptureSaveForegroundService::class.java, startedServiceIntent)
+                .create()
+                .startCommand(0, 1)
+            AppCaptureSaveCoordinator.completeExternalSave(token)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(AppCaptureSaveCoordinator.hasPendingSaves())
+        } finally {
+            serviceController?.destroy()
+            AppCaptureSaveCoordinator.completeExternalSave(token)
+            (controller.get().window?.decorView as? android.view.ViewGroup)?.removeAllViews()
+            controller.destroy()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
     }
 
     @Test

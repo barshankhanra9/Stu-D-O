@@ -58,12 +58,13 @@ internal object OpenCvNightProcessor {
 
         val width = refBitmap.width
         val height = refBitmap.height
-        val refBgr = bitmapToBgrMat(refBitmap)
-        refBitmap.recycle()
+        var refBgr: Mat? = null
 
         return try {
+            val mat = bitmapToBgrMat(refBitmap)
+            refBgr = mat
             runStreamingOpenCvStack(
-                refBgr = refBgr,
+                refBgr = mat,
                 totalFrames = jpegFrames.size,
                 config = config,
                 frameProvider = { index ->
@@ -86,7 +87,8 @@ internal object OpenCvNightProcessor {
             Log.w(TAG, "OpenCV Night JPEG stack failed, falling back to Kotlin stacker: ${t.message}")
             null
         } finally {
-            runCatching { refBgr.release() }
+            if (!refBitmap.isRecycled) refBitmap.recycle()
+            runCatching { refBgr?.release() }
         }
     }
 
@@ -101,11 +103,13 @@ internal object OpenCvNightProcessor {
 
         val width = ref.width
         val height = ref.height
-        val refBgr = bitmapToBgrMat(ref)
+        var refBgr: Mat? = null
 
         return try {
+            val mat = bitmapToBgrMat(ref)
+            refBgr = mat
             runStreamingOpenCvStack(
-                refBgr = refBgr,
+                refBgr = mat,
                 totalFrames = frames.size,
                 config = config,
                 frameProvider = { index ->
@@ -128,7 +132,7 @@ internal object OpenCvNightProcessor {
             Log.w(TAG, "OpenCV Night Bitmap stack failed, falling back to Kotlin stacker: ${t.message}")
             null
         } finally {
-            runCatching { refBgr.release() }
+            runCatching { refBgr?.release() }
         }
     }
 

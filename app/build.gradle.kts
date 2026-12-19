@@ -209,6 +209,7 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+  maxHeapSize = "2g"
   val userHome = System.getProperty("user.home") ?: ""
   val candidateSdkDirs = listOf(
     file("$userHome/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"),

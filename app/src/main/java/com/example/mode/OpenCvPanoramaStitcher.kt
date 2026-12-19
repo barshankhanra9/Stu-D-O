@@ -44,6 +44,12 @@ object OpenCvRuntime {
     var isInitialized: Boolean = false
         private set
 
+    val isOpenCvInitialized: Boolean
+        get() = isInitialized
+
+    @Volatile
+    private var initFailedPermanently: Boolean = false
+
     @Volatile
     var lastInitError: String? = null
         private set
@@ -51,10 +57,12 @@ object OpenCvRuntime {
     @Synchronized
     fun ensureInitialized(): Boolean {
         if (isInitialized) return true
+        if (initFailedPermanently) return false
         return try {
             val ok = OpenCVLoader.initLocal()
             isInitialized = ok
             if (!ok) {
+                initFailedPermanently = true
                 lastInitError = "OpenCVLoader.initLocal() returned false"
                 Log.w(TAG, lastInitError!!)
             } else {
@@ -62,8 +70,15 @@ object OpenCvRuntime {
                 Log.i(TAG, "OpenCV native library initialized successfully")
             }
             ok
+        } catch (e: UnsatisfiedLinkError) {
+            isInitialized = false
+            initFailedPermanently = true
+            lastInitError = "${e::class.java.simpleName}: ${e.message}"
+            Log.w(TAG, "OpenCV native libraries unavailable: $lastInitError")
+            false
         } catch (t: Throwable) {
             isInitialized = false
+            initFailedPermanently = true
             lastInitError = "${t::class.java.simpleName}: ${t.message}"
             Log.w(TAG, "OpenCV initLocal unavailable: $lastInitError")
             false
