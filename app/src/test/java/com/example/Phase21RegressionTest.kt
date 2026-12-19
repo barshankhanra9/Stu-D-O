@@ -17,10 +17,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.MediaCaptureManager
@@ -315,7 +317,6 @@ class Phase21RegressionTest {
                 "preview_edit_button",
                 "preview_info_button",
                 "preview_share_button",
-                "gallery_bin_button",
                 "preview_delete_button"
             ).map { composeTestRule.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot }
             for (i in 0 until rightButtons.lastIndex) {
@@ -325,7 +326,7 @@ class Phase21RegressionTest {
                 )
             }
 
-            composeTestRule.onNodeWithTag("gallery_bin_button").performClick()
+            composeTestRule.onNodeWithTag("preview_delete_button").performTouchInput { longClick() }
             assertEquals(1, binOpened)
         } finally {
             file1.delete()

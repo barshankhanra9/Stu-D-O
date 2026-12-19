@@ -328,8 +328,8 @@ class StuDOUpgradesTest {
             }
             composeTestRule.waitForIdle()
 
-            // Verify Bin icon + count badge & HDR badge at 360dp with zero overlap
-            composeTestRule.onNodeWithTag("gallery_bin_button").assertIsDisplayed()
+            // Verify merged Trash/Bin icon + count badge & HDR badge at 360dp with zero overlap
+            composeTestRule.onNodeWithTag("preview_delete_button").assertIsDisplayed()
             composeTestRule.onNodeWithTag("gallery_bin_badge", useUnmergedTree = true).assertIsDisplayed()
             composeTestRule.onNodeWithText("4", useUnmergedTree = true).assertIsDisplayed()
             composeTestRule.onNodeWithTag("preview_hdr_badge").assertIsDisplayed()
